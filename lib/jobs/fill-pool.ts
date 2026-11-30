@@ -8,6 +8,8 @@ import { MAX_CREATOR_SUBSCRIBERS, MIN_CREATOR_SUBSCRIBERS } from "@/lib/constant
 import { topicTier } from "@/lib/youtube/discovery";
 import { youtubeQuotaDayStart } from "@/lib/youtube/quota-day";
 import type { YouTubeFetch } from "@/lib/youtube/client";
+import { readCatalogSource } from "@/lib/youtube/catalog-source";
+import { invidiousInstance } from "@/lib/youtube/invidious";
 import { qualifiesForStorage } from "@/lib/youtube/qualify";
 
 /** One category per tick, on the same clock as the 04:15 cleanup. */
@@ -102,7 +104,8 @@ export function isFillPayload(payload: unknown): payload is { fill: true; nicheI
 
 export async function ensureFillPoolJob(now = new Date()) {
   if (!inFillWindow(now)) return null;
-  if (!process.env.YOUTUBE_API_KEY?.trim()) {
+  const invidious = (await readCatalogSource()) === "invidious" ? invidiousInstance(process.env.INVIDIOUS_INSTANCE) : null;
+  if (!process.env.YOUTUBE_API_KEY?.trim() && !invidious) {
     logger.error("creator pool was not queued", { message: "YOUTUBE_API_KEY is not configured" });
     return null;
   }
@@ -140,7 +143,7 @@ export async function ensureFillPoolJob(now = new Date()) {
     }),
   ]);
 
-  if (limited || stoppedByRateLimit(tonight.map((job) => job.errorSummary))) {
+  if (!invidious && (limited || stoppedByRateLimit(tonight.map((job) => job.errorSummary)))) {
     logger.info("creator pool skipped", { reason: "rate-limit" });
     return null;
   }
@@ -149,7 +152,7 @@ export async function ensureFillPoolJob(now = new Date()) {
   const consumed = usage._sum.units ?? 0;
   const tonightUsed = tonight.reduce((sum, job) => sum + job.quotaUsed, 0);
   const budget = fillRunBudget(tonightUsed, daily - consumed);
-  if (budget <= 0) {
+  if (!invidious && budget <= 0) {
     logger.info("creator pool skipped", { reason: "budget", tonightUsed, dailyRemaining: daily - consumed });
     return null;
   }

@@ -36,6 +36,15 @@ export function pickPrimaryEmail<T extends RankedEmail>(emails: T[]) {
   return usablePublicEmails(emails)[0] ?? null;
 }
 
+/** Addresses a provider confirmed. Wayo invites only these. */
+export function verifiedPublicEmails<T extends RankedEmail>(emails: T[]) {
+  return usablePublicEmails(emails).filter((email) => email.verificationStatus === "VERIFIED");
+}
+
+export function pickVerifiedEmail<T extends RankedEmail>(emails: T[]) {
+  return verifiedPublicEmails(emails)[0] ?? null;
+}
+
 /** Every address worth showing. Needs review stays when nothing verified exists. Invalid or blank addresses are dropped. */
 export function usablePublicEmails<T extends RankedEmail>(emails: T[]) {
   return emails

@@ -11,7 +11,9 @@ import { assertPublicHttpUrl } from "@/lib/ssrf";
 import { writeChannelIcp } from "@/lib/icp/channel-icp";
 import { fillMissingMatchCriteria, type StoredMatchCriteria } from "@/lib/jobs/import-criteria";
 import { logger } from "@/lib/logger";
-import { YouTubeApiError, createYouTubeClient, parseYouTubeReference, type YouTubeClient } from "@/lib/youtube/client";
+import { YouTubeApiError, createYouTubeClient, parseYouTubeReference, type CatalogClient } from "@/lib/youtube/client";
+import { readCatalogSource } from "@/lib/youtube/catalog-source";
+import { createInvidiousClient, invidiousInstance } from "@/lib/youtube/invidious";
 import { youtubeQuotaDayStart } from "@/lib/youtube/quota-day";
 
 type StoredRow = { input?: ImportRow };
@@ -164,9 +166,16 @@ export async function importRow(row: ImportRow, strategy: DuplicateStrategy) {
   let handle: string | null = null;
   let keywords: string[] = [];
   let detailsLoaded = false;
-  let client: YouTubeClient | null = null;
+  let client: CatalogClient | null = null;
   const youtube = async () => {
     if (client) return client;
+    if ((await readCatalogSource()) === "invidious") {
+      const origin = invidiousInstance(process.env.INVIDIOUS_INSTANCE);
+      if (origin) {
+        client = createInvidiousClient(origin, fetch);
+        return client;
+      }
+    }
     const daily = Number(process.env.YOUTUBE_DAILY_QUOTA || 10000);
     const used = await prisma.apiUsage.aggregate({
       _sum: { units: true },

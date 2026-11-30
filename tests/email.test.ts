@@ -5,7 +5,7 @@ import { canTransitionEmailStatus, emailStatusLabel, statusAfterSyntaxCheck, sta
 import { chooseOfficialWebsite, classifyUrl, extractUrls } from "@/lib/email/website";
 import { hunterEmailsFromResponse, mapNeverBounceResult, mapZeroBounceStatus, verificationProviderFromEnv } from "@/lib/email/providers";
 import { EmailDiscoveryService } from "@/lib/email/discovery";
-import { channelOriginLabel, emailOriginLabel, pickPrimaryEmail, usablePublicEmails } from "@/lib/creators/email";
+import { channelOriginLabel, emailOriginLabel, pickPrimaryEmail, pickVerifiedEmail, usablePublicEmails, verifiedPublicEmails } from "@/lib/creators/email";
 
 describe("email normalization", () => {
   it("normalizes case and mailto query strings", () => {
@@ -37,6 +37,18 @@ describe("email normalization", () => {
     ]);
     expect(ranked.map((email) => email.normalizedEmail)).toEqual(["ada@brand.com", "info@brand.com"]);
     expect(pickPrimaryEmail(ranked)?.normalizedEmail).toBe("ada@brand.com");
+    expect(verifiedPublicEmails(ranked)).toEqual([]);
+    expect(pickVerifiedEmail(ranked)).toBeNull();
+  });
+
+  it("hands Wayo only an address a provider confirmed", () => {
+    const emails = [
+      { verificationStatus: "VERIFIED" as const, confidenceStatus: "HIGH" as const, isGenericInbox: true, normalizedEmail: "info@brand.com" },
+      { verificationStatus: "SYNTAX_VALID" as const, confidenceStatus: "MEDIUM" as const, isGenericInbox: false, normalizedEmail: "ada@brand.com" },
+      { verificationStatus: "UNKNOWN" as const, confidenceStatus: "HIGH" as const, isGenericInbox: false, normalizedEmail: "press@brand.com" },
+    ];
+    expect(verifiedPublicEmails(emails).map((email) => email.normalizedEmail)).toEqual(["info@brand.com"]);
+    expect(pickVerifiedEmail(emails)?.normalizedEmail).toBe("info@brand.com");
   });
 
   it("detects the official domain without treating syntax as deliverability", () => {

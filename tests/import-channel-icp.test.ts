@@ -11,6 +11,7 @@ const db = vi.hoisted(() => ({
     dedupEvent: { create: vi.fn() },
     emailContact: { findUnique: vi.fn(), create: vi.fn() },
     apiUsage: { create: vi.fn(), aggregate: vi.fn() },
+    appSetting: { findUnique: vi.fn() },
   },
 }));
 
@@ -103,6 +104,8 @@ beforeEach(() => {
   db.prisma.dedupEvent.create.mockResolvedValue({});
   db.prisma.apiUsage.create.mockResolvedValue({});
   db.prisma.apiUsage.aggregate.mockResolvedValue({ _sum: { units: 0 } });
+  db.prisma.appSetting.findUnique.mockResolvedValue(null);
+  db.prisma.appSetting.findUnique.mockResolvedValue(null);
   vi.mocked(readSpokenLanguage).mockResolvedValue({
     language: "fr",
     conclusive: true,

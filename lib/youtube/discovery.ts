@@ -4,7 +4,7 @@ import {
   matchesDeclaredCountry,
   matchesSubscriberRange,
   type YouTubeChannel,
-  type YouTubeClient,
+  type CatalogClient,
   type YouTubeSearchItem,
   type YouTubeVideoDetails,
 } from "@/lib/youtube/client";
@@ -193,7 +193,7 @@ function containsTerm(text: string, keyword: string) {
 }
 
 export async function discoverYouTubeChannels(
-  client: YouTubeClient,
+  client: CatalogClient,
   query: DiscoveryQuery,
   shouldStop: () => boolean | Promise<boolean> = () => false,
   hooks?: DiscoveryHooks,
@@ -340,9 +340,11 @@ export async function discoverYouTubeChannels(
                   continue;
                 }
                 const maxSubscribers = Math.min(query.maxSubscribers ?? MAX_CREATOR_SUBSCRIBERS, MAX_CREATOR_SUBSCRIBERS);
+                const countryOk = client.omitsDeclaredCountry
+                  ? !channel.country || matchesDeclaredCountry(channel.country, query.countries)
+                  : Boolean(channel.country) && matchesDeclaredCountry(channel.country, query.countries);
                 const inRange =
-                  Boolean(channel.country) &&
-                  matchesDeclaredCountry(channel.country, query.countries) &&
+                  countryOk &&
                   matchesSubscriberRange(channel.subscriberVisibility, channel.subscriberCount, query.minSubscribers, maxSubscribers);
                 const built = emptyDiscovery(channel, {
                   discoveryRegion: regionByChannel.get(channel.id) ?? null,
@@ -422,7 +424,7 @@ function seedChannelContacts(channel: DiscoveredChannel) {
 }
 
 export async function loadPublicChannelFields(
-  client: YouTubeClient,
+  client: CatalogClient,
   channels: YouTubeChannel[],
   matchedByChannel: Map<string, { videoId: string; title: string; description: string; publishedAt?: string }> = new Map(),
 ) {
@@ -455,7 +457,7 @@ function emptyDiscovery(
 }
 
 async function enrichActivity(
-  client: YouTubeClient,
+  client: CatalogClient,
   channels: DiscoveredChannel[],
   matchedByChannel: Map<string, { videoId: string; title: string; description: string; publishedAt?: string }>,
   shouldStop: () => boolean | Promise<boolean>,

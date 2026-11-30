@@ -1,4 +1,4 @@
-import type { YouTubeClient } from "@/lib/youtube/client";
+import type { CatalogClient } from "@/lib/youtube/client";
 import { readRecentPublicVideos } from "@/lib/icp/domain-types";
 import { readSpokenLanguage, type SpokenLanguageRead } from "@/lib/icp/confirm-spoken";
 import { prisma } from "@/lib/db";
@@ -63,7 +63,7 @@ export function matchCriteriaPatch(spoken: SpokenLanguageRead, languageDue: bool
  * A channel whose language is already current is read without comments.
  */
 export async function fillMissingMatchCriteria(
-  client: YouTubeClient,
+  client: CatalogClient,
   creatorId: string,
   youtubeChannelId: string,
   stored: StoredMatchCriteria | null,

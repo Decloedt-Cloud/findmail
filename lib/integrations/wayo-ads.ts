@@ -1,7 +1,7 @@
 import { timingSafeEqual } from "crypto";
 import type { EmailContact } from "@prisma/client";
 import { ApiError } from "@/lib/authz";
-import { pickPrimaryEmail } from "@/lib/creators/email";
+import { verifiedPublicEmails } from "@/lib/creators/email";
 
 export function bearerToken(request: Request) {
   const header = request.headers.get("authorization") ?? "";
@@ -54,7 +54,8 @@ export function toWayoAdsCreator<T extends {
   matchedVideoPublishedAt: Date | null;
   emails: PublicEmail[];
 }>(creator: T) {
-  const email = pickPrimaryEmail(creator.emails);
+  const verified = verifiedPublicEmails(creator.emails);
+  const email = verified[0];
   if (!email) return null;
   return {
     id: creator.id,
@@ -82,7 +83,7 @@ export function toWayoAdsCreator<T extends {
     matchedVideoViews: creator.matchedVideoViews,
     matchedVideoPublishedAt: creator.matchedVideoPublishedAt?.toISOString() ?? null,
     email: publicEmail(email),
-    emails: creator.emails.map(publicEmail),
+    emails: verified.map(publicEmail),
   };
 }
 

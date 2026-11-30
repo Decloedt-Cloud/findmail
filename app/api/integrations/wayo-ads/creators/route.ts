@@ -6,7 +6,7 @@ import { assertWayoAdsKey, bearerToken, toWayoAdsCreator } from "@/lib/integrati
 import { ICP_MIN_SUBSCRIBERS } from "@/lib/icp/audience";
 import { wayoAdsCreatorQuerySchema } from "@/lib/schemas";
 
-const UNUSABLE_EMAIL = ["INVALID", "NOT_FOUND"] as const;
+const VERIFIED_EMAIL = "VERIFIED" as const;
 
 export async function GET(request: Request) {
   try {
@@ -30,7 +30,7 @@ export async function GET(request: Request) {
           OR: [{ id: { in: ids } }, { youtubeChannelId: { in: ids } }],
           emails: {
             some: {
-              verificationStatus: { notIn: [...UNUSABLE_EMAIL] },
+              verificationStatus: VERIFIED_EMAIL,
               emailAddress: { not: "" },
             },
           },
@@ -39,10 +39,9 @@ export async function GET(request: Request) {
       hidden: false,
       subscriberVisibility: "PUBLIC",
       subscriberCount: { gte: ICP_MIN_SUBSCRIBERS },
-      // Catalog rows must have a usable public email (INVALID / blank do not count).
       emails: {
         some: {
-          verificationStatus: { notIn: [...UNUSABLE_EMAIL] },
+          verificationStatus: VERIFIED_EMAIL,
           emailAddress: { not: "" },
         },
       },

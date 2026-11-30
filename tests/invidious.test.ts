@@ -1,0 +1,93 @@
+import { describe, expect, it } from "vitest";
+import type { YouTubeFetch } from "@/lib/youtube/client";
+import { createInvidiousClient, invidiousDuration, invidiousInstance, invidiousPublishedAt } from "@/lib/youtube/invidious";
+
+function jsonFetch(routes: Record<string, unknown>): YouTubeFetch {
+  return async (url) => {
+    const path = decodeURIComponent(new URL(url).pathname);
+    const body = routes[path];
+    if (!body) return { ok: false, status: 404, json: async () => ({ error: "missing" }) };
+    return { ok: true, status: 200, json: async () => body };
+  };
+}
+
+describe("invidious catalog", () => {
+  it("accepts an instance origin and turns a length into an ISO duration", () => {
+    expect(invidiousInstance("https://invidious.example/extra/")).toBe("https://invidious.example");
+    expect(invidiousInstance("not a url")).toBeNull();
+    expect(invidiousDuration(65)).toBe("PT1M5S");
+    expect(invidiousPublishedAt(1_700_000_000)).toBe("2023-11-14T22:13:20.000Z");
+  });
+
+  it("reads a channel and its newest videos without inventing a country", async () => {
+    const client = createInvidiousClient(
+      "https://invidious.example",
+      jsonFetch({
+        "/api/v1/search": [
+          {
+            type: "channel",
+            author: "Ada",
+            authorId: "UCada",
+            authorUrl: "https://www.youtube.com/@ada",
+            subCount: 12000,
+            description: "Public description hello@ada.test",
+          },
+        ],
+        "/api/v1/channels/UCada": {
+          author: "Ada",
+          authorId: "UCada",
+          authorUrl: "https://www.youtube.com/@ada",
+          subCount: 12000,
+          totalViews: 3400,
+          description: "Public description",
+          authorThumbnails: [{ url: "https://img.test/ada.jpg", width: 100 }],
+        },
+        "/api/v1/channels/UCada/videos": {
+          videos: [
+            {
+              videoId: "vid1",
+              title: "A public video",
+              published: 1_700_000_000,
+              viewCount: 80,
+              lengthSeconds: 65,
+              description: "Shown",
+            },
+          ],
+        },
+      }),
+    );
+    const page = await client.search({ query: "cars", type: "channel", maxResults: 10, regionCode: "US" });
+    expect(page.items[0]?.channelId).toBe("UCada");
+    const [channel] = await client.listChannels(["UCada"]);
+    expect(channel?.country).toBeNull();
+    expect(channel?.subscriberCount).toBe(12000);
+    expect(channel?.customUrl).toBe("@ada");
+    const uploads = await client.listUploads(channel!.uploadsPlaylistId!, 5);
+    expect(uploads.map((item) => item.videoId)).toEqual(["vid1"]);
+    const [video] = await client.listVideos(["vid1"]);
+    expect(video?.duration).toBe("PT1M5S");
+    expect(video?.viewCount).toBe(80);
+  });
+
+  it("resolves a handle and a video to a channel", async () => {
+    const client = createInvidiousClient(
+      "https://invidious.example",
+      jsonFetch({
+        "/api/v1/channels/@ada": {
+          author: "Ada",
+          authorId: "UCada",
+          authorUrl: "https://www.youtube.com/@ada",
+          subCount: 12000,
+          description: "Public description",
+        },
+        "/api/v1/videos/vid1": { videoId: "vid1", authorId: "UCada", title: "A public video" },
+      }),
+    );
+    const channel = await client.channelForHandle("@ada");
+    expect(channel?.id).toBe("UCada");
+    expect(channel?.country).toBeNull();
+    expect(await client.channelIdForVideo("vid1")).toBe("UCada");
+    expect(await client.channelForHandle("missing")).toBeNull();
+    expect(await client.channelIdForVideo("gone")).toBeNull();
+  });
+});

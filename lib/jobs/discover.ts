@@ -10,6 +10,8 @@ import { isCancelled, markRunning, recordJobError, refreshJobCounts, updateProgr
 import { MAX_CREATOR_SUBSCRIBERS } from "@/lib/constants";
 import { qualifiesForStorage } from "@/lib/youtube/qualify";
 import { YouTubeApiError, createYouTubeClient, matchesSearchCountry, matchesSubscriberRange } from "@/lib/youtube/client";
+import { readCatalogSource } from "@/lib/youtube/catalog-source";
+import { createInvidiousClient, invidiousInstance } from "@/lib/youtube/invidious";
 import type { SocialProfiles } from "@/lib/youtube/contacts";
 import { discoverYouTubeChannels, topicTier, type DiscoveredChannel, type DiscoveryProgress } from "@/lib/youtube/discovery";
 import { reuseLimit } from "@/lib/youtube/terms";
@@ -165,11 +167,15 @@ export async function runDiscoverCreators(jobId: string) {
           : null;
         const runBudget = fill ? fillRunBudget(tonight?._sum.quotaUsed ?? 0, daily - consumed) : daily - consumed;
         const ceiling = consumed + runBudget;
-        if (runBudget > 0) {
-          const client = createYouTubeClient(
-            fill
-              ? paceYouTubeFetch(fetch, FILL_REQUEST_GAP_MS, FILL_SEARCH_CALL_GAP_MS)
-              : paceYouTubeFetch(fetch, SEARCH_REQUEST_GAP_MS, SEARCH_CALL_GAP_MS),
+        const invidious = (await readCatalogSource()) === "invidious" ? invidiousInstance(process.env.INVIDIOUS_INSTANCE) : null;
+        if (invidious || runBudget > 0) {
+          const paced = fill
+            ? paceYouTubeFetch(fetch, FILL_REQUEST_GAP_MS, FILL_SEARCH_CALL_GAP_MS)
+            : paceYouTubeFetch(fetch, SEARCH_REQUEST_GAP_MS, SEARCH_CALL_GAP_MS);
+          const client = invidious
+            ? createInvidiousClient(invidious, paced)
+            : createYouTubeClient(
+            paced,
             (units, operation, success, message) => {
               consumed += units;
               return recordQuota(search.id, units, operation, success, message);

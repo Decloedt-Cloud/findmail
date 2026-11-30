@@ -4,7 +4,8 @@ import { ApiError, jsonError, readJson, requireAdmin, requireUser } from "@/lib/
 import { audit } from "@/lib/audit";
 import { integrationStatus } from "@/lib/config";
 import { prisma } from "@/lib/db";
-import { retentionSchema, userSchema } from "@/lib/schemas";
+import { CATALOG_SOURCE_KEY, catalogAvailability } from "@/lib/youtube/catalog-source";
+import { catalogSourceSchema, retentionSchema, userSchema } from "@/lib/schemas";
 
 export async function GET() {
   try {
@@ -23,7 +24,25 @@ export async function GET() {
 export async function PATCH(request: Request) {
   try {
     const user = await requireAdmin();
-    const input = retentionSchema.parse(await readJson(request));
+    const body = await readJson(request);
+    const source = catalogSourceSchema.safeParse(body);
+    if (source.success) {
+      const available = catalogAvailability();
+      if (source.data.catalogSource === "invidious" && !available.invidious) {
+        throw new ApiError(400, "Invidious is not configured. Set INVIDIOUS_INSTANCE first.");
+      }
+      if (source.data.catalogSource === "youtube" && !available.youtube) {
+        throw new ApiError(400, "The YouTube Data API key is not configured.");
+      }
+      await prisma.appSetting.upsert({
+        where: { key: CATALOG_SOURCE_KEY },
+        create: { key: CATALOG_SOURCE_KEY, value: source.data.catalogSource },
+        update: { value: source.data.catalogSource },
+      });
+      await audit(user.id, "settings.catalogSource", "appSetting");
+      return NextResponse.json({ saved: true, catalogSource: source.data.catalogSource });
+    }
+    const input = retentionSchema.parse(body);
     await prisma.$transaction([
       prisma.appSetting.upsert({
         where: { key: "exportRetentionDays" },

@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/db";
-import { YouTubeApiError, type YouTubeClient } from "@/lib/youtube/client";
+import { YouTubeApiError, type CatalogClient } from "@/lib/youtube/client";
 import { contentCountryList, readContentCountries, storedCountriesCover } from "@/lib/youtube/content-country";
 import { ICP_MAX_SUBSCRIBERS, ICP_MIN_SUBSCRIBERS } from "@/lib/icp/audience";
 import { languageReuseFilter, statedCountryClauses } from "@/lib/icp/reuse";
@@ -22,7 +22,7 @@ const STORED_REREAD_LIMIT = 8;
  * A quota stop leaves the rest for the next search instead of failing this one.
  */
 export async function refreshUncheckedLanguages(
-  client: YouTubeClient,
+  client: CatalogClient,
   ids: string[],
   stop?: Stop,
 ): Promise<void> {
@@ -62,7 +62,7 @@ export async function refreshUncheckedLanguages(
  * is kept. A quota stop leaves the rest for the search after this one.
  */
 export async function resumeUnreadCreators(
-  client: YouTubeClient,
+  client: CatalogClient,
   countries: string[],
   languages: string[],
   skipYoutubeIds: Set<string>,
@@ -154,7 +154,7 @@ export type SpokenLanguageRead = {
 
 /** Language, stated country, and the view stats of one stored channel. */
 export async function readSpokenLanguage(
-  client: YouTubeClient,
+  client: CatalogClient,
   youtubeChannelId: string,
   stop?: Stop,
   options?: { comments?: boolean; uploadSample?: number },
@@ -228,7 +228,7 @@ export async function readSpokenLanguage(
  * unlinked and unchanged.
  */
 export async function confirmSpokenCreatorIds(
-  client: YouTubeClient,
+  client: CatalogClient,
   ids: string[],
   languages: string[],
   stop?: Stop,

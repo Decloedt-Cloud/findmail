@@ -33,7 +33,12 @@ export type YouTubeChannel = {
   uploadsPlaylistId: string | null;
 };
 
-export type YouTubeFetch = (url: string, init?: { signal?: AbortSignal }) => Promise<{
+export type YouTubeFetch = (url: string, init?: {
+  signal?: AbortSignal;
+  method?: string;
+  headers?: Record<string, string>;
+  body?: string;
+}) => Promise<{
   ok: boolean;
   status: number;
   json: () => Promise<unknown>;
@@ -155,6 +160,19 @@ export const RATE_LIMIT_WAITS_MS = [20_000, 45_000, 90_000];
 function sleep(ms: number) {
   return new Promise<void>((resolve) => setTimeout(resolve, ms));
 }
+
+/** The public methods the catalog fill needs. YouTube and Invidious both satisfy it. */
+export type CatalogClient = {
+  /** A missing country is kept. Invidious fills it from the About tab when that read succeeds. */
+  omitsDeclaredCountry?: boolean;
+  search: YouTubeClient["search"];
+  listChannels: YouTubeClient["listChannels"];
+  listUploads: YouTubeClient["listUploads"];
+  listVideos: YouTubeClient["listVideos"];
+  listCommentTexts: YouTubeClient["listCommentTexts"];
+  channelForHandle: YouTubeClient["channelForHandle"];
+  channelIdForVideo: YouTubeClient["channelIdForVideo"];
+};
 
 export class YouTubeClient {
   constructor(

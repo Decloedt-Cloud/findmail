@@ -10,6 +10,7 @@ import { Input } from "@/components/ui/input";
 type Settings = {
   integrations: {
     youtube: boolean;
+    invidious: boolean;
     redis: boolean;
     database: boolean;
     auth: boolean;
@@ -25,6 +26,8 @@ export default function SettingsPage() {
   const [data, setData] = useState<Settings | null>(null);
   const [exportDays, setExportDays] = useState("30");
   const [creatorDays, setCreatorDays] = useState("0");
+  const [catalogSource, setCatalogSource] = useState<"youtube" | "invidious">("youtube");
+  const [savingSource, setSavingSource] = useState(false);
 
   useEffect(() => {
     api<Settings>("/api/settings")
@@ -32,6 +35,7 @@ export default function SettingsPage() {
         setData(settings);
         setExportDays(settings.settings.exportRetentionDays || "30");
         setCreatorDays(settings.settings.creatorRetentionDays || "0");
+        setCatalogSource(settings.settings.catalogSource === "invidious" ? "invidious" : "youtube");
       })
       .catch(() => undefined);
   }, []);
@@ -49,6 +53,7 @@ export default function SettingsPage() {
         <CardHeader><CardTitle>Integrations</CardTitle><CardDescription>Missing optional providers stay disabled. The app does not simulate them.</CardDescription></CardHeader>
         <CardContent className="grid gap-2 text-sm md:grid-cols-2">
           <Status label="YouTube Data API" ok={data.integrations.youtube} />
+          <Status label="Invidious catalog" ok={data.integrations.invidious} />
           <Status label="Redis / background jobs" ok={data.integrations.redis} />
           <Status label="Database" ok={data.integrations.database} />
           <Status label="Authentication secret" ok={data.integrations.auth} />
@@ -57,6 +62,54 @@ export default function SettingsPage() {
           <p className="md:col-span-2 text-muted-foreground">Up to {data.integrations.limits.maxPagesPerDomain} pages per site, {data.integrations.limits.requestTimeoutMs} ms timeout, {data.integrations.limits.maxConcurrentJobs} concurrent jobs, {data.integrations.limits.youtubeDailyQuota} daily YouTube units tracked by this app.</p>
         </CardContent>
       </Card>
+      {admin ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>Catalog source</CardTitle>
+            <CardDescription>Fill and matching use this source. With Invidious, the declared country is read from the public About tab and stays empty when the channel has none.</CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-wrap items-center gap-4 text-sm">
+            <label className="flex items-center gap-2">
+              <input
+                type="radio"
+                name="catalogSource"
+                value="youtube"
+                checked={catalogSource === "youtube"}
+                disabled={!data.integrations.youtube || savingSource}
+                onChange={() => setCatalogSource("youtube")}
+              />
+              YouTube Data API
+            </label>
+            <label className="flex items-center gap-2">
+              <input
+                type="radio"
+                name="catalogSource"
+                value="invidious"
+                checked={catalogSource === "invidious"}
+                disabled={!data.integrations.invidious || savingSource}
+                onChange={() => setCatalogSource("invidious")}
+              />
+              Invidious
+            </label>
+            <Button
+              disabled={savingSource}
+              onClick={async () => {
+                setSavingSource(true);
+                try {
+                  await api("/api/settings", { method: "PATCH", body: JSON.stringify({ catalogSource }) });
+                  toast.success("Catalog source saved");
+                } catch (error) {
+                  toast.error(error instanceof Error ? error.message : "Could not save the catalog source");
+                } finally {
+                  setSavingSource(false);
+                }
+              }}
+            >
+              Save source
+            </Button>
+          </CardContent>
+        </Card>
+      ) : null}
       {admin ? (
         <Card>
           <CardHeader><CardTitle>Retention</CardTitle><CardDescription>Creator retention of 0 keeps records until someone deletes them. Export files expire after the chosen number of days.</CardDescription></CardHeader>

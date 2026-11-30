@@ -5,6 +5,7 @@ export function integrationStatus() {
   const contactKey = Boolean(process.env.CONTACT_SEARCH_API_KEY?.trim());
   return {
     youtube: Boolean(process.env.YOUTUBE_API_KEY?.trim()),
+    invidious: Boolean(process.env.INVIDIOUS_INSTANCE?.trim()),
     redis: Boolean(process.env.REDIS_URL?.trim()),
     database: Boolean(process.env.DATABASE_URL?.trim()),
     auth: Boolean(process.env.AUTH_SECRET && process.env.AUTH_SECRET.length >= 16),

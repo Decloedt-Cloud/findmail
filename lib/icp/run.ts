@@ -19,7 +19,9 @@ import { confirmSpokenCreatorIds, resumeUnreadCreators, skipSettledCountryMisses
 import { reuseStoredCreators } from "@/lib/icp/reuse";
 import { selectCreatorsForIcp } from "@/lib/icp/select-creators";
 import { upsertMatchedChannel } from "@/lib/icp/store";
-import { YouTubeApiError, YouTubeClient, createYouTubeClient, matchesSubscriberRange, type YouTubeChannel, type YouTubeVideoDetails } from "@/lib/youtube/client";
+import { YouTubeApiError, createYouTubeClient, matchesSubscriberRange, type CatalogClient, type YouTubeChannel, type YouTubeVideoDetails } from "@/lib/youtube/client";
+import { readCatalogSource } from "@/lib/youtube/catalog-source";
+import { createInvidiousClient, invidiousInstance } from "@/lib/youtube/invidious";
 import { selectRecentPublicVideos } from "@/lib/youtube/metrics";
 import { contentCountryList, readContentCountries, storedCountriesCover } from "@/lib/youtube/content-country";
 import { channelLanguageRead, isSpecificLanguageChoice, storedLanguageCovers } from "@/lib/youtube/spoken-language";
@@ -110,7 +112,7 @@ export async function runMatchIcpChannels(processingJobId: string) {
     let reused = Math.max(0, settled.linked - linkedBefore);
     let remaining = Math.max(0, target - reused);
     if (remaining > 0) {
-      const catalogClient = await openMatchYouTubeClient();
+      const catalogClient = await openMatchClient();
       await resumeUnreadCreators(
         catalogClient,
         countries,
@@ -624,7 +626,11 @@ const COMMENT_CALL_BUDGET = 240;
 const CREATOR_COMMENT_VIDEOS = 30;
 const UPLOAD_SAMPLE = 200;
 
-async function openMatchYouTubeClient() {
+async function openMatchClient() {
+  if ((await readCatalogSource()) === "invidious") {
+    const origin = invidiousInstance(process.env.INVIDIOUS_INSTANCE);
+    if (origin) return createInvidiousClient(origin, fetch);
+  }
   const daily = Number(process.env.YOUTUBE_DAILY_QUOTA || 10000);
   const since = youtubeQuotaDayStart();
   const used = await prisma.apiUsage.aggregate({
@@ -693,7 +699,7 @@ async function findAudienceChannels(
     belowMinimum: 0,
     aboveMaximum: 0,
   };
-  const searchClient = await openMatchYouTubeClient();
+  const searchClient = await openMatchClient();
   let quotaStopped = false;
   const spoken = languages.filter(Boolean);
   const multiLanguage = spoken.length > 1;
@@ -949,7 +955,7 @@ async function markSearchPhase(brandId: string, snapshot: unknown, phase: "catal
   });
 }
 
-async function loadChannels(ids: string[], client: YouTubeClient) {
+async function loadChannels(ids: string[], client: CatalogClient) {
   if (ids.length === 0) return [];
   const channels = [];
   for (let index = 0; index < ids.length; index += 50) {

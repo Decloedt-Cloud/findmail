@@ -60,10 +60,13 @@ describe("Wayo Ads creator payload", () => {
     else process.env.WAYO_ADS_API_KEY = previous;
   });
 
-  it("puts the named public email on the creator and skips a creator with no email", () => {
+  it("puts the verified email on the creator and skips one that was only found in public text", () => {
     const payload = toWayoAdsCreator(creator);
-    expect(payload?.email.address).toBe("ada@ada.test");
-    expect(payload?.emails).toHaveLength(2);
+    expect(payload?.email.address).toBe("info@ada.test");
+    expect(payload?.emails).toEqual([
+      expect.objectContaining({ address: "info@ada.test", verificationStatus: "VERIFIED" }),
+    ]);
+    expect(toWayoAdsCreator({ ...creator, emails: [creator.emails[1]] })).toBeNull();
     expect(payload?.description).toBe("Public channel description");
     expect(payload?.viewCount).toBe("3400");
     expect(payload?.country).toBe("FR");
