@@ -36,19 +36,37 @@ else
 fi
 printf 'backfill budget: %s\n' "$budget"
 
+lot_log=$(mktemp)
+child=
+cleanup() {
+  if [ -n "$child" ]; then
+    kill "$child" 2>/dev/null || true
+  fi
+  rm -f "$lot_log"
+}
+trap cleanup EXIT INT TERM
+
 while true; do
-  if ! log=$(docker compose exec -T -e YOUTUBE_BACKFILL_QUOTA="$budget" web npm run db:backfill-languages -- "$lot" 2>&1); then
-    printf '%s\n' "$log"
-    exit 1
+  printf 'starting lot of %s\n' "$lot"
+  : > "$lot_log"
+  set +e
+  docker compose exec -T -e YOUTUBE_BACKFILL_QUOTA="$budget" web npm run db:backfill-languages -- "$lot" > "$lot_log" 2>&1 &
+  child=$!
+  tail -n +1 -f "$lot_log" --pid "$child"
+  wait "$child"
+  status=$?
+  child=
+  set -e
+  if [ "$status" -ne 0 ]; then
+    exit "$status"
   fi
-  printf '%s\n' "$log"
-  if printf '%s\n' "$log" | grep -q "stopped: YouTube quota"; then
+  if grep -q "stopped: YouTube quota" "$lot_log"; then
     exit 0
   fi
-  if printf '%s\n' "$log" | grep -q "remaining: 0"; then
+  if grep -q "remaining: 0" "$lot_log"; then
     exit 0
   fi
-  if printf '%s\n' "$log" | grep -q "reading 0 of"; then
+  if grep -q "reading 0 of" "$lot_log"; then
     exit 0
   fi
 done
