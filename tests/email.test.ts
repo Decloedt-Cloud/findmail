@@ -5,7 +5,7 @@ import { canTransitionEmailStatus, emailStatusLabel, statusAfterSyntaxCheck, sta
 import { chooseOfficialWebsite, classifyUrl, extractUrls } from "@/lib/email/website";
 import { hunterEmailsFromResponse, mapNeverBounceResult, mapZeroBounceStatus, verificationProviderFromEnv } from "@/lib/email/providers";
 import { EmailDiscoveryService } from "@/lib/email/discovery";
-import { channelOriginLabel, emailOriginLabel, pickPrimaryEmail, pickVerifiedEmail, usablePublicEmails, verifiedPublicEmails } from "@/lib/creators/email";
+import { channelOriginLabel, emailOriginLabel, matchableEmails, pickPrimaryEmail, pickVerifiedEmail, usablePublicEmails, verifiedPublicEmails } from "@/lib/creators/email";
 
 describe("email normalization", () => {
   it("normalizes case and mailto query strings", () => {
@@ -39,6 +39,15 @@ describe("email normalization", () => {
     expect(pickPrimaryEmail(ranked)?.normalizedEmail).toBe("ada@brand.com");
     expect(verifiedPublicEmails(ranked)).toEqual([]);
     expect(pickVerifiedEmail(ranked)).toBeNull();
+  });
+
+  it("keeps a match address until Gmail says the mailbox does not exist", () => {
+    const emails = [
+      { verificationStatus: "SYNTAX_VALID" as const, confidenceStatus: "MEDIUM" as const, emailAddress: "ada@brand.com" },
+      { verificationStatus: "INVALID" as const, confidenceStatus: "LOW" as const, verificationProvider: "gmail-bounce", emailAddress: "gone@brand.com" },
+      { verificationStatus: "UNKNOWN" as const, confidenceStatus: "HIGH" as const, emailAddress: "press@brand.com" },
+    ];
+    expect(matchableEmails(emails).map((email) => email.emailAddress)).toEqual(["ada@brand.com", "press@brand.com"]);
   });
 
   it("hands Wayo only an address a provider confirmed", () => {

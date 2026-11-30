@@ -1,6 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { USABLE_CONTACT, hasPublicContact } from "@/lib/creators/contact";
-import { verifiedPublicEmails } from "@/lib/creators/email";
+import { matchableEmails } from "@/lib/creators/email";
 import { prisma } from "@/lib/db";
 import { ICP_MAX_SUBSCRIBERS, ICP_MIN_SUBSCRIBERS } from "@/lib/icp/audience";
 import { icpHost } from "@/lib/icp/identity";
@@ -185,6 +185,7 @@ export async function listWayoIcpMatches(input: {
               sourceType: true,
               sourceUrl: true,
               verificationStatus: true,
+              verificationProvider: true,
               isGenericInbox: true,
               confidenceStatus: true,
             },
@@ -198,7 +199,7 @@ export async function listWayoIcpMatches(input: {
     const creator = link.creator;
     const domainMatch = readDomainMatchAudit(link.domainMatch);
     if (!domainMatch) return [];
-    const emails = verifiedPublicEmails(creator.emails);
+    const emails = matchableEmails(creator.emails);
     const socials = {
       instagram: creator.instagramUrl?.trim() || null,
       twitter: creator.twitterUrl?.trim() || null,

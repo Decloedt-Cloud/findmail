@@ -502,8 +502,8 @@ async function discardCreatedWithoutContact(creatorIds: string[]) {
       tiktokUrl: true,
       emails: {
         where: {
-          verificationStatus: { notIn: ["INVALID", "NOT_FOUND"] as const },
           emailAddress: { not: "" },
+          NOT: { verificationStatus: "INVALID" as const, verificationProvider: "gmail-bounce" },
         },
         select: { id: true },
         take: 1,
@@ -545,8 +545,8 @@ async function pruneUnusableMatches(brandIcpId: string) {
           tiktokUrl: true,
           emails: {
             where: {
-              verificationStatus: { notIn: ["INVALID", "NOT_FOUND"] as const },
               emailAddress: { not: "" },
+              NOT: { verificationStatus: "INVALID" as const, verificationProvider: "gmail-bounce" },
             },
             select: { id: true },
             take: 1,

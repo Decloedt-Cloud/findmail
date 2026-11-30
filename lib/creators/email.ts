@@ -20,9 +20,15 @@ const CONFIDENCE_RANK: Record<ConfidenceStatus, number> = {
 type RankedEmail = Pick<EmailContact, "verificationStatus" | "confidenceStatus"> & {
   isGenericInbox?: boolean;
   emailAddress?: string | null;
+  verificationProvider?: string | null;
 };
 
 const UNUSABLE_EMAIL = new Set(["INVALID", "NOT_FOUND"]);
+
+/** Gmail reported that this mailbox does not exist. */
+export function gmailRejectedAddress(email: { verificationStatus?: string | null; verificationProvider?: string | null }) {
+  return email.verificationStatus === "INVALID" && email.verificationProvider === "gmail-bounce";
+}
 
 function compareEmails(left: RankedEmail, right: RankedEmail) {
   const generic = Number(Boolean(left.isGenericInbox)) - Number(Boolean(right.isGenericInbox));
@@ -43,6 +49,17 @@ export function verifiedPublicEmails<T extends RankedEmail>(emails: T[]) {
 
 export function pickVerifiedEmail<T extends RankedEmail>(emails: T[]) {
   return verifiedPublicEmails(emails)[0] ?? null;
+}
+
+/** Addresses the match can propose. A mailbox stays until Gmail says it does not exist. */
+export function matchableEmails<T extends RankedEmail>(emails: T[]) {
+  return emails
+    .filter((email) => {
+      if (gmailRejectedAddress(email)) return false;
+      if (typeof email.emailAddress === "string" && !email.emailAddress.trim()) return false;
+      return true;
+    })
+    .sort(compareEmails);
 }
 
 /** Every address worth showing. Needs review stays when nothing verified exists. Invalid or blank addresses are dropped. */

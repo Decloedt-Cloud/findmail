@@ -123,7 +123,10 @@ function catalogWhere(input: {
         SELECT 1 FROM "EmailContact" email
         WHERE email."creatorId" = c.id
           AND email."emailAddress" <> ''
-          AND email."verificationStatus" = 'VERIFIED'::"EmailVerificationStatus"
+          AND NOT (
+            email."verificationStatus" = 'INVALID'::"EmailVerificationStatus"
+            AND email."verificationProvider" = 'gmail-bounce'
+          )
       )
       OR (c."instagramUrl" IS NOT NULL AND c."instagramUrl" <> '')
       OR (c."twitterUrl" IS NOT NULL AND c."twitterUrl" <> '')
