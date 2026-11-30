@@ -203,6 +203,10 @@ export const catalogSourceSchema = z.object({
   catalogSource: z.enum(["youtube", "invidious"]),
 });
 
+export const bounceSenderSchema = z.object({
+  bounceSenderEmail: z.string().trim().max(200).refine((value) => value === "" || z.string().email().safeParse(value).success, "Enter an email address"),
+});
+
 export const importConfirmSchema = z.object({
   token: z.string().min(8),
   mapping: z.record(z.string(), z.enum(["channel_id", "channel_name", "channel_url", "video_url", "country", "subscriber_count", "website_url", "email", "ignore"])),

@@ -28,6 +28,8 @@ export default function SettingsPage() {
   const [creatorDays, setCreatorDays] = useState("0");
   const [catalogSource, setCatalogSource] = useState<"youtube" | "invidious">("youtube");
   const [savingSource, setSavingSource] = useState(false);
+  const [bounceSender, setBounceSender] = useState("");
+  const [savingSender, setSavingSender] = useState(false);
 
   useEffect(() => {
     api<Settings>("/api/settings")
@@ -36,6 +38,7 @@ export default function SettingsPage() {
         setExportDays(settings.settings.exportRetentionDays || "30");
         setCreatorDays(settings.settings.creatorRetentionDays || "0");
         setCatalogSource(settings.settings.catalogSource === "invidious" ? "invidious" : "youtube");
+        setBounceSender(settings.settings.bounceSenderEmail || "");
       })
       .catch(() => undefined);
   }, []);
@@ -106,6 +109,40 @@ export default function SettingsPage() {
               }}
             >
               Save source
+            </Button>
+          </CardContent>
+        </Card>
+      ) : null}
+      {admin ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>Delivery check</CardTitle>
+            <CardDescription>Invitations to join Wayo Ads are sent from this address. A Gmail bounce marks the address invalid. No bounce leaves it unchanged.</CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-wrap items-end gap-3">
+            <label className="text-sm">Sender
+              <Input
+                type="email"
+                value={bounceSender}
+                onChange={(event) => setBounceSender(event.target.value)}
+                placeholder="you@gmail.com"
+              />
+            </label>
+            <Button
+              disabled={savingSender}
+              onClick={async () => {
+                setSavingSender(true);
+                try {
+                  await api("/api/settings", { method: "PATCH", body: JSON.stringify({ bounceSenderEmail: bounceSender.trim() }) });
+                  toast.success("Sender saved");
+                } catch (error) {
+                  toast.error(error instanceof Error ? error.message : "Could not save the sender");
+                } finally {
+                  setSavingSender(false);
+                }
+              }}
+            >
+              Save sender
             </Button>
           </CardContent>
         </Card>

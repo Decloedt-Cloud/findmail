@@ -4,8 +4,9 @@ import { ApiError, jsonError, readJson, requireAdmin, requireUser } from "@/lib/
 import { audit } from "@/lib/audit";
 import { integrationStatus } from "@/lib/config";
 import { prisma } from "@/lib/db";
+import { BOUNCE_SENDER_KEY } from "@/lib/email/bounce-mail";
 import { CATALOG_SOURCE_KEY, catalogAvailability } from "@/lib/youtube/catalog-source";
-import { catalogSourceSchema, retentionSchema, userSchema } from "@/lib/schemas";
+import { bounceSenderSchema, catalogSourceSchema, retentionSchema, userSchema } from "@/lib/schemas";
 
 export async function GET() {
   try {
@@ -41,6 +42,17 @@ export async function PATCH(request: Request) {
       });
       await audit(user.id, "settings.catalogSource", "appSetting");
       return NextResponse.json({ saved: true, catalogSource: source.data.catalogSource });
+    }
+    if (body && typeof body === "object" && "bounceSenderEmail" in body) {
+      const sender = bounceSenderSchema.parse(body);
+      const value = sender.bounceSenderEmail.toLowerCase();
+      await prisma.appSetting.upsert({
+        where: { key: BOUNCE_SENDER_KEY },
+        create: { key: BOUNCE_SENDER_KEY, value },
+        update: { value },
+      });
+      await audit(user.id, "settings.bounceSender", "appSetting");
+      return NextResponse.json({ saved: true, bounceSenderEmail: value });
     }
     const input = retentionSchema.parse(body);
     await prisma.$transaction([

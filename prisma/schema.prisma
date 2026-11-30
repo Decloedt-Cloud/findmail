@@ -207,6 +207,8 @@ model EmailContact {
   verificationStatus   EmailVerificationStatus @default(DISCOVERED)
   verificationProvider String?
   verifiedAt           DateTime?
+  bounceProbeSentAt    DateTime?
+  bounceProbeMessageId String?
   isOnOfficialDomain   Boolean                 @default(false)
   isGenericInbox       Boolean                 @default(false)
   pageTitle            String?
