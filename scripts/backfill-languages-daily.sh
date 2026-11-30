@@ -12,7 +12,7 @@
 # The server clock is UTC. This job runs at 08:10 UTC, ten minutes after midnight
 # Pacific in winter, so the weekday below is the quota day:
 #
-#   10 8 * * * cd /var/www/findmail && /bin/sh scripts/backfill-languages-daily.sh 50 >> /var/log/findmail-language-backfill.log 2>&1
+#   10 8 * * * cd /var/www/findmail && /bin/sh scripts/backfill-languages-daily.sh >> /var/log/findmail-language-backfill.log 2>&1
 set -eu
 cd "$(dirname "$0")/.."
 lot=${1:-200}
