@@ -4,14 +4,19 @@ import { prisma } from "../lib/db";
 import { readSpokenLanguage, type SpokenLanguageRead } from "../lib/icp/confirm-spoken";
 import { AVERAGE_VIEWS_METHOD } from "../lib/youtube/metrics";
 import { LANGUAGE_READ_VERSION } from "../lib/youtube/spoken-language";
+import { paceYouTubeFetch, SEARCH_REQUEST_GAP_MS } from "../lib/jobs/fill-pool";
 import { createYouTubeClient, YouTubeApiError } from "../lib/youtube/client";
+import { readCatalogSource } from "../lib/youtube/catalog-source";
+import { createInvidiousClient, invidiousInstance } from "../lib/youtube/invidious";
 import { youtubeQuotaDayStart } from "../lib/youtube/quota-day";
 
 // Usage: npm run db:backfill-languages -- 20
 //        npm run db:backfill-languages -- 46 videos
 //        npx tsx scripts/backfill-creator-languages.ts --limit=20
-// The daily cron sets YOUTUBE_BACKFILL_QUOTA. That caps every YouTube unit already
-// recorded for the current quota day, including matching, and this script stops at that total.
+// The daily cron sets YOUTUBE_BACKFILL_QUOTA. That cap applies when Settings uses
+// the YouTube API. It counts every unit already recorded for the quota day, including
+// matching, and this script stops at that total. When Settings uses Invidious, the
+// same lot runs without that cap.
 // One read fills a missing language and, from the same videos, average views, the last public video, the format, and recent titles.
 // A channel whose language is already current is read without comments. A short empty language read stays pending.
 // `videos` reads only channels that already have a language and views but no stored recent videos.
@@ -77,6 +82,14 @@ function quotaError(error: unknown): boolean {
 }
 
 async function openClient() {
+  if ((await readCatalogSource()) === "invidious") {
+    const origin = invidiousInstance(process.env.INVIDIOUS_INSTANCE);
+    if (origin) {
+      console.log(`catalog source: invidious ${origin}`);
+      return createInvidiousClient(origin, paceYouTubeFetch(fetch, SEARCH_REQUEST_GAP_MS));
+    }
+  }
+  console.log("catalog source: youtube");
   const daily = Number(process.env.YOUTUBE_DAILY_QUOTA || 10000);
   const backfillBudget = Number(process.env.YOUTUBE_BACKFILL_QUOTA || 0);
   const ceiling = backfillBudget > 0 ? Math.min(daily, backfillBudget) : daily;
