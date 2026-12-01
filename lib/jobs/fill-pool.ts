@@ -22,6 +22,8 @@ export const FILL_MAX_RESULTS = 10;
 export const FILL_REQUEST_GAP_MS = 3000;
 /** Manual searches: short gap between any calls, long gap between search.list calls. */
 export const SEARCH_REQUEST_GAP_MS = 1000;
+/** Invidious has no Data API quota. Matching only needs a short pause. */
+export const INVIDIOUS_MATCH_GAP_MS = 500;
 export const SEARCH_CALL_GAP_MS = 5000;
 /** Nightly pool: same spacing, slower searches. */
 export const FILL_SEARCH_CALL_GAP_MS = 6000;

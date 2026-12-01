@@ -118,6 +118,8 @@ function findAboutCountry(node: unknown): string | null {
   return null;
 }
 
+const BROWSE_TIMEOUT_MS = 8_000;
+
 export async function readDeclaredCountry(channelId: string, fetchImpl: YouTubeFetch): Promise<string | null> {
   if (!channelId.startsWith("UC")) return null;
   let response: Awaited<ReturnType<YouTubeFetch>>;
@@ -140,6 +142,7 @@ export async function readDeclaredCountry(channelId: string, fetchImpl: YouTubeF
         browseId: channelId,
         params: ABOUT_PARAMS,
       }),
+      signal: AbortSignal.timeout(BROWSE_TIMEOUT_MS),
     });
   } catch {
     return null;

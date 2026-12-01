@@ -1,6 +1,9 @@
+import { auditFromStoredDomain, decisionFromStoredDomain, readChannelDomain } from "@/lib/icp/channel-domain";
 import { readChannelIcp } from "@/lib/icp/channel-icp";
 import { confirmNeighborVideos, neighborDomainPair } from "@/lib/icp/neighbor-videos";
+import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
+import { Prisma } from "@prisma/client";
 import {
   MIN_DOMAIN_CONFIDENCE,
   readRecentPublicVideos,
@@ -13,6 +16,7 @@ import {
   domainRelationship,
   domainTaxonomyPrompt,
   isDomainPath,
+  isMatchingDomain,
 } from "@/lib/icp/domain-taxonomy";
 import { mapPool } from "@/lib/icp/map-pool";
 
@@ -27,6 +31,7 @@ export type IcpSelectCandidate = {
   description: string | null;
   keywords: string[];
   channelIcp: unknown;
+  channelDomain?: unknown;
   recentPublicVideos: unknown;
 };
 
@@ -180,9 +185,8 @@ async function classify(
 }
 
 function isStrongFit(advertiserPath: string, decision: ChannelDomainDecision) {
-  const relationship = domainRelationship(advertiserPath, decision.path);
   return (
-    (relationship === "same_domain" || relationship === "direct_subdomain")
+    isMatchingDomain(advertiserPath, decision.path)
     && decision.audienceFit === "strong"
     && decision.confidence >= MIN_DOMAIN_CONFIDENCE
   );
@@ -203,7 +207,7 @@ export function agreeDomainAudits(input: {
     const verifier = verified.get(classifier.creatorId);
     if (!verifier || !isStrongFit(input.advertiserPath, verifier) || classifier.path !== verifier.path) continue;
     const relationship = domainRelationship(input.advertiserPath, classifier.path);
-    if (relationship !== "same_domain" && relationship !== "direct_subdomain") continue;
+    if (relationship !== "same_domain" && relationship !== "direct_subdomain" && relationship !== "compatible") continue;
     audits.push({
       taxonomyVersion: DOMAIN_TAXONOMY_VERSION,
       advertiserPath: input.advertiserPath,
@@ -250,52 +254,153 @@ function isAdjacentCandidate(advertiserPath: string, decision: ChannelDomainDeci
 /** A clear domain agreement is kept. A neighbor disagreement is kept only when recent videos cover the subject. */
 export async function selectCreatorsForIcp(input: SelectInput): Promise<DomainSelectionResult> {
   if (input.limit <= 0 || input.candidates.length === 0) return { creatorIds: [], audits: [] };
-  const first = await classifyAll(input, input.candidates, "classifier");
-  const preliminary = first.decisions.filter((decision) =>
-    isStrongFit(input.advertiserDomain.path, decision) || isAdjacentCandidate(input.advertiserDomain.path, decision)
-  );
-  if (preliminary.length === 0) return { creatorIds: [], audits: [] };
-  const preliminaryIds = new Set(preliminary.map((decision) => decision.creatorId));
-  const verifyCandidates = input.candidates.filter((candidate) => preliminaryIds.has(candidate.id));
-  const second = await classifyAll(input, verifyCandidates, "verifier");
-  const agreed = agreeDomainAudits({
-    advertiserPath: input.advertiserDomain.path,
-    classifier: preliminary.filter((decision) => isStrongFit(input.advertiserDomain.path, decision)),
-    verifier: second.decisions,
-    model: first.model || second.model,
-    limit: input.limit,
-  });
-  const accepted = new Set(agreed.map((audit) => audit.classifier.creatorId));
-  const verified = new Map(second.decisions.map((decision) => [decision.creatorId, decision]));
-  const byId = new Map(input.candidates.map((candidate) => [candidate.id, candidate]));
-  const neighbors = preliminary.flatMap((decision) => {
-    if (accepted.has(decision.creatorId)) return [];
-    const other = verified.get(decision.creatorId);
-    const candidate = byId.get(decision.creatorId);
-    if (!other || !candidate) return [];
-    const pair = neighborDomainPair(input.advertiserDomain.path, decision, other);
-    if (!pair) return [];
-    return [{
-      id: decision.creatorId,
-      aligned: pair.aligned,
-      neighbor: pair.neighbor,
-      videos: readRecentPublicVideos(candidate.recentPublicVideos),
-    }];
-  });
-  const rescued = neighbors.length > 0 && agreed.length < input.limit
-    ? await confirmNeighborVideos({
+
+  const storedMatched: DomainMatchAudit[] = [];
+  const storedAdjacent: Array<{
+    id: string;
+    aligned: ChannelDomainDecision;
+    neighbor: ChannelDomainDecision;
+    videos: ReturnType<typeof readRecentPublicVideos>;
+  }> = [];
+  const needsModel: IcpSelectCandidate[] = [];
+  let storedSkipped = 0;
+
+  for (const candidate of input.candidates) {
+    const stored = readChannelDomain(candidate.channelDomain);
+    if (!stored) {
+      needsModel.push(candidate);
+      continue;
+    }
+    const relationship = domainRelationship(input.advertiserDomain.path, stored.path);
+    if (isMatchingDomain(input.advertiserDomain.path, stored.path)) {
+      const audit = auditFromStoredDomain(input.advertiserDomain.path, candidate.id, stored);
+      if (audit) storedMatched.push(audit);
+      continue;
+    }
+    if (relationship === "adjacent" && stored.confidence >= MIN_DOMAIN_CONFIDENCE) {
+      const neighbor = decisionFromStoredDomain(candidate.id, stored);
+      storedAdjacent.push({
+        id: candidate.id,
+        aligned: {
+          creatorId: candidate.id,
+          path: input.advertiserDomain.path,
+          label: input.advertiserDomain.label,
+          evidence: input.advertiserDomain.evidence.slice(0, 5),
+          audienceFit: "strong",
+          confidence: Math.max(input.advertiserDomain.confidence, MIN_DOMAIN_CONFIDENCE),
+        },
+        neighbor: { ...neighbor, audienceFit: "weak" },
+        videos: readRecentPublicVideos(candidate.recentPublicVideos),
+      });
+      continue;
+    }
+    storedSkipped += 1;
+  }
+
+  const roomAfterStored = Math.max(0, input.limit - storedMatched.length);
+  let agreed: DomainMatchAudit[] = [];
+  let preliminaryCount = 0;
+  let modelRescued: DomainMatchAudit[] = [];
+
+  if (roomAfterStored > 0 && needsModel.length > 0) {
+    const first = await classifyAll(input, needsModel, "classifier");
+    await rememberChannelDomains(first.decisions, first.model);
+    const preliminary = first.decisions.filter((decision) =>
+      isStrongFit(input.advertiserDomain.path, decision) || isAdjacentCandidate(input.advertiserDomain.path, decision)
+    );
+    preliminaryCount = preliminary.length;
+    if (preliminary.length > 0) {
+      const preliminaryIds = new Set(preliminary.map((decision) => decision.creatorId));
+      const verifyCandidates = needsModel.filter((candidate) => preliminaryIds.has(candidate.id));
+      const second = await classifyAll(input, verifyCandidates, "verifier");
+      agreed = agreeDomainAudits({
+        advertiserPath: input.advertiserDomain.path,
+        classifier: preliminary.filter((decision) => isStrongFit(input.advertiserDomain.path, decision)),
+        verifier: second.decisions,
+        model: first.model || second.model,
+        limit: roomAfterStored,
+      });
+      const accepted = new Set(agreed.map((audit) => audit.classifier.creatorId));
+      const verified = new Map(second.decisions.map((decision) => [decision.creatorId, decision]));
+      const byId = new Map(needsModel.map((candidate) => [candidate.id, candidate]));
+      const neighbors = preliminary.flatMap((decision) => {
+        if (accepted.has(decision.creatorId)) return [];
+        const other = verified.get(decision.creatorId);
+        const candidate = byId.get(decision.creatorId);
+        if (!other || !candidate) return [];
+        const pair = neighborDomainPair(input.advertiserDomain.path, decision, other);
+        if (!pair) return [];
+        return [{
+          id: decision.creatorId,
+          aligned: pair.aligned,
+          neighbor: pair.neighbor,
+          videos: readRecentPublicVideos(candidate.recentPublicVideos),
+        }];
+      });
+      const room = Math.max(0, roomAfterStored - agreed.length);
+      modelRescued = neighbors.length > 0 && room > 0
+        ? (await confirmNeighborVideos({
+          advertiserDomain: input.advertiserDomain,
+          snapshot: input.snapshot,
+          channels: neighbors,
+        })).slice(0, room)
+        : [];
+    }
+  }
+
+  const acceptedIds = new Set([
+    ...storedMatched.map((audit) => audit.classifier.creatorId),
+    ...agreed.map((audit) => audit.classifier.creatorId),
+    ...modelRescued.map((audit) => audit.classifier.creatorId),
+  ]);
+  const roomForStoredAdjacent = Math.max(0, input.limit - acceptedIds.size);
+  const storedRescued = storedAdjacent.length > 0 && roomForStoredAdjacent > 0
+    ? (await confirmNeighborVideos({
       advertiserDomain: input.advertiserDomain,
       snapshot: input.snapshot,
-      channels: neighbors,
-    })
+      channels: storedAdjacent.filter((row) => !acceptedIds.has(row.id)),
+    })).slice(0, roomForStoredAdjacent)
     : [];
-  const audits = [...agreed, ...rescued].slice(0, input.limit);
+
+  const audits = [...storedMatched, ...agreed, ...modelRescued, ...storedRescued].slice(0, input.limit);
   logger.info("icp domain selection", {
     advertiserDomain: input.advertiserDomain.path,
     candidates: input.candidates.length,
-    classified: preliminary.length,
+    storedMatched: storedMatched.length,
+    storedAdjacent: storedAdjacent.length,
+    storedSkipped,
+    modelCandidates: needsModel.length,
+    classified: preliminaryCount,
     verified: agreed.length,
-    rescued: rescued.length,
+    rescued: modelRescued.length + storedRescued.length,
   });
   return { creatorIds: audits.map((audit) => audit.classifier.creatorId), audits };
+}
+
+/** A live classification is written so the next search does not pay for it again. */
+async function rememberChannelDomains(decisions: ChannelDomainDecision[], model: string) {
+  const at = new Date().toISOString();
+  await Promise.all(decisions.map(async (decision) => {
+    try {
+      await prisma.creator.update({
+        where: { id: decision.creatorId },
+        data: {
+          channelDomain: {
+            taxonomyVersion: DOMAIN_TAXONOMY_VERSION,
+            path: decision.path,
+            label: decision.label,
+            evidence: decision.evidence,
+            confidence: decision.confidence,
+            model: model || "deepseek-chat",
+            classifiedAt: at,
+          } as Prisma.InputJsonValue,
+        },
+      });
+    } catch (error) {
+      logger.warn("channel domain store skipped", {
+        creatorId: decision.creatorId,
+        message: error instanceof Error ? error.message.slice(0, 200) : "unknown",
+      });
+    }
+  }));
 }

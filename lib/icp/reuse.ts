@@ -212,6 +212,8 @@ export async function reuseStoredCreators(input: {
   confirmIds?: (ids: string[]) => Promise<string[]>;
   /** Only channels whose language was read at the current version. No YouTube call. */
   settledLanguage?: boolean;
+  /** False once a newer search owns this profile. Links are not written. */
+  stillCurrent?: () => Promise<boolean>;
 }): Promise<{ eligible: number; linked: number }> {
   if (input.limit <= 0) return { eligible: 0, linked: 0 };
   const requested = input.countries?.length ? input.countries : null;
@@ -224,6 +226,7 @@ export async function reuseStoredCreators(input: {
     description: true,
     keywords: true,
     channelIcp: true,
+    channelDomain: true,
     recentPublicVideos: true,
   } as const;
   const onTopic = catalogQueryText(input.advertiserDomain) || advertiserTopicText(input.snapshot, input.searchQueries);
@@ -235,6 +238,7 @@ export async function reuseStoredCreators(input: {
     description: string | null;
     keywords: string[];
     channelIcp: unknown;
+    channelDomain: unknown;
     recentPublicVideos: unknown;
   }> = [];
   if (onTopic.trim()) {
@@ -332,6 +336,10 @@ export async function reuseStoredCreators(input: {
     limit: domainCandidates.length,
   });
   const ids = catalogCreatorIds(selection.creatorIds, domainCandidates.length);
+  if (input.stillCurrent && !(await input.stillCurrent())) {
+    const linked = await prisma.icpChannelMatch.count({ where: { brandIcpId: input.brandIcpId } });
+    return { eligible: matched.length, linked };
+  }
   if (ids.length === 0) {
     const linked = await prisma.icpChannelMatch.count({ where: { brandIcpId: input.brandIcpId } });
     logger.info("icp catalog reuse", {

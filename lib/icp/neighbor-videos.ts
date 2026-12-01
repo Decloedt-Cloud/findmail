@@ -7,7 +7,7 @@ import {
   type DomainProfile,
   type RecentPublicVideoEvidence,
 } from "@/lib/icp/domain-types";
-import { DOMAIN_TAXONOMY_VERSION, domainRelationship } from "@/lib/icp/domain-taxonomy";
+import { DOMAIN_TAXONOMY_VERSION, domainRelationship, isMatchingDomain } from "@/lib/icp/domain-taxonomy";
 
 /** A neighbor disagreement needs this many recent videos on the campaign subject. */
 export const MIN_NEIGHBOR_VIDEOS = 2;
@@ -32,9 +32,8 @@ export function campaignSubjectText(snapshot: unknown, domain: DomainProfile): s
 }
 
 function isAligned(advertiserPath: string, decision: ChannelDomainDecision) {
-  const relationship = domainRelationship(advertiserPath, decision.path);
   return (
-    (relationship === "same_domain" || relationship === "direct_subdomain")
+    isMatchingDomain(advertiserPath, decision.path)
     && decision.audienceFit === "strong"
     && decision.confidence >= MIN_DOMAIN_CONFIDENCE
   );

@@ -9,6 +9,7 @@ import {
   regionSearchCodes,
 } from "@/lib/icp/audience";
 import { hasPublicContact, USABLE_CONTACT } from "@/lib/creators/contact";
+import { writeChannelDomain } from "@/lib/icp/channel-domain";
 import { writeChannelIcp } from "@/lib/icp/channel-icp";
 import { ensureAdvertiserDomain } from "@/lib/icp/advertiser-domain";
 import { discoverPublicEmail } from "@/lib/icp/public-email";
@@ -27,19 +28,55 @@ import { contentCountryList, readContentCountries, storedCountriesCover } from "
 import { channelLanguageRead, isSpecificLanguageChoice, storedLanguageCovers } from "@/lib/youtube/spoken-language";
 import { icpSearchPausedUntil, youtubeQuotaDayStart } from "@/lib/youtube/quota-day";
 import { isRecentlyActive } from "@/lib/youtube/qualify";
-import { FILL_REQUEST_GAP_MS, paceYouTubeFetch } from "@/lib/jobs/fill-pool";
+import { FILL_REQUEST_GAP_MS, INVIDIOUS_MATCH_GAP_MS, paceYouTubeFetch } from "@/lib/jobs/fill-pool";
 import { isCancelled, JobCancelled, throwIfCancelled } from "@/lib/jobs/progress";
 import type { RecentPublicVideoEvidence } from "@/lib/icp/domain-types";
+
+/** A newer search retargets the profile. This run must not close that search. */
+async function matchStillOwned(brandId: string, processingJobId: string) {
+  const row = await prisma.brandIcp.findFirst({
+    where: { id: brandId, processingJobId },
+    select: { id: true },
+  });
+  return Boolean(row);
+}
+
+async function claimMatch(brandId: string, processingJobId: string) {
+  const claimed = await prisma.brandIcp.updateMany({
+    where: { id: brandId, processingJobId, status: { in: ["QUEUED", "RUNNING"] } },
+    data: { status: "RUNNING", errorSummary: null },
+  });
+  return claimed.count > 0;
+}
+
+async function releaseSupersededJob(processingJobId: string) {
+  await prisma.processingJob.updateMany({
+    where: { id: processingJobId, status: { in: ["QUEUED", "RUNNING"] } },
+    data: {
+      status: "CANCELLED",
+      completedAt: new Date(),
+      errorSummary: "A newer search replaced this one.",
+    },
+  });
+  logger.info("icp match superseded", { processingJobId });
+}
 
 export async function runMatchIcpChannels(processingJobId: string) {
   const brand = await prisma.brandIcp.findUnique({ where: { processingJobId } });
   if (!brand) throw new Error("ICP match is missing its saved profile.");
   if (brand.status === "COMPLETED" && brand.matchedChannelCount > 0) return;
+  if (!(await claimMatch(brand.id, processingJobId))) {
+    await releaseSupersededJob(processingJobId);
+    return;
+  }
 
   const pausedUntil = icpSearchPausedUntil();
   if (pausedUntil && Date.now() < pausedUntil.getTime()) {
     const message = `ICP matching is paused until ${pausedUntil.toISOString()} to stay within the YouTube daily search limit.`;
-    await prisma.brandIcp.update({ where: { id: brand.id }, data: { status: "FAILED", errorSummary: message } });
+    await prisma.brandIcp.updateMany({
+      where: { id: brand.id, processingJobId },
+      data: { status: "FAILED", errorSummary: message },
+    });
     await prisma.processingJob.update({
       where: { id: processingJobId },
       data: { status: "FAILED", errorSummary: message, completedAt: new Date() },
@@ -53,11 +90,6 @@ export async function runMatchIcpChannels(processingJobId: string) {
     return;
   }
 
-  await prisma.brandIcp.update({
-    where: { id: brand.id },
-    data: { status: "RUNNING", errorSummary: null },
-  });
-  await markSearchPhase(brand.id, brand.snapshot, "catalog");
   await prisma.processingJob.update({
     where: { id: processingJobId },
     data: { status: "RUNNING", startedAt: new Date(), progress: 10 },
@@ -68,8 +100,14 @@ export async function runMatchIcpChannels(processingJobId: string) {
   }
 
   const stop = () => throwIfCancelled(processingJobId);
+  const stillCurrent = () => matchStillOwned(brand.id, processingJobId);
 
   try {
+    if (!(await stillCurrent())) {
+      await releaseSupersededJob(processingJobId);
+      return;
+    }
+    await markSearchPhase(brand.id, processingJobId, "catalog");
     const advertiserDomain = await ensureAdvertiserDomain(brand);
     // Links created before domain audits existed are not valid in the strict pipeline.
     await prisma.icpChannelMatch.deleteMany({
@@ -110,11 +148,16 @@ export async function runMatchIcpChannels(processingJobId: string) {
       limit: target,
       excludeCreatorIds: excludedCreatorIds,
       settledLanguage: true,
+      stillCurrent,
     });
+    if (!(await stillCurrent())) {
+      await releaseSupersededJob(processingJobId);
+      return;
+    }
     let reused = Math.max(0, settled.linked - linkedBefore);
     let remaining = Math.max(0, target - reused);
     if (remaining > 0) {
-      const catalogClient = await openMatchClient();
+      const catalogClient = await openMatchClient(countries.length > 0);
       await resumeUnreadCreators(
         catalogClient,
         countries,
@@ -134,6 +177,7 @@ export async function runMatchIcpChannels(processingJobId: string) {
           limit: remaining,
           excludeCreatorIds: [...new Set([...excludedCreatorIds, ...linkedIds.map((row) => row.creatorId)])],
           confirmIds: (ids) => confirmSpokenCreatorIds(catalogClient, ids, languages, stop),
+          stillCurrent,
         });
         reused = Math.max(0, filled.linked - linkedBefore);
         remaining = Math.max(0, target - reused);
@@ -150,9 +194,13 @@ export async function runMatchIcpChannels(processingJobId: string) {
       quotaStopped: false,
     };
     if (remaining > 0) {
+      if (!(await stillCurrent())) {
+        await releaseSupersededJob(processingJobId);
+        return;
+      }
       await skipSettledLanguageMisses(skipChannelIds, languages);
       await skipSettledCountryMisses(skipChannelIds, countries);
-      await markSearchPhase(brand.id, brand.snapshot, "writing");
+      await markSearchPhase(brand.id, processingJobId, "writing");
       const analyzed = await searchQueriesForIcp({
         brandName: brand.brandName,
         websiteUrl: brand.websiteUrl,
@@ -162,11 +210,11 @@ export async function runMatchIcpChannels(processingJobId: string) {
         languages,
       });
       queries = analyzed.queries;
-      await prisma.brandIcp.update({
-        where: { id: brand.id },
+      await prisma.brandIcp.updateMany({
+        where: { id: brand.id, processingJobId },
         data: { searchQueries: analyzed.queries, analysisNote: analyzed.note || null },
       });
-      await markSearchPhase(brand.id, brand.snapshot, "youtube");
+      await markSearchPhase(brand.id, processingJobId, "youtube");
       found = await findAudienceChannels(analyzed.queries, remaining, countries, skipChannelIds, languages, stop);
     }
     if (reused === 0 && found.channels.length === 0) {
@@ -256,6 +304,7 @@ export async function runMatchIcpChannels(processingJobId: string) {
         description: creator.description,
         keywords: creator.keywords,
         channelIcp: creator.channelIcp,
+        channelDomain: creator.channelDomain,
         recentPublicVideos: creator.recentPublicVideos,
       })),
       limit: remaining,
@@ -311,7 +360,7 @@ export async function runMatchIcpChannels(processingJobId: string) {
       return;
     }
     await prisma.brandIcp.updateMany({
-      where: { id: brand.id, status: "RUNNING" },
+      where: { id: brand.id, processingJobId, status: "RUNNING" },
       data: {
         status: "COMPLETED",
         matchedChannelCount: channelCount,
@@ -336,8 +385,8 @@ export async function runMatchIcpChannels(processingJobId: string) {
     }
     const message = error instanceof Error ? error.message : "ICP matching failed.";
     logger.error("icp match failed", { brandIcpId: brand.id, message });
-    await prisma.brandIcp.update({
-      where: { id: brand.id },
+    await prisma.brandIcp.updateMany({
+      where: { id: brand.id, processingJobId, status: { in: ["QUEUED", "RUNNING"] } },
       data: { status: "FAILED", errorSummary: message.slice(0, 800) },
     });
     await prisma.processingJob.update({
@@ -371,7 +420,7 @@ function channelTarget(snapshot: unknown) {
 /** Cancel wins over a later completion. The profile stays cancelled, not failed. */
 async function finishCancelledMatch(brandId: string, processingJobId: string) {
   await prisma.brandIcp.updateMany({
-    where: { id: brandId, status: { in: ["QUEUED", "RUNNING"] } },
+    where: { id: brandId, processingJobId, status: { in: ["QUEUED", "RUNNING"] } },
     data: { status: "CANCELLED" },
   });
   await prisma.processingJob.updateMany({
@@ -395,7 +444,7 @@ async function completeMatchWithNoChannels(input: {
   }
   const kept = await prisma.icpChannelMatch.count({ where: { brandIcpId: input.brandId } });
   await prisma.brandIcp.updateMany({
-    where: { id: input.brandId, status: "RUNNING" },
+    where: { id: input.brandId, processingJobId: input.processingJobId, status: "RUNNING" },
     data: {
       status: "COMPLETED",
       matchedChannelCount: kept,
@@ -477,7 +526,14 @@ async function writeMissingChannelIcps(brandIcpId: string, youtubeChannels: YouT
         };
     try {
       const profile = await writeChannelIcp(source);
-      await prisma.creator.update({ where: { id: creator.id }, data: { channelIcp: profile } });
+      const domain = await writeChannelDomain({ ...source, channelIcp: profile });
+      await prisma.creator.update({
+        where: { id: creator.id },
+        data: {
+          channelIcp: profile,
+          ...(domain ? { channelDomain: domain } : {}),
+        },
+      });
       const { rememberCreatorEmbedding } = await import("@/lib/icp/vector-search");
       await rememberCreatorEmbedding(creator.id).catch((error) => {
         logger.warn("channel embedding skipped", {
@@ -627,11 +683,20 @@ async function creatorsProposedOnOtherRequests(onboardingId: string, brandIcpId:
 const COMMENT_CALL_BUDGET = 240;
 const CREATOR_COMMENT_VIDEOS = 30;
 const UPLOAD_SAMPLE = 200;
+/** Live Invidious/YouTube fill after the catalog. Beyond this the match finishes with what it has. */
+const LIVE_SEARCH_BUDGET_MS = 8 * 60 * 1000;
 
-async function openMatchClient() {
+async function openMatchClient(readCountry = true) {
   if ((await readCatalogSource()) === "invidious") {
     const origin = invidiousInstance(process.env.INVIDIOUS_INSTANCE);
-    if (origin) return createInvidiousClient(origin, paceYouTubeFetch(fetch, FILL_REQUEST_GAP_MS));
+    if (origin) {
+      return createInvidiousClient(
+        origin,
+        paceYouTubeFetch(fetch, INVIDIOUS_MATCH_GAP_MS),
+        undefined,
+        { readCountry },
+      );
+    }
   }
   const daily = Number(process.env.YOUTUBE_DAILY_QUOTA || 10000);
   const since = youtubeQuotaDayStart();
@@ -701,8 +766,10 @@ async function findAudienceChannels(
     belowMinimum: 0,
     aboveMaximum: 0,
   };
-  const searchClient = await openMatchClient();
+  const searchClient = await openMatchClient(countries.length > 0);
   let quotaStopped = false;
+  let liveBudgetSpent = false;
+  const liveDeadline = Date.now() + LIVE_SEARCH_BUDGET_MS;
   const spoken = languages.filter(Boolean);
   const multiLanguage = spoken.length > 1;
   const singleCountry = countries.length === 1;
@@ -716,14 +783,23 @@ async function findAudienceChannels(
   const languagePasses: Array<string | null> = multiLanguage ? spoken : [spoken[0] ?? null];
   const phrases = icpSearchPlan(queries);
   const maxPages = singleCountry && !multiLanguage ? 2 : 1;
+  const liveOver = () => {
+    if (Date.now() < liveDeadline) return false;
+    if (!liveBudgetSpent) {
+      liveBudgetSpent = true;
+      logger.warn("icp live search budget spent", { inspected, kept: kept.size });
+    }
+    return true;
+  };
   for (const relevanceLanguage of languagePasses) {
   for (const regionCode of regions) {
-    if (kept.size >= poolTarget || quotaStopped) break;
+    if (kept.size >= poolTarget || quotaStopped || liveOver()) break;
     for (const { query } of phrases) {
-      if (kept.size >= poolTarget || quotaStopped) break;
+      if (kept.size >= poolTarget || quotaStopped || liveOver()) break;
       await stop();
       let pageToken: string | undefined;
       for (let pageIndex = 0; pageIndex < maxPages && kept.size < poolTarget; pageIndex += 1) {
+        if (liveOver()) break;
         await stop();
         let page;
         try {
@@ -738,8 +814,13 @@ async function findAudienceChannels(
           });
         } catch (error) {
           if (error instanceof JobCancelled) throw error;
-          if (error instanceof YouTubeApiError && error.code === "QUOTA") {
+          if (error instanceof YouTubeApiError && (error.code === "QUOTA" || error.code === "RETRYABLE")) {
+            // Invidious 500/timeout: stop the live fill. The catalog links already written stay.
             quotaStopped = true;
+            logger.warn("icp live search stopped", {
+              code: error.code,
+              message: error.message.slice(0, 300),
+            });
             break;
           }
           throw error;
@@ -748,7 +829,21 @@ async function findAudienceChannels(
         const fresh = [...new Set(page.items.map((item) => item.channelId).filter(Boolean))];
         inspected += fresh.length;
         if (fresh.length > 0) {
-          const channels = await loadChannels(fresh, searchClient);
+          let channels: YouTubeChannel[] = [];
+          try {
+            channels = await loadChannels(fresh, searchClient);
+          } catch (error) {
+            if (error instanceof JobCancelled) throw error;
+            if (error instanceof YouTubeApiError && (error.code === "QUOTA" || error.code === "RETRYABLE")) {
+              quotaStopped = true;
+              logger.warn("icp live channel load stopped", {
+                code: error.code,
+                message: error.message.slice(0, 300),
+              });
+              break;
+            }
+            throw error;
+          }
           for (const channel of channels) {
             const declaredMatch = countries.length === 0 || channelInRequestedRegion(channel.country, countries);
             const inBand = matchesSubscriberRange(
@@ -817,6 +912,7 @@ async function findAudienceChannels(
   const selected = [...[...kept.values()].slice(0, pool), ...unplaced.values()];
   const uploadIds = new Map<string, string[]>();
   for (const entry of selected) {
+    if (quotaStopped || liveOver()) break;
     await stop();
     const playlistId = entry.channel.uploadsPlaylistId;
     if (!playlistId) continue;
@@ -828,7 +924,7 @@ async function findAudienceChannels(
       if (date && !Number.isNaN(date.getTime())) entry.publishedAt = date;
     } catch (error) {
       if (error instanceof JobCancelled) throw error;
-      if (error instanceof YouTubeApiError && error.code === "QUOTA") {
+      if (error instanceof YouTubeApiError && (error.code === "QUOTA" || error.code === "RETRYABLE")) {
         quotaStopped = true;
         break;
       }
@@ -843,13 +939,14 @@ async function findAudienceChannels(
   const videoIds = [...new Set([...uploadIds.values()].flat())];
   try {
     for (let index = 0; index < videoIds.length; index += 50) {
+      if (quotaStopped || liveOver()) break;
       await stop();
       const batch = await searchClient.listVideos(videoIds.slice(index, index + 50));
       for (const video of batch) details.set(video.id, video);
     }
   } catch (error) {
     if (error instanceof JobCancelled) throw error;
-    if (error instanceof YouTubeApiError && error.code === "QUOTA") quotaStopped = true;
+    if (error instanceof YouTubeApiError && (error.code === "QUOTA" || error.code === "RETRYABLE")) quotaStopped = true;
     else logger.warn("icp video stats skipped", { message: error instanceof Error ? error.message : "unknown" });
   }
   for (const entry of selected) {
@@ -947,13 +1044,22 @@ async function findAudienceChannels(
 }
 
 /** The step the advertiser is shown. Kept off the ICP text sent to the model. */
-async function markSearchPhase(brandId: string, snapshot: unknown, phase: "catalog" | "writing" | "youtube") {
+async function markSearchPhase(
+  brandId: string,
+  processingJobId: string,
+  phase: "catalog" | "writing" | "youtube",
+) {
+  const current = await prisma.brandIcp.findFirst({
+    where: { id: brandId, processingJobId },
+    select: { snapshot: true },
+  });
+  if (!current) return;
   const base =
-    snapshot && typeof snapshot === "object" && !Array.isArray(snapshot)
-      ? { ...(snapshot as Record<string, unknown>) }
+    current.snapshot && typeof current.snapshot === "object" && !Array.isArray(current.snapshot)
+      ? { ...(current.snapshot as Record<string, unknown>) }
       : {};
-  await prisma.brandIcp.update({
-    where: { id: brandId },
+  await prisma.brandIcp.updateMany({
+    where: { id: brandId, processingJobId },
     data: { snapshot: { ...base, searchPhase: phase } as Prisma.InputJsonValue },
   });
 }

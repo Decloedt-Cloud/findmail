@@ -170,6 +170,8 @@ model Creator {
   matchedVideoViews    Int?
   matchedVideoPublishedAt DateTime?
   channelIcp           Json?
+  /// Channel content domain from the taxonomy. Written once; matching reuses it.
+  channelDomain        Json?
   /// pgvector column written in SQL. The Prisma client does not read it.
   embedding            Unsupported("vector(768)")?
   embeddingModel       String?

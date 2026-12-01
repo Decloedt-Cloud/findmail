@@ -29,7 +29,7 @@ const worker = new Worker(
     }
     await runProcessingJob(String(job.data.processingJobId));
   },
-  { connection, concurrency },
+  { connection, concurrency, lockDuration: 10 * 60 * 1000 },
 );
 
 worker.on("failed", async (job, error) => {

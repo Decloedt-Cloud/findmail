@@ -34,7 +34,7 @@ export type DomainMatchAudit = {
   advertiserPath: string;
   classifier: ChannelDomainDecision;
   verifier: ChannelDomainDecision;
-  relationship: "same_domain" | "direct_subdomain" | "adjacent_videos";
+  relationship: "same_domain" | "direct_subdomain" | "compatible" | "adjacent_videos";
   confidence: number;
   evidence: string[];
   model: string;
@@ -116,9 +116,13 @@ export function readDomainMatchAudit(value: unknown): DomainMatchAudit | null {
     || typeof row.confidence !== "number"
     || row.confidence < MIN_DOMAIN_CONFIDENCE
   ) return null;
-  const relationship = row.relationship === "same_domain" || row.relationship === "direct_subdomain" || row.relationship === "adjacent_videos"
-    ? row.relationship
-    : null;
+  const relationship =
+    row.relationship === "same_domain"
+    || row.relationship === "direct_subdomain"
+    || row.relationship === "compatible"
+    || row.relationship === "adjacent_videos"
+      ? row.relationship
+      : null;
   if (!relationship) return null;
   const evidence = strings(row.evidence);
   if (evidence.length === 0) return null;

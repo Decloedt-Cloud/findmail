@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { domainInputHash, domainProfileFromReply, readRecentPublicVideos } from "@/lib/icp/domain-types";
-import { canonicalizeDomainPath, domainRelationship } from "@/lib/icp/domain-taxonomy";
+import { canonicalizeDomainPath, domainRelationship, domainsAreCompatible, isMatchingDomain } from "@/lib/icp/domain-taxonomy";
 
 describe("domainInputHash", () => {
   it("ignores search controls but changes with the business offer", () => {
@@ -53,6 +53,16 @@ describe("domain taxonomy", () => {
     expect(domainRelationship("fashion/apparel/general", "fashion/apparel/streetwear")).toBe("direct_subdomain");
     expect(domainRelationship("fashion/apparel/general", "fashion/styling/general")).toBe("adjacent");
     expect(domainRelationship("fashion/apparel/general", "travel/destinations/general")).toBe("unrelated");
+  });
+
+  it("links a product domain to the content domain that speaks to its buyers", () => {
+    expect(domainRelationship("fashion/footwear/general", "sports/general/general")).toBe("compatible");
+    expect(domainRelationship("sports/general/general", "fashion/footwear/general")).toBe("compatible");
+    expect(domainRelationship("fashion/footwear/general", "fitness/training/general")).toBe("compatible");
+    expect(domainRelationship("technology/cameras/general", "arts/photography/general")).toBe("compatible");
+    expect(domainsAreCompatible("fashion/footwear/general", "beauty/makeup/general")).toBe(false);
+    expect(isMatchingDomain("fashion/footwear/general", "sports/general/general")).toBe(true);
+    expect(isMatchingDomain("fashion/apparel/general", "sports/general/general")).toBe(false);
   });
 });
 

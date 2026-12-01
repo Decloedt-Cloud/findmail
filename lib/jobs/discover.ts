@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/db";
+import { writeChannelDomain } from "@/lib/icp/channel-domain";
 import { writeChannelIcp } from "@/lib/icp/channel-icp";
 import { discardCreatorIfUnreachable } from "@/lib/creators/contact";
 import { logger } from "@/lib/logger";
@@ -91,7 +92,20 @@ export async function runDiscoverCreators(jobId: string) {
       if (!saved.creator.channelIcp) {
         try {
           const profile = await writeChannelIcp(channel);
-          await prisma.creator.update({ where: { id: saved.creator.id }, data: { channelIcp: profile } });
+          const domain = await writeChannelDomain({
+            id: channel.id,
+            title: channel.title,
+            description: channel.description,
+            keywords: channel.keywords,
+            channelIcp: profile,
+          });
+          await prisma.creator.update({
+            where: { id: saved.creator.id },
+            data: {
+              channelIcp: profile,
+              ...(domain ? { channelDomain: domain } : {}),
+            },
+          });
         } catch (error) {
           logger.error("channel icp failed", {
             creatorId: saved.creator.id,

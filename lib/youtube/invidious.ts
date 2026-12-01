@@ -17,6 +17,8 @@ import { readDeclaredCountry } from "@/lib/youtube/declared-country";
  */
 
 const PAGE_SIZE = 20;
+/** One hung instance must not leave the match worker RUNNING. */
+export const INVIDIOUS_REQUEST_TIMEOUT_MS = 15_000;
 
 function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" ? (value as Record<string, unknown>) : {};
@@ -100,9 +102,13 @@ export class InvidiousClient {
     private readonly origin: string,
     private readonly fetchImpl: YouTubeFetch,
     private readonly rateLimitWaitsMs: number[] = RATE_LIMIT_WAITS_MS,
+    /** About-tab country. Skip when the campaign has no country filter. */
+    private readonly readCountry = true,
+    private readonly requestTimeoutMs = INVIDIOUS_REQUEST_TIMEOUT_MS,
   ) {}
 
   private async withCountry(channel: YouTubeChannel): Promise<YouTubeChannel> {
+    if (!this.readCountry) return channel;
     channel.country = await readDeclaredCountry(channel.id, this.fetchImpl);
     return channel;
   }
@@ -115,9 +121,15 @@ export class InvidiousClient {
     for (let attempt = 0; ; attempt += 1) {
       let response: Awaited<ReturnType<YouTubeFetch>>;
       try {
-        response = await this.fetchImpl(url.toString());
+        response = await this.fetchImpl(url.toString(), {
+          signal: AbortSignal.timeout(this.requestTimeoutMs),
+        });
       } catch (error) {
-        throw new YouTubeApiError(error instanceof Error ? error.message : "Invidious request failed", "RETRYABLE");
+        const timedOut = error instanceof Error && (error.name === "TimeoutError" || /aborted|timeout/i.test(error.message));
+        throw new YouTubeApiError(
+          timedOut ? `Invidious request timed out after ${this.requestTimeoutMs}ms` : error instanceof Error ? error.message : "Invidious request failed",
+          "RETRYABLE",
+        );
       }
       const body = await response.json().catch(() => ({}));
       if (response.ok) return body;
@@ -309,10 +321,21 @@ function mapVideo(body: unknown): YouTubeVideoDetails | null {
   };
 }
 
-export function createInvidiousClient(instance: string, fetchImpl: YouTubeFetch, rateLimitWaitsMs?: number[]) {
+export function createInvidiousClient(
+  instance: string,
+  fetchImpl: YouTubeFetch,
+  rateLimitWaitsMs?: number[],
+  options?: { readCountry?: boolean; requestTimeoutMs?: number },
+) {
   const origin = invidiousInstance(instance);
   if (!origin) {
     throw new YouTubeApiError("INVIDIOUS_INSTANCE is not a valid URL", "NOT_CONFIGURED");
   }
-  return new InvidiousClient(origin, fetchImpl, rateLimitWaitsMs);
+  return new InvidiousClient(
+    origin,
+    fetchImpl,
+    rateLimitWaitsMs,
+    options?.readCountry !== false,
+    options?.requestTimeoutMs ?? INVIDIOUS_REQUEST_TIMEOUT_MS,
+  );
 }

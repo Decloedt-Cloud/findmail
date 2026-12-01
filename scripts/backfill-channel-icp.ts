@@ -1,6 +1,7 @@
 import "../lib/load-env";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../lib/db";
+import { writeChannelDomain } from "../lib/icp/channel-domain";
 import { writeChannelIcp } from "../lib/icp/channel-icp";
 import { createYouTubeClient, type YouTubeChannel } from "../lib/youtube/client";
 
@@ -50,12 +51,14 @@ async function main() {
       };
       try {
         const profile = await writeChannelIcp(source);
+        const domain = await writeChannelDomain({ ...source, channelIcp: profile });
         // The fallback profile is named "<title> viewers"; count it so we know whether DeepSeek answered.
         if (profile.name === `${source.title} viewers`.slice(0, 120)) fallback += 1;
         await prisma.creator.update({
           where: { id: creator.id },
           data: {
             channelIcp: profile,
+            ...(domain ? { channelDomain: domain } : {}),
             ...(creator.description ? {} : { description: source.description || null }),
           },
         });

@@ -69,6 +69,23 @@ describe("invidious catalog", () => {
     expect(video?.viewCount).toBe(80);
   });
 
+  it("times out a hung instance instead of waiting forever", async () => {
+    const client = createInvidiousClient(
+      "https://invidious.example",
+      (_url, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            const error = new Error("The operation was aborted");
+            error.name = "TimeoutError";
+            reject(error);
+          });
+        }),
+      [],
+      { requestTimeoutMs: 20, readCountry: false },
+    );
+    await expect(client.listChannels(["UCada"])).rejects.toMatchObject({ code: "RETRYABLE" });
+  });
+
   it("waits and retries when the instance answers 429", async () => {
     let calls = 0;
     const client = createInvidiousClient(

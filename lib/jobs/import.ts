@@ -8,6 +8,7 @@ import { prisma, isUniqueViolation } from "@/lib/db";
 import { isCancelled, markRunning, recordJobError, refreshJobCounts, updateProgress } from "@/lib/jobs/progress";
 import { ensureDataDirs, paths } from "@/lib/paths";
 import { assertPublicHttpUrl } from "@/lib/ssrf";
+import { writeChannelDomain } from "@/lib/icp/channel-domain";
 import { writeChannelIcp } from "@/lib/icp/channel-icp";
 import { fillMissingMatchCriteria, type StoredMatchCriteria } from "@/lib/jobs/import-criteria";
 import { logger } from "@/lib/logger";
@@ -158,6 +159,26 @@ async function channelIcpFor(source: {
   }
 }
 
+async function channelDomainFor(
+  source: {
+    id: string;
+    title: string;
+    description: string;
+    keywords: string[];
+  },
+  icp: Awaited<ReturnType<typeof writeChannelIcp>>,
+) {
+  try {
+    return await writeChannelDomain({ ...source, channelIcp: icp });
+  } catch (error) {
+    logger.warn("csv import channel domain skipped", {
+      channelId: source.id,
+      message: error instanceof Error ? error.message : "unknown",
+    });
+    return null;
+  }
+}
+
 export async function importRow(row: ImportRow, strategy: DuplicateStrategy) {
   let channelId = row.channelId;
   let resolvedName = row.channelName;
@@ -229,18 +250,33 @@ export async function importRow(row: ImportRow, strategy: DuplicateStrategy) {
       keywords = channel.keywords;
     }
   }
-  const icp = needsIcp
-    ? await channelIcpFor({
-        id: channelId,
-        title: resolvedName || channelId,
-        description: description ?? "",
-        keywords,
-        country: row.country,
-      })
+  const icpSource = {
+    id: channelId,
+    title: resolvedName || channelId,
+    description: description ?? "",
+    keywords,
+    country: row.country,
+  };
+  const icp = needsIcp ? await channelIcpFor(icpSource) : null;
+  const domain = icp
+    ? await channelDomainFor({
+        id: icpSource.id,
+        title: icpSource.title,
+        description: icpSource.description,
+        keywords: icpSource.keywords,
+      }, icp)
     : null;
 
   if (existing && strategy === "SKIP") {
-    if (icp) await prisma.creator.update({ where: { id: existing.id }, data: { channelIcp: icp } });
+    if (icp) {
+      await prisma.creator.update({
+        where: { id: existing.id },
+        data: {
+          channelIcp: icp,
+          ...(domain ? { channelDomain: domain } : {}),
+        },
+      });
+    }
     await prisma.dedupEvent.create({ data: { kind: "channel", key: channelId, source: "csv-import" } });
     const { rememberCreatorEmbedding } = await import("@/lib/icp/vector-search");
     await rememberCreatorEmbedding(existing.id).catch((error) => {
@@ -270,6 +306,7 @@ export async function importRow(row: ImportRow, strategy: DuplicateStrategy) {
     discoverySource: "CSV_IMPORT" as const,
     discoveredAt: new Date(),
     channelIcp: icp ?? undefined,
+    channelDomain: domain ?? undefined,
   };
 
   let creatorId: string;
@@ -307,7 +344,14 @@ export async function importRow(row: ImportRow, strategy: DuplicateStrategy) {
           websiteStatus: website ? ("FOUND" as const) : existing.websiteStatus,
           websiteEvidence: website ? createData.websiteEvidence : existing.websiteEvidence,
         };
-    await prisma.creator.update({ where: { id: existing.id }, data: { ...merged, channelIcp: icp ?? undefined } });
+    await prisma.creator.update({
+      where: { id: existing.id },
+      data: {
+        ...merged,
+        channelIcp: icp ?? undefined,
+        ...(domain ? { channelDomain: domain } : {}),
+      },
+    });
     creatorId = existing.id;
   }
 

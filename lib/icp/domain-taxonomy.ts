@@ -76,15 +76,71 @@ export function domainTaxonomyPrompt() {
   return DOMAIN_PATHS.join("\n");
 }
 
-/** Same leaf, or a path inside the same top-level and second-level branch. */
+/**
+ * Product domain ↔ content domain that speaks to the same buyer.
+ * The taxonomy stores the product under one tree and the channel under another;
+ * these pairs are still a match. Prefixes are path prefixes (`fashion/footwear`
+ * covers `fashion/footwear/general`). The link is symmetric.
+ */
+const DOMAIN_AFFINITIES: ReadonlyArray<readonly [string, string]> = [
+  ["fashion/footwear", "sports"],
+  ["fashion/footwear", "fitness"],
+  ["technology/cameras", "arts/photography"],
+  ["fitness/nutrition", "health/wellness"],
+  ["health/wellness", "fitness"],
+  ["technology/consumer-electronics", "gaming"],
+  ["food/cooking", "travel"],
+  ["food/restaurants", "travel"],
+];
+
+function pathUnder(path: string, prefix: string) {
+  return path === prefix || path.startsWith(`${prefix}/`);
+}
+
+export function domainsAreCompatible(advertiserPath: string, channelPath: string) {
+  if (!advertiserPath || !channelPath || advertiserPath === channelPath) return false;
+  for (const [left, right] of DOMAIN_AFFINITIES) {
+    if (
+      (pathUnder(advertiserPath, left) && pathUnder(channelPath, right))
+      || (pathUnder(advertiserPath, right) && pathUnder(channelPath, left))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export type DomainRelationship =
+  | "same_domain"
+  | "direct_subdomain"
+  | "compatible"
+  | "adjacent"
+  | "unrelated";
+
+/**
+ * Same leaf, same branch, a product↔content affinity, or the same top-level
+ * domain. Affinity is closer than adjacency: it is an automatic keep when the
+ * audience fit is strong.
+ */
 export function domainRelationship(
   advertiserPath: string,
   channelPath: string,
-): "same_domain" | "direct_subdomain" | "adjacent" | "unrelated" {
+): DomainRelationship {
   if (advertiserPath === channelPath) return "same_domain";
   const advertiser = advertiserPath.split("/");
   const channel = channelPath.split("/");
   if (advertiser[0] === channel[0] && advertiser[1] === channel[1]) return "direct_subdomain";
+  if (domainsAreCompatible(advertiserPath, channelPath)) return "compatible";
   if (advertiser[0] === channel[0]) return "adjacent";
   return "unrelated";
+}
+
+/** Paths that count as a strong domain match for the advertiser. */
+export function isMatchingDomain(advertiserPath: string, channelPath: string) {
+  const relationship = domainRelationship(advertiserPath, channelPath);
+  return (
+    relationship === "same_domain"
+    || relationship === "direct_subdomain"
+    || relationship === "compatible"
+  );
 }

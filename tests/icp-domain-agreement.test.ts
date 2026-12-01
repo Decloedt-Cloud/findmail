@@ -62,6 +62,29 @@ describe("agreeDomainAudits", () => {
     });
     expect(audits).toEqual([]);
   });
+
+  it("keeps a content domain that is compatible with the product domain", () => {
+    const sports = {
+      creatorId: "sports",
+      path: "sports/general/general",
+      label: "Sports",
+      evidence: ["The channel covers football and running."],
+      audienceFit: "strong" as const,
+      confidence: 0.92,
+    };
+    const audits = agreeDomainAudits({
+      advertiserPath: "fashion/footwear/general",
+      classifier: [sports, travel],
+      verifier: [
+        { ...sports, confidence: 0.9 },
+        { ...travel, audienceFit: "weak" },
+      ],
+      model: "deepseek-chat",
+      limit: 10,
+    });
+    expect(audits.map((audit) => audit.classifier.creatorId)).toEqual(["sports"]);
+    expect(audits[0]?.relationship).toBe("compatible");
+  });
 });
 
 describe("readDomainMatchAudit", () => {
