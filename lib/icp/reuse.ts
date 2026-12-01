@@ -5,7 +5,7 @@ import { USABLE_CONTACT } from "@/lib/creators/contact";
 import { ICP_MAX_SUBSCRIBERS, ICP_MIN_SUBSCRIBERS } from "@/lib/icp/audience";
 import { selectCreatorsForIcp } from "@/lib/icp/select-creators";
 import { embedText } from "@/lib/icp/embed";
-import { nearestStoredCreatorIds } from "@/lib/icp/vector-search";
+import { MAX_DOMAIN_DISTANCE, nearestStoredCreatorIds } from "@/lib/icp/vector-search";
 import { activeSince } from "@/lib/youtube/qualify";
 import { isSpecificLanguageChoice, LANGUAGE_READ_VERSION } from "@/lib/youtube/spoken-language";
 import { type DomainProfile } from "@/lib/icp/domain-types";
@@ -228,6 +228,7 @@ export async function reuseStoredCreators(input: {
   } as const;
   const onTopic = catalogQueryText(input.advertiserDomain) || advertiserTopicText(input.snapshot, input.searchQueries);
   let mode: "vector" | "scan" = "scan";
+  let farthest: number | null = null;
   let candidates: Array<{
     id: string;
     channelName: string;
@@ -247,9 +248,11 @@ export async function reuseStoredCreators(input: {
         settledLanguage: input.settledLanguage === true,
         excludeCreatorIds: excluded,
         requireRecentActivity: true,
+        maxDistance: MAX_DOMAIN_DISTANCE,
       });
       if (nearest.status === "hits") {
         mode = "vector";
+        farthest = nearest.farthest;
         const rows = await prisma.creator.findMany({
           where: { id: { in: nearest.ids } },
           select: creatorSelect,
@@ -299,6 +302,7 @@ export async function reuseStoredCreators(input: {
       brandIcpId: input.brandIcpId,
       mode,
       pool: candidates.length,
+      farthest,
       eligible: matched.length,
       sent: 0,
       selected: 0,
@@ -333,6 +337,7 @@ export async function reuseStoredCreators(input: {
       brandIcpId: input.brandIcpId,
       mode,
       pool: candidates.length,
+      farthest,
       eligible: matched.length,
       sent: domainCandidates.length,
       selected: 0,
@@ -355,6 +360,7 @@ export async function reuseStoredCreators(input: {
     brandIcpId: input.brandIcpId,
     mode,
     pool: candidates.length,
+    farthest,
     eligible: matched.length,
     sent: domainCandidates.length,
     selected: selection.creatorIds.length,

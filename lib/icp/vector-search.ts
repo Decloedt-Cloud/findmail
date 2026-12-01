@@ -133,8 +133,20 @@ function catalogWhere(input: {
   `;
 }
 
+/**
+ * Cosine distance on normalized vectors (`<=>`): 0 is the same text.
+ * Channels farther than this from the advertiser domain are not sent to the model.
+ * 0.6 is similarity 0.4, which keeps a neighboring business domain and drops a
+ * distant one (gaming, beauty, ASMR).
+ */
+export const MAX_DOMAIN_DISTANCE = 0.6;
+
+export function isNearDomain(distance: number, max = MAX_DOMAIN_DISTANCE): boolean {
+  return Number.isFinite(distance) && distance >= 0 && distance <= max;
+}
+
 export type VectorLookup =
-  | { status: "hits"; ids: string[] }
+  | { status: "hits"; ids: string[]; farthest: number }
   | { status: "none" }
   | { status: "unavailable" };
 
@@ -152,18 +164,29 @@ export async function nearestStoredCreatorIds(input: {
   excludeCreatorIds: string[];
   requireRecentActivity: boolean;
   limit?: number;
+  /** Drops channels farther than this cosine distance from the query. */
+  maxDistance?: number;
 }): Promise<VectorLookup> {
   const where = catalogWhere({ ...input, model: input.model });
+  const vector = vectorLiteral(input.vector);
   const limitSql = input.limit && input.limit > 0 ? Prisma.sql`LIMIT ${Math.floor(input.limit)}` : Prisma.empty;
+  const distanceSql =
+    input.maxDistance != null && Number.isFinite(input.maxDistance)
+      ? Prisma.sql`AND (c.embedding <=> ${vector}) <= ${input.maxDistance}`
+      : Prisma.empty;
   try {
-    const rows = await prisma.$queryRaw<{ id: string }[]>(Prisma.sql`
-      SELECT c.id
+    const rows = await prisma.$queryRaw<{ id: string; distance: number }[]>(Prisma.sql`
+      SELECT c.id, (c.embedding <=> ${vector}) AS distance
       FROM "Creator" c
       WHERE ${where}
-      ORDER BY c.embedding <=> ${vectorLiteral(input.vector)}
+      ${distanceSql}
+      ORDER BY c.embedding <=> ${vector}
       ${limitSql}
     `);
-    if (rows.length > 0) return { status: "hits", ids: rows.map((row) => row.id) };
+    if (rows.length > 0) {
+      const farthest = Number(rows[rows.length - 1]?.distance);
+      return { status: "hits", ids: rows.map((row) => row.id), farthest };
+    }
     const present = await prisma.$queryRaw<{ found: boolean }[]>(Prisma.sql`
       SELECT EXISTS(
         SELECT 1 FROM "Creator" c
