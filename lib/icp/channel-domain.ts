@@ -13,6 +13,14 @@ import {
   domainTaxonomyPrompt,
 } from "@/lib/icp/domain-taxonomy";
 
+/**
+ * Trust thresholds for a stored channel domain:
+ * - any score is stored
+ * - `CHANNEL_DOMAIN_FILTER_MIN` may skip an unrelated path without a live call
+ * - `MIN_DOMAIN_CONFIDENCE` may auto-match or open the neighbor-video path
+ */
+export const CHANNEL_DOMAIN_FILTER_MIN = 0.7;
+
 export type ChannelDomainSource = {
   id: string;
   title: string;
@@ -22,7 +30,11 @@ export type ChannelDomainSource = {
 };
 
 export function readChannelDomain(value: unknown): DomainProfile | null {
-  return readDomainProfile(value);
+  return readDomainProfile(value, { minConfidence: 0 });
+}
+
+export function domainConfidenceTrusted(domain: DomainProfile, min = CHANNEL_DOMAIN_FILTER_MIN) {
+  return domain.confidence >= min;
 }
 
 function channelDomainInstructions() {
@@ -31,8 +43,10 @@ function channelDomainInstructions() {
     "Decide from the channel name, the About description, the keywords, and the audience profile.",
     "Recent videos are not evidence.",
     "Choose exactly one path from the canonical taxonomy.",
-    "Confidence is not a guess: use 0.85 or higher only when the channel profile is specific and unambiguous.",
+    "When the niche is identifiable from that profile, set confidence to at least 0.85.",
+    "Use a lower confidence only when the profile is genuinely thin or mixed across unrelated niches.",
     "Cite concise evidence from the profile.",
+    "Return a single JSON object only. No markdown.",
     'Return JSON only: {"path":"","label":"","evidence":[""],"confidence":0}.',
     `Taxonomy version ${DOMAIN_TAXONOMY_VERSION}:`,
     domainTaxonomyPrompt(),
@@ -58,6 +72,14 @@ function channelDomainPayload(channel: ChannelDomainSource) {
   };
 }
 
+function shouldRetryDomain(reason: string, status: number) {
+  if (status === 429 || status >= 500) return true;
+  if (!status || status === 200) {
+    return reason === "the reply was not JSON" || reason.startsWith("http-");
+  }
+  return false;
+}
+
 /** Classifies the channel once. Null means the profile was too thin to store. */
 export async function writeChannelDomain(channel: ChannelDomainSource): Promise<DomainProfile | null> {
   const apiKey = process.env.DEEPSEEK_API_KEY?.trim();
@@ -67,7 +89,7 @@ export async function writeChannelDomain(channel: ChannelDomainSource): Promise<
   const requestBody = JSON.stringify({
     model,
     temperature: 0,
-    max_tokens: 1200,
+    max_tokens: 2000,
     response_format: { type: "json_object" },
     messages: [
       { role: "system", content: channelDomainInstructions() },
@@ -85,22 +107,18 @@ export async function writeChannelDomain(channel: ChannelDomainSource): Promise<
       });
       const body = (await response.json().catch(() => ({}))) as { choices?: { message?: { content?: string } }[] };
       const content = body.choices?.[0]?.message?.content ?? "";
-      const read = domainProfileFromReply(content, model);
+      const read = domainProfileFromReply(content, model, { minConfidence: 0 });
       if (response.ok && read.profile) return read.profile;
-      const retryable = response.ok || response.status === 429 || response.status >= 500;
-      if (attempt === 1 && retryable) {
-        logger.warn("channel domain retry", {
-          channelId: channel.id,
-          attempt,
-          reason: response.ok ? read.reason : `http-${response.status}`,
-        });
+      const reason = response.ok ? read.reason || "unreadable" : `http-${response.status}`;
+      if (attempt === 1 && shouldRetryDomain(reason, response.status)) {
+        logger.warn("channel domain retry", { channelId: channel.id, attempt, reason });
         continue;
       }
       logger.warn("channel domain skipped", {
         channelId: channel.id,
         attempt,
         status: response.status,
-        reason: response.ok ? read.reason || "unreadable" : `http-${response.status}`,
+        reason,
       });
       return null;
     } catch (error) {
@@ -148,6 +166,7 @@ export function auditFromStoredDomain(
   creatorId: string,
   domain: DomainProfile,
 ): DomainMatchAudit | null {
+  if (domain.confidence < MIN_DOMAIN_CONFIDENCE) return null;
   const relationship = domainRelationship(advertiserPath, domain.path);
   if (relationship !== "same_domain" && relationship !== "direct_subdomain" && relationship !== "compatible") {
     return null;

@@ -1,4 +1,10 @@
-import { auditFromStoredDomain, decisionFromStoredDomain, readChannelDomain } from "@/lib/icp/channel-domain";
+import {
+  auditFromStoredDomain,
+  CHANNEL_DOMAIN_FILTER_MIN,
+  decisionFromStoredDomain,
+  domainConfidenceTrusted,
+  readChannelDomain,
+} from "@/lib/icp/channel-domain";
 import { readChannelIcp } from "@/lib/icp/channel-icp";
 import { confirmNeighborVideos, neighborDomainPair } from "@/lib/icp/neighbor-videos";
 import { prisma } from "@/lib/db";
@@ -52,7 +58,9 @@ export function parseDomainSelection(
   raw: string,
   allowed: Set<string>,
   limit: number,
+  options?: { minConfidence?: number },
 ): ParsedDomainSelection {
+  const minConfidence = options?.minConfidence ?? MIN_DOMAIN_CONFIDENCE;
   const empty = { decisions: [] };
   const start = raw.indexOf("{");
   const end = raw.lastIndexOf("}");
@@ -82,7 +90,7 @@ export function parseDomainSelection(
     if (!id || !allowed.has(id) || decisions.some((item) => item.creatorId === id)) continue;
     if (!isDomainPath(decision.path) || !label || evidence.length === 0) continue;
     if (decision.audienceFit !== "strong" && decision.audienceFit !== "weak" && decision.audienceFit !== "unclear") continue;
-    if (!Number.isFinite(confidence) || confidence < MIN_DOMAIN_CONFIDENCE || confidence > 1) continue;
+    if (!Number.isFinite(confidence) || confidence < minConfidence || confidence > 1) continue;
     decisions.push({
       creatorId: id,
       path: decision.path,
@@ -148,7 +156,9 @@ async function classify(
   role: "classifier" | "verifier",
 ) {
   const apiKey = process.env.DEEPSEEK_API_KEY?.trim();
-  if (!apiKey) return { model: "", decisions: [] as ChannelDomainDecision[] };
+  if (!apiKey) {
+    return { model: "", decisions: [] as ChannelDomainDecision[], storeDecisions: [] as ChannelDomainDecision[] };
+  }
   const model = process.env.DEEPSEEK_MODEL?.trim() || "deepseek-chat";
   const response = await fetch(process.env.DEEPSEEK_API_URL?.trim() || "https://api.deepseek.com/chat/completions", {
     method: "POST",
@@ -176,12 +186,14 @@ async function classify(
   });
   if (!response.ok) {
     logger.warn("icp domain pass skipped", { role, status: response.status });
-    return { model, decisions: [] as ChannelDomainDecision[] };
+    return { model, decisions: [] as ChannelDomainDecision[], storeDecisions: [] as ChannelDomainDecision[] };
   }
   const body = (await response.json().catch(() => ({}))) as { choices?: { message?: { content?: string } }[] };
+  const content = body.choices?.[0]?.message?.content ?? "";
   const allowed = new Set(candidates.map((creator) => creator.id));
-  const parsed = parseDomainSelection(body.choices?.[0]?.message?.content ?? "", allowed, candidates.length);
-  return { model, decisions: parsed.decisions };
+  const parsed = parseDomainSelection(content, allowed, candidates.length);
+  const storeDecisions = parseDomainSelection(content, allowed, candidates.length, { minConfidence: 0 });
+  return { model, decisions: parsed.decisions, storeDecisions: storeDecisions.decisions };
 }
 
 function isStrongFit(advertiserPath: string, decision: ChannelDomainDecision) {
@@ -243,6 +255,7 @@ async function classifyAll(
   return {
     model: results.find((result) => result.model)?.model ?? "",
     decisions: results.flatMap((result) => result.decisions),
+    storeDecisions: results.flatMap((result) => result.storeDecisions),
   };
 }
 
@@ -273,28 +286,42 @@ export async function selectCreatorsForIcp(input: SelectInput): Promise<DomainSe
     }
     const relationship = domainRelationship(input.advertiserDomain.path, stored.path);
     if (isMatchingDomain(input.advertiserDomain.path, stored.path)) {
-      const audit = auditFromStoredDomain(input.advertiserDomain.path, candidate.id, stored);
-      if (audit) storedMatched.push(audit);
+      // Auto-keep only at match confidence. A weaker stored path is re-checked live.
+      if (domainConfidenceTrusted(stored, MIN_DOMAIN_CONFIDENCE)) {
+        const audit = auditFromStoredDomain(input.advertiserDomain.path, candidate.id, stored);
+        if (audit) storedMatched.push(audit);
+        continue;
+      }
+      needsModel.push(candidate);
       continue;
     }
-    if (relationship === "adjacent" && stored.confidence >= MIN_DOMAIN_CONFIDENCE) {
-      const neighbor = decisionFromStoredDomain(candidate.id, stored);
-      storedAdjacent.push({
-        id: candidate.id,
-        aligned: {
-          creatorId: candidate.id,
-          path: input.advertiserDomain.path,
-          label: input.advertiserDomain.label,
-          evidence: input.advertiserDomain.evidence.slice(0, 5),
-          audienceFit: "strong",
-          confidence: Math.max(input.advertiserDomain.confidence, MIN_DOMAIN_CONFIDENCE),
-        },
-        neighbor: { ...neighbor, audienceFit: "weak" },
-        videos: readRecentPublicVideos(candidate.recentPublicVideos),
-      });
+    if (relationship === "adjacent") {
+      if (domainConfidenceTrusted(stored, MIN_DOMAIN_CONFIDENCE)) {
+        const neighbor = decisionFromStoredDomain(candidate.id, stored);
+        storedAdjacent.push({
+          id: candidate.id,
+          aligned: {
+            creatorId: candidate.id,
+            path: input.advertiserDomain.path,
+            label: input.advertiserDomain.label,
+            evidence: input.advertiserDomain.evidence.slice(0, 5),
+            audienceFit: "strong",
+            confidence: Math.max(input.advertiserDomain.confidence, MIN_DOMAIN_CONFIDENCE),
+          },
+          neighbor: { ...neighbor, audienceFit: "weak" },
+          videos: readRecentPublicVideos(candidate.recentPublicVideos),
+        });
+        continue;
+      }
+      needsModel.push(candidate);
       continue;
     }
-    storedSkipped += 1;
+    // Unrelated: trust the skip only from the filter threshold upward.
+    if (domainConfidenceTrusted(stored, CHANNEL_DOMAIN_FILTER_MIN)) {
+      storedSkipped += 1;
+      continue;
+    }
+    needsModel.push(candidate);
   }
 
   const roomAfterStored = Math.max(0, input.limit - storedMatched.length);
@@ -304,7 +331,7 @@ export async function selectCreatorsForIcp(input: SelectInput): Promise<DomainSe
 
   if (roomAfterStored > 0 && needsModel.length > 0) {
     const first = await classifyAll(input, needsModel, "classifier");
-    await rememberChannelDomains(first.decisions, first.model);
+    await rememberChannelDomains(first.storeDecisions, first.model);
     const preliminary = first.decisions.filter((decision) =>
       isStrongFit(input.advertiserDomain.path, decision) || isAdjacentCandidate(input.advertiserDomain.path, decision)
     );

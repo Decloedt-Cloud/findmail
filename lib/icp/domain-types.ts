@@ -56,18 +56,22 @@ function confidence(value: unknown) {
     : null;
 }
 
-export function readDomainProfile(value: unknown): DomainProfile | null {
+export function readDomainProfile(
+  value: unknown,
+  options?: { minConfidence?: number },
+): DomainProfile | null {
   if (!value || typeof value !== "object") return null;
   const row = value as Record<string, unknown>;
   const score = confidence(row.confidence);
   const evidence = strings(row.evidence);
+  const minConfidence = options?.minConfidence ?? MIN_DOMAIN_CONFIDENCE;
   if (
     row.taxonomyVersion !== DOMAIN_TAXONOMY_VERSION
     || !isDomainPath(row.path)
     || typeof row.label !== "string"
     || !row.label.trim()
     || score == null
-    || score < MIN_DOMAIN_CONFIDENCE
+    || score < minConfidence
     || evidence.length === 0
   ) return null;
   return {
@@ -155,8 +159,28 @@ function readEvidence(value: unknown): string[] {
   }).slice(0, 5);
 }
 
+function domainReplyRow(value: unknown): { path?: unknown; label?: unknown; evidence?: unknown; confidence?: unknown } | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const root = value as Record<string, unknown>;
+  const nested = [root.domain, root.channelDomain, root.classification, root.profile]
+    .find((item) => item && typeof item === "object" && !Array.isArray(item));
+  if (nested && typeof nested === "object") {
+    const row = nested as Record<string, unknown>;
+    if (row.path != null) return row;
+  }
+  if (Array.isArray(root.decisions) && root.decisions[0] && typeof root.decisions[0] === "object") {
+    return root.decisions[0] as Record<string, unknown>;
+  }
+  return root;
+}
+
 /** Read the classifier reply. A specific path folds into its listed branch. */
-export function domainProfileFromReply(raw: string, model: string): { profile: DomainProfile | null; reason: string } {
+export function domainProfileFromReply(
+  raw: string,
+  model: string,
+  options?: { minConfidence?: number },
+): { profile: DomainProfile | null; reason: string } {
+  const minConfidence = options?.minConfidence ?? MIN_DOMAIN_CONFIDENCE;
   const start = raw.indexOf("{");
   const end = raw.lastIndexOf("}");
   if (start < 0 || end <= start) return { profile: null, reason: "the reply was not JSON" };
@@ -166,17 +190,19 @@ export function domainProfileFromReply(raw: string, model: string): { profile: D
   } catch {
     return { profile: null, reason: "the reply was not JSON" };
   }
-  if (!value || typeof value !== "object") return { profile: null, reason: "the reply was not JSON" };
-  const row = value as { path?: unknown; label?: unknown; evidence?: unknown; confidence?: unknown };
+  const row = domainReplyRow(value);
+  if (!row) return { profile: null, reason: "the reply was not JSON" };
   const path = canonicalizeDomainPath(row.path);
   const evidence = readEvidence(row.evidence).map((item) => item.replace(/\s+/g, " ").trim().slice(0, 300));
-  const score = readConfidence(row.confidence);
+  const parsedScore = readConfidence(row.confidence);
   const label = typeof row.label === "string" ? row.label.trim().slice(0, 120) : "";
   if (!path) return { profile: null, reason: `path ${JSON.stringify(row.path)} is outside the taxonomy` };
   if (!label) return { profile: null, reason: "the reply had no label" };
   if (evidence.length === 0) return { profile: null, reason: "the reply cited no evidence" };
-  if (score == null || score < MIN_DOMAIN_CONFIDENCE) {
-    return { profile: null, reason: `confidence ${String(row.confidence)} is below ${MIN_DOMAIN_CONFIDENCE}` };
+  // A missing score is stored as 0 when the caller allows any confidence.
+  const score = parsedScore ?? (minConfidence <= 0 ? 0 : null);
+  if (score == null || score < minConfidence) {
+    return { profile: null, reason: `confidence ${String(row.confidence)} is below ${minConfidence}` };
   }
   return {
     profile: {
