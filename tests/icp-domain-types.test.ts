@@ -60,7 +60,10 @@ describe("domain taxonomy", () => {
     expect(domainRelationship("fashion/footwear/general", "sports/general/general")).toBe("compatible");
     expect(domainRelationship("sports/general/general", "fashion/footwear/general")).toBe("compatible");
     expect(domainRelationship("fashion/footwear/general", "fitness/training/general")).toBe("compatible");
+    expect(domainRelationship("fashion/footwear/general", "sports/running/general")).toBe("compatible");
+    expect(domainRelationship("fashion/apparel/general", "beauty/skincare/general")).toBe("compatible");
     expect(domainRelationship("technology/cameras/general", "arts/photography/general")).toBe("compatible");
+    expect(canonicalizeDomainPath("sports/football/highlights")).toBe("sports/football/general");
     expect(domainsAreCompatible("fashion/footwear/general", "beauty/makeup/general")).toBe(false);
     expect(isMatchingDomain("fashion/footwear/general", "sports/general/general")).toBe(true);
     expect(isMatchingDomain("fashion/apparel/general", "sports/general/general")).toBe(false);
