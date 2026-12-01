@@ -1,3 +1,5 @@
+import { DOMAIN_PATHS } from "@/lib/icp/domain-taxonomy";
+
 /** Wayo Ads countries a Discover search can target. Same set as the campaign country field. */
 export const DISCOVERY_COUNTRY_CODES = [
   "US", "ID", "BR", "MX", "JP", "TR", "EG", "TH", "KR", "AR", "CA", "CO", "AU",
@@ -10,39 +12,91 @@ export const DISCOVERY_COUNTRY_CODES = [
 ] as const;
 
 /**
- * Wayo campaign categories, without Other.
- * `query` is the primary YouTube phrase. Related wordings are added when the search runs.
+ * Primary YouTube search phrase per taxonomy path. Discover and the nightly pool
+ * use these so stored creators land in domains the ICP matcher already understands.
  */
-export const DISCOVERY_NICHES = [
-  { id: "FASHION_APPAREL", label: "Fashion & apparel", query: "fashion" },
-  { id: "BEAUTY_PERSONAL_CARE", label: "Beauty & personal care", query: "beauty" },
-  { id: "TECH_SOFTWARE_ELECTRONICS", label: "Tech, software & electronics", query: "software" },
-  { id: "FOOD_BEVERAGE", label: "Food & beverage", query: "food" },
-  { id: "HEALTH_WELLNESS", label: "Health & wellness", query: "wellness" },
-  { id: "FITNESS_SPORTS", label: "Fitness & sports", query: "fitness" },
-  { id: "HOME_LIVING", label: "Home & living", query: "home decor" },
-  { id: "TRAVEL_HOSPITALITY", label: "Travel & hospitality", query: "travel" },
-  { id: "FINANCE_INSURANCE", label: "Finance & insurance", query: "finance" },
-  { id: "FINTECH", label: "Fintech", query: "fintech" },
-  { id: "EDUCATION_LEARNING", label: "Education & learning", query: "education" },
-  { id: "ENTERTAINMENT_MEDIA", label: "Entertainment & media", query: "entertainment" },
-  { id: "GAMING_ESPORTS", label: "Gaming & esports", query: "gaming" },
-  { id: "AUTOMOTIVE", label: "Automotive & mobility", query: "cars" },
-  { id: "PETS_ANIMALS", label: "Pets & animals", query: "pets" },
-  { id: "BABY_FAMILY", label: "Baby, kids & family", query: "parenting" },
-  { id: "B2B_PROFESSIONAL", label: "B2B & professional services", query: "b2b" },
-  { id: "ECOMMERCE_RETAIL", label: "E-commerce & retail", query: "ecommerce" },
-  { id: "NONPROFIT_CAUSE", label: "Nonprofit & causes", query: "nonprofit" },
-  { id: "REAL_ESTATE", label: "Real estate & property", query: "real estate" },
-  { id: "CRYPTO_WEB3", label: "Crypto, Web3 & blockchain", query: "crypto" },
-  { id: "ART_DESIGN_PHOTOGRAPHY", label: "Art, design & photography", query: "photography" },
-  { id: "MUSIC_AUDIO", label: "Music & audio", query: "music" },
-  { id: "LIFESTYLE_VLOGS", label: "Lifestyle & vlogs", query: "lifestyle" },
-  { id: "DIY_CRAFTS", label: "DIY & crafts", query: "diy" },
-  { id: "ENVIRONMENT_SUSTAINABILITY", label: "Environment & sustainability", query: "sustainability" },
-] as const;
+const DOMAIN_SEARCH_QUERIES: Record<(typeof DOMAIN_PATHS)[number], string> = {
+  "fashion/apparel/streetwear": "streetwear",
+  "fashion/apparel/luxury": "luxury fashion",
+  "fashion/apparel/modest-fashion": "modest fashion",
+  "fashion/apparel/general": "fashion",
+  "fashion/accessories/jewelry": "jewelry",
+  "fashion/accessories/bags": "handbags",
+  "fashion/footwear/general": "sneakers",
+  "fashion/styling/general": "fashion styling",
+  "beauty/skincare/general": "skincare",
+  "beauty/makeup/general": "makeup",
+  "beauty/haircare/general": "haircare",
+  "health/medicine/general": "medicine",
+  "health/mental-health/general": "mental health",
+  "health/wellness/general": "wellness",
+  "fitness/training/general": "fitness",
+  "fitness/nutrition/general": "nutrition",
+  "food/cooking/general": "cooking",
+  "food/restaurants/general": "restaurants",
+  "travel/destinations/general": "travel",
+  "travel/hospitality/general": "hotels",
+  "technology/software/general": "software",
+  "technology/artificial-intelligence/general": "artificial intelligence",
+  "technology/consumer-electronics/general": "gadgets",
+  "technology/cameras/general": "cameras",
+  "business/entrepreneurship/general": "entrepreneurship",
+  "business/marketing/general": "marketing",
+  "business/ecommerce/general": "ecommerce",
+  "finance/personal-finance/general": "personal finance",
+  "finance/investing/general": "investing",
+  "education/learning/general": "education",
+  "education/languages/general": "language learning",
+  "gaming/video-games/general": "gaming",
+  "entertainment/general/general": "entertainment",
+  "entertainment/film-tv/general": "movies",
+  "entertainment/music/general": "music",
+  "home/interior-design/general": "interior design",
+  "home/diy/general": "diy",
+  "automotive/cars/general": "cars",
+  "parenting/family/general": "parenting",
+  "pets/animal-care/general": "pets",
+  "sports/general/general": "sports",
+  "arts/photography/general": "photography",
+  "arts/design/general": "graphic design",
+  "science/general/general": "science",
+  "environment/sustainability/general": "sustainability",
+};
 
-export type DiscoveryNicheId = (typeof DISCOVERY_NICHES)[number]["id"];
+function titleCaseToken(token: string) {
+  return token
+    .split("-")
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(" ");
+}
+
+/** `fashion/footwear/general` → `Fashion · Footwear`. */
+export function discoveryDomainLabel(path: string) {
+  const parts = path.split("/").filter((part) => part && part !== "general");
+  if (parts.length === 0) return path;
+  return parts.map(titleCaseToken).join(" · ");
+}
+
+export type DiscoveryDomain = {
+  /** Canonical taxonomy path — same id the ICP matcher stores on creators. */
+  id: (typeof DOMAIN_PATHS)[number];
+  label: string;
+  query: string;
+};
+
+export const DISCOVERY_DOMAINS: readonly DiscoveryDomain[] = DOMAIN_PATHS.map((path) => ({
+  id: path,
+  label: discoveryDomainLabel(path),
+  query: DOMAIN_SEARCH_QUERIES[path],
+}));
+
+export type DiscoveryDomainId = DiscoveryDomain["id"];
+
+/** @deprecated Use DISCOVERY_DOMAINS — Wayo Ads niches are gone; this is the taxonomy list. */
+export const DISCOVERY_NICHES = DISCOVERY_DOMAINS;
+/** @deprecated Use DiscoveryDomainId */
+export type DiscoveryNicheId = DiscoveryDomainId;
 
 const countryNames = new Intl.DisplayNames(["en"], { type: "region" });
 

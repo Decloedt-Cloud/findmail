@@ -5,7 +5,7 @@ import { ChevronDown, Search } from "lucide-react";
 import { toast } from "sonner";
 import { MAX_CREATOR_SUBSCRIBERS, MIN_CREATOR_SUBSCRIBERS } from "@/lib/constants";
 import { DISCOVERY_AUDIENCES, audienceFocus } from "@/lib/youtube/audience";
-import { DISCOVERY_COUNTRIES, DISCOVERY_NICHES } from "@/lib/discovery-catalog";
+import { DISCOVERY_COUNTRIES, DISCOVERY_DOMAINS } from "@/lib/discovery-catalog";
 import { api } from "@/lib/client";
 import { CreatorResultList } from "@/components/creator-result-list";
 import { Button } from "@/components/ui/button";
@@ -19,7 +19,7 @@ const RESULT_COUNTS = [10, 25, 50, 100];
 type SearchJob = { id: string; processingJobId: string | null; name: string; status: string; emailCount: number; creatorCount: number; createdAt: string };
 
 export default function DiscoverPage() {
-  const [nicheId, setNicheId] = useState("");
+  const [domainId, setDomainId] = useState("");
   const [maxResults, setMaxResults] = useState(10);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [country, setCountry] = useState("FR");
@@ -119,8 +119,8 @@ export default function DiscoverPage() {
     };
   }, [activeJobId, resultSort]);
 
-  const niche = DISCOVERY_NICHES.find((item) => item.id === nicheId) ?? null;
-  const keywordCount = niche ? 1 : 0;
+  const domain = DISCOVERY_DOMAINS.find((item) => item.id === domainId) ?? null;
+  const keywordCount = domain ? 1 : 0;
   const minSubscriberCount = Math.max(MIN_CREATOR_SUBSCRIBERS, Number(minSubscribers) || MIN_CREATOR_SUBSCRIBERS);
   const maxSubscriberCount = Math.min(MAX_CREATOR_SUBSCRIBERS, Math.max(MIN_CREATOR_SUBSCRIBERS, Number(maxSubscribers) || MAX_CREATOR_SUBSCRIBERS));
   const selectedAudience = DISCOVERY_AUDIENCES.find((item) => item.min === minSubscriberCount && item.max === (maxSubscriberCount ?? null))?.id ?? null;
@@ -134,20 +134,20 @@ export default function DiscoverPage() {
     keywordCount,
     countryCount: country ? 1 : 0,
     includeRecentVideos: false,
-    keywords: niche ? [niche.query] : [],
+    keywords: domain ? [domain.query] : [],
     countries: country ? [country] : [],
     minSubscribers: minSubscriberCount,
     maxSubscribers: maxSubscriberCount,
   };
   const estimatedQuota = estimateSearchQuota({ ...quotaInput, maxResults });
   const quotaLeft = quota ? Math.max(0, quota.daily - quota.used) : null;
-  const overQuota = niche != null && quotaLeft != null && estimatedQuota > quotaLeft;
+  const overQuota = domain != null && quotaLeft != null && estimatedQuota > quotaLeft;
   const quotaRatio = quota && quota.daily > 0 ? Math.min(100, Math.round((quota.used / quota.daily) * 100)) : 0;
   const searchFinished = active ? ["COMPLETED", "PARTIALLY_COMPLETED", "FAILED", "CANCELLED"].includes(active.status) : false;
 
   async function findCreators() {
-    if (!niche) {
-      toast.error("Choose a category");
+    if (!domain) {
+      toast.error("Choose a domain");
       return;
     }
     if (!country) {
@@ -159,7 +159,7 @@ export default function DiscoverPage() {
       const result = await api<{ processingJobId: string; estimatedQuota: number }>("/api/discovery/search", {
         method: "POST",
         body: JSON.stringify({
-          keywords: [niche.query],
+          keywords: [domain.query],
           countries: [country],
           minSubscribers: minSubscriberCount,
           maxSubscribers: maxSubscriberCount,
@@ -170,7 +170,7 @@ export default function DiscoverPage() {
       setLive(null);
       setResults([]);
       setResultTotal(0);
-      setActive({ jobId: result.processingJobId, title: niche.label, status: "QUEUED" });
+      setActive({ jobId: result.processingJobId, title: domain.label, status: "QUEUED" });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Search failed");
     } finally {
@@ -260,14 +260,14 @@ export default function DiscoverPage() {
           }}
         >
           <div>
-            <p className="text-xs font-semibold tracking-wide text-muted-foreground">CATEGORY</p>
-            <Select className="mt-2 h-12 rounded-2xl" value={nicheId} onChange={(event) => setNicheId(event.target.value)} aria-label="Category">
-              <option value="">Choose a category</option>
-              {DISCOVERY_NICHES.map((item) => (
+            <p className="text-xs font-semibold tracking-wide text-muted-foreground">DOMAIN</p>
+            <Select className="mt-2 h-12 rounded-2xl" value={domainId} onChange={(event) => setDomainId(event.target.value)} aria-label="Domain">
+              <option value="">Choose a domain</option>
+              {DISCOVERY_DOMAINS.map((item) => (
                 <option key={item.id} value={item.id}>{item.label}</option>
               ))}
             </Select>
-            <p className="mt-2 text-sm text-muted-foreground">These categories are the ones used to match creators later.</p>
+            <p className="mt-2 text-sm text-muted-foreground">Same taxonomy domains the ICP matcher uses.</p>
           </div>
 
           <div>
@@ -377,9 +377,9 @@ export default function DiscoverPage() {
           </div>
 
           <p className="rounded-2xl border bg-muted/40 px-4 py-3 text-sm">
-            {niche
+            {domain
               ? `This search uses up to about ${formatNumber(estimatedQuota)} YouTube API units.`
-              : "Choose a category to see how many YouTube API units this search may use."}
+              : "Choose a domain to see how many YouTube API units this search may use."}
           </p>
           <Button type="submit" className="h-12 w-full rounded-full text-base" disabled={pending || youtube === false || overQuota}>
             {pending ? "Finding..." : "Find Creators"}

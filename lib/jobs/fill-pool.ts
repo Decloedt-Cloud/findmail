@@ -2,7 +2,9 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
 import { USABLE_CONTACT } from "@/lib/creators/contact";
-import { DISCOVERY_NICHES } from "@/lib/discovery-catalog";
+import { DISCOVERY_DOMAINS } from "@/lib/discovery-catalog";
+import { readChannelDomain } from "@/lib/icp/channel-domain";
+import { domainRelationship } from "@/lib/icp/domain-taxonomy";
 import { enqueueProcessingJob } from "@/lib/jobs/queue";
 import { MAX_CREATOR_SUBSCRIBERS, MIN_CREATOR_SUBSCRIBERS } from "@/lib/constants";
 import { topicTier } from "@/lib/youtube/discovery";
@@ -12,7 +14,7 @@ import { readCatalogSource } from "@/lib/youtube/catalog-source";
 import { invidiousInstance } from "@/lib/youtube/invidious";
 import { qualifiesForStorage } from "@/lib/youtube/qualify";
 
-/** One category per tick, on the same clock as the 04:15 cleanup. */
+/** One taxonomy domain per tick, on the same clock as the 04:15 cleanup. */
 export const FILL_CRON = "*/30 1-5 * * *";
 export const FILL_COUNTRY = "US";
 export const FILL_RUN_UNITS = 800;
@@ -58,7 +60,7 @@ export function fillRunBudget(tonightUsed: number, dailyRemaining: number) {
   return room >= SEARCH_UNITS ? room : 0;
 }
 
-/** Prefer the thinnest category, then the one filled longest ago. */
+/** Prefer the thinnest domain stock, then the one filled longest ago. */
 export function selectFillNiche(niches: FillNiche[]) {
   if (niches.length === 0) return null;
   return [...niches].sort((left, right) => {
@@ -68,6 +70,39 @@ export function selectFillNiche(niches: FillNiche[]) {
     if (leftAt !== rightAt) return leftAt - rightAt;
     return left.id.localeCompare(right.id);
   })[0];
+}
+
+function fillPayloadDomainId(payload: unknown): string | null {
+  if (!payload || typeof payload !== "object") return null;
+  const row = payload as { domainId?: unknown; nicheId?: unknown };
+  if (typeof row.domainId === "string" && row.domainId.trim()) return row.domainId;
+  if (typeof row.nicheId === "string" && row.nicheId.trim()) return row.nicheId;
+  return null;
+}
+
+/** Stored domain on the path (or its branch) counts; otherwise the discover query text. */
+function creatorUsableForDomain(
+  creator: {
+    channelName: string;
+    channelHandle: string | null;
+    description: string | null;
+    channelDomain: unknown;
+  },
+  domainId: string,
+  query: string,
+) {
+  const stored = readChannelDomain(creator.channelDomain);
+  if (stored) {
+    const relation = domainRelationship(domainId, stored.path);
+    if (relation === "same_domain" || relation === "direct_subdomain") return true;
+  }
+  return topicTier({
+    title: creator.channelName,
+    handle: creator.channelHandle,
+    description: creator.description,
+    videoTitle: null,
+    keywords: [query],
+  }) === "strong";
 }
 
 export function stoppedByRateLimit(messages: Array<string | null | undefined>) {
@@ -165,6 +200,7 @@ export async function ensureFillPoolJob(now = new Date()) {
   const name = `Pool · ${niche.label} · ${FILL_COUNTRY}`;
   const payload = {
     fill: true,
+    domainId: niche.id,
     nicheId: niche.id,
     keywords: [niche.query],
     countries: [FILL_COUNTRY],
@@ -192,7 +228,7 @@ export async function ensureFillPoolJob(now = new Date()) {
     },
   });
   await enqueueProcessingJob(job.id);
-  logger.info("creator pool queued", { processingJobId: job.id, niche: niche.id, usable: niche.usable, budget });
+  logger.info("creator pool queued", { processingJobId: job.id, domain: niche.id, usable: niche.usable, budget });
   return job.id;
 }
 
@@ -212,6 +248,7 @@ async function fillNicheStock(): Promise<FillNiche[]> {
       channelName: true,
       channelHandle: true,
       description: true,
+      channelDomain: true,
       subscriberCount: true,
       subscriberVisibility: true,
       averageViews: true,
@@ -229,29 +266,20 @@ async function fillNicheStock(): Promise<FillNiche[]> {
   const history = await prisma.processingJob.findMany({
     where: { payload: { path: ["fill"], equals: true } },
     orderBy: { createdAt: "desc" },
-    take: 300,
+    take: 500,
     select: { createdAt: true, payload: true },
   });
   const lastFilled = new Map<string, number>();
   for (const job of history) {
-    const payload = job.payload as { nicheId?: unknown };
-    if (typeof payload.nicheId !== "string" || lastFilled.has(payload.nicheId)) continue;
-    lastFilled.set(payload.nicheId, job.createdAt.getTime());
+    const domainId = fillPayloadDomainId(job.payload);
+    if (!domainId || lastFilled.has(domainId)) continue;
+    lastFilled.set(domainId, job.createdAt.getTime());
   }
-  return DISCOVERY_NICHES.map((niche) => ({
-    id: niche.id,
-    label: niche.label,
-    query: niche.query,
-    usable: usable.filter(
-      (creator) =>
-        topicTier({
-          title: creator.channelName,
-          handle: creator.channelHandle,
-          description: creator.description,
-          videoTitle: null,
-          keywords: [niche.query],
-        }) === "strong",
-    ).length,
-    lastFilledAt: lastFilled.get(niche.id) ?? null,
+  return DISCOVERY_DOMAINS.map((domain) => ({
+    id: domain.id,
+    label: domain.label,
+    query: domain.query,
+    usable: usable.filter((creator) => creatorUsableForDomain(creator, domain.id, domain.query)).length,
+    lastFilledAt: lastFilled.get(domain.id) ?? null,
   }));
 }
