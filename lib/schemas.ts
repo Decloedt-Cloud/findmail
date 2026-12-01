@@ -7,7 +7,8 @@ export const discoverySchema = z
   .object({
     name: z.string().trim().min(1).max(120).optional(),
     keywords: z.array(z.string().trim().min(1).max(80)).min(1).max(12),
-    countries: z.array(z.string().trim().regex(/^[A-Za-z]{2}$/)).min(1).max(8),
+    /** Empty = every country (same idea as Wayo Ads “all countries”). */
+    countries: z.array(z.string().trim().regex(/^[A-Za-z]{2}$/)).max(8).default([]),
     language: z.string().trim().min(2).max(12).optional(),
     minSubscribers: z.number().int().min(MIN_CREATOR_SUBSCRIBERS).max(MAX_CREATOR_SUBSCRIBERS).default(MIN_CREATOR_SUBSCRIBERS),
     maxSubscribers: z.number().int().min(MIN_CREATOR_SUBSCRIBERS).max(MAX_CREATOR_SUBSCRIBERS).optional(),

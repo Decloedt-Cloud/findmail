@@ -44,7 +44,10 @@ export async function POST(request: Request) {
         throw new ApiError(429, `This search is estimated to use ${estimate} quota units and ${consumed} have already been recorded today. The configured daily budget is ${daily}.`);
       }
     }
-    const name = input.name || `${input.keywords[0]} · ${input.countries.join(", ")}`;
+    const name = input.name
+      || (input.countries.length > 0
+        ? `${input.keywords[0]} · ${input.countries.join(", ")}`
+        : `${input.keywords[0]} · All countries`);
     const job = await prisma.processingJob.create({
       data: {
         type: "DISCOVER_CREATORS",

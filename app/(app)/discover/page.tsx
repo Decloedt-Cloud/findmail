@@ -22,7 +22,7 @@ export default function DiscoverPage() {
   const [domainId, setDomainId] = useState("");
   const [maxResults, setMaxResults] = useState(10);
   const [filtersOpen, setFiltersOpen] = useState(false);
-  const [country, setCountry] = useState("FR");
+  const [country, setCountry] = useState("");
   const [minSubscribers, setMinSubscribers] = useState(String(MIN_CREATOR_SUBSCRIBERS));
   const [maxSubscribers, setMaxSubscribers] = useState(String(MAX_CREATOR_SUBSCRIBERS));
   const [jobs, setJobs] = useState<SearchJob[]>([]);
@@ -165,17 +165,13 @@ export default function DiscoverPage() {
       toast.error("Choose a domain");
       return;
     }
-    if (!country) {
-      toast.error("Choose a country");
-      return;
-    }
     setPending(true);
     try {
       const result = await api<{ processingJobId: string; estimatedQuota: number }>("/api/discovery/search", {
         method: "POST",
         body: JSON.stringify({
           keywords: [domain.query],
-          countries: [country],
+          countries: country ? [country] : [],
           minSubscribers: minSubscriberCount,
           maxSubscribers: maxSubscriberCount,
           maxResults,
@@ -311,11 +307,16 @@ export default function DiscoverPage() {
               onChange={(event) => setCountry(event.target.value)}
               aria-label="Country"
             >
+              <option value="">All countries</option>
               {DISCOVERY_COUNTRIES.map((item) => (
                 <option key={item.code} value={item.code}>{item.name}</option>
               ))}
             </Select>
-            <p className="mt-2 text-sm text-muted-foreground">Only a channel that publishes this country is stored.</p>
+            <p className="mt-2 text-sm text-muted-foreground">
+              {country
+                ? "Only a channel that publishes this country is stored."
+                : "No country filter. Any publishing country can be stored."}
+            </p>
           </div>
 
           <div>
