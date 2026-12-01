@@ -1,7 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { parseDomainSelection } from "@/lib/icp/select-creators";
+import { modelCandidateCap, parseDomainSelection } from "@/lib/icp/select-creators";
 
 const allowed = new Set(["fashion", "travel", "weak", "unsupported"]);
+
+describe("modelCandidateCap", () => {
+  it("reads about twice the batch target for live model calls", () => {
+    expect(modelCandidateCap(0)).toBe(0);
+    expect(modelCandidateCap(10)).toBe(20);
+    expect(modelCandidateCap(50)).toBe(100);
+  });
+});
+
 
 function response(decisions: unknown[]) {
   return JSON.stringify({ decisions });

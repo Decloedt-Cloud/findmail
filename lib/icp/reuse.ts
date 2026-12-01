@@ -327,15 +327,17 @@ export async function reuseStoredCreators(input: {
     return { eligible: matched.length, linked };
   }
 
+  // Ask only for this batch's target. The selector still walks stored domains on
+  // the whole neighborhood, then caps live DeepSeek reads to ~2× that target.
   const selection = await selectCreatorsForIcp({
     brandName: input.brandName,
     snapshot: input.snapshot,
     searchQueries: input.searchQueries,
     advertiserDomain: input.advertiserDomain,
     candidates: domainCandidates,
-    limit: domainCandidates.length,
+    limit: input.limit,
   });
-  const ids = catalogCreatorIds(selection.creatorIds, domainCandidates.length);
+  const ids = catalogCreatorIds(selection.creatorIds, input.limit);
   if (input.stillCurrent && !(await input.stillCurrent())) {
     const linked = await prisma.icpChannelMatch.count({ where: { brandIcpId: input.brandIcpId } });
     return { eligible: matched.length, linked };

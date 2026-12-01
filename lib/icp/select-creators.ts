@@ -30,6 +30,18 @@ import { mapPool } from "@/lib/icp/map-pool";
 const MODEL_READ_BATCH = 40;
 /** Model calls in flight at once. The batches stay the same size. */
 const MODEL_CALLS_AT_ONCE = 4;
+/**
+ * Uncached channels the model may read for one batch target. Vector order is kept:
+ * the nearest `limit × multiplier` without a trusted stored domain are classified,
+ * not the whole neighborhood.
+ */
+export const MODEL_CANDIDATE_MULTIPLIER = 2;
+
+/** Cap on live model reads for a request that needs `limit` channels. */
+export function modelCandidateCap(limit: number, multiplier = MODEL_CANDIDATE_MULTIPLIER): number {
+  if (limit <= 0) return 0;
+  return Math.max(limit, limit * multiplier);
+}
 
 export type IcpSelectCandidate = {
   id: string;
@@ -242,21 +254,27 @@ function batchesOf<T>(items: T[], size: number): T[][] {
   return batches;
 }
 
-async function classifyAll(
+async function classifyUntil(
   input: SelectInput,
   candidates: IcpSelectCandidate[],
   role: "classifier" | "verifier",
+  enough: (decisions: ChannelDomainDecision[]) => boolean,
 ) {
-  const results = await mapPool(
-    batchesOf(candidates, MODEL_READ_BATCH),
-    MODEL_CALLS_AT_ONCE,
-    (batch) => classify(input, batch, role),
-  );
-  return {
-    model: results.find((result) => result.model)?.model ?? "",
-    decisions: results.flatMap((result) => result.decisions),
-    storeDecisions: results.flatMap((result) => result.storeDecisions),
-  };
+  const batches = batchesOf(candidates, MODEL_READ_BATCH);
+  const decisions: ChannelDomainDecision[] = [];
+  const storeDecisions: ChannelDomainDecision[] = [];
+  let model = "";
+  for (let index = 0; index < batches.length; index += MODEL_CALLS_AT_ONCE) {
+    const wave = batches.slice(index, index + MODEL_CALLS_AT_ONCE);
+    const results = await mapPool(wave, MODEL_CALLS_AT_ONCE, (batch) => classify(input, batch, role));
+    for (const result of results) {
+      if (result.model) model = result.model;
+      decisions.push(...result.decisions);
+      storeDecisions.push(...result.storeDecisions);
+    }
+    if (enough(decisions)) break;
+  }
+  return { model, decisions, storeDecisions };
 }
 
 function isAdjacentCandidate(advertiserPath: string, decision: ChannelDomainDecision) {
@@ -325,12 +343,19 @@ export async function selectCreatorsForIcp(input: SelectInput): Promise<DomainSe
   }
 
   const roomAfterStored = Math.max(0, input.limit - storedMatched.length);
+  const modelQueue = needsModel.slice(0, modelCandidateCap(roomAfterStored));
   let agreed: DomainMatchAudit[] = [];
   let preliminaryCount = 0;
   let modelRescued: DomainMatchAudit[] = [];
 
-  if (roomAfterStored > 0 && needsModel.length > 0) {
-    const first = await classifyAll(input, needsModel, "classifier");
+  if (roomAfterStored > 0 && modelQueue.length > 0) {
+    const first = await classifyUntil(
+      input,
+      modelQueue,
+      "classifier",
+      (decisions) =>
+        decisions.filter((decision) => isStrongFit(input.advertiserDomain.path, decision)).length >= roomAfterStored,
+    );
     await rememberChannelDomains(first.storeDecisions, first.model);
     const preliminary = first.decisions.filter((decision) =>
       isStrongFit(input.advertiserDomain.path, decision) || isAdjacentCandidate(input.advertiserDomain.path, decision)
@@ -338,8 +363,20 @@ export async function selectCreatorsForIcp(input: SelectInput): Promise<DomainSe
     preliminaryCount = preliminary.length;
     if (preliminary.length > 0) {
       const preliminaryIds = new Set(preliminary.map((decision) => decision.creatorId));
-      const verifyCandidates = needsModel.filter((candidate) => preliminaryIds.has(candidate.id));
-      const second = await classifyAll(input, verifyCandidates, "verifier");
+      const verifyCandidates = modelQueue.filter((candidate) => preliminaryIds.has(candidate.id));
+      const second = await classifyUntil(
+        input,
+        verifyCandidates,
+        "verifier",
+        (decisions) =>
+          agreeDomainAudits({
+            advertiserPath: input.advertiserDomain.path,
+            classifier: preliminary.filter((decision) => isStrongFit(input.advertiserDomain.path, decision)),
+            verifier: decisions,
+            model: first.model,
+            limit: roomAfterStored,
+          }).length >= roomAfterStored,
+      );
       agreed = agreeDomainAudits({
         advertiserPath: input.advertiserDomain.path,
         classifier: preliminary.filter((decision) => isStrongFit(input.advertiserDomain.path, decision)),
@@ -349,7 +386,7 @@ export async function selectCreatorsForIcp(input: SelectInput): Promise<DomainSe
       });
       const accepted = new Set(agreed.map((audit) => audit.classifier.creatorId));
       const verified = new Map(second.decisions.map((decision) => [decision.creatorId, decision]));
-      const byId = new Map(needsModel.map((candidate) => [candidate.id, candidate]));
+      const byId = new Map(modelQueue.map((candidate) => [candidate.id, candidate]));
       const neighbors = preliminary.flatMap((decision) => {
         if (accepted.has(decision.creatorId)) return [];
         const other = verified.get(decision.creatorId);
@@ -397,6 +434,7 @@ export async function selectCreatorsForIcp(input: SelectInput): Promise<DomainSe
     storedAdjacent: storedAdjacent.length,
     storedSkipped,
     modelCandidates: needsModel.length,
+    modelQueued: modelQueue.length,
     classified: preliminaryCount,
     verified: agreed.length,
     rescued: modelRescued.length + storedRescued.length,
