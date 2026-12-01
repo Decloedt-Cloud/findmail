@@ -28,6 +28,8 @@ export default function DiscoverPage() {
   const [jobs, setJobs] = useState<SearchJob[]>([]);
   const [quota, setQuota] = useState<{ used: number; daily: number } | null>(null);
   const [youtube, setYoutube] = useState<boolean | null>(null);
+  const [invidious, setInvidious] = useState<boolean | null>(null);
+  const [catalogSource, setCatalogSource] = useState<"youtube" | "invidious">("youtube");
   const [pending, setPending] = useState(false);
   const [active, setActive] = useState<{ jobId: string; title: string; status: string } | null>(null);
   const [live, setLive] = useState<{ status: string; phase: string; progress: number; scanned: number; requested: number; quotaUsed: number; errorSummary: string | null } | null>(null);
@@ -59,9 +61,20 @@ export default function DiscoverPage() {
 
   useEffect(() => {
     loadHome();
-    api<{ integrations: { youtube: boolean } }>("/api/settings")
-      .then((result) => setYoutube(result.integrations.youtube))
-      .catch(() => setYoutube(false));
+    api<{
+      integrations: { youtube: boolean; invidious: boolean };
+      settings: Record<string, string>;
+    }>("/api/settings")
+      .then((result) => {
+        setYoutube(result.integrations.youtube);
+        setInvidious(result.integrations.invidious);
+        setCatalogSource(result.settings.catalogSource === "invidious" ? "invidious" : "youtube");
+      })
+      .catch(() => {
+        setYoutube(false);
+        setInvidious(false);
+        setCatalogSource("youtube");
+      });
   }, []);
 
   useEffect(() => {
@@ -140,8 +153,10 @@ export default function DiscoverPage() {
     maxSubscribers: maxSubscriberCount,
   };
   const estimatedQuota = estimateSearchQuota({ ...quotaInput, maxResults });
+  const usesInvidious = catalogSource === "invidious";
+  const catalogMissing = usesInvidious ? invidious === false : youtube === false;
   const quotaLeft = quota ? Math.max(0, quota.daily - quota.used) : null;
-  const overQuota = domain != null && quotaLeft != null && estimatedQuota > quotaLeft;
+  const overQuota = !usesInvidious && domain != null && quotaLeft != null && estimatedQuota > quotaLeft;
   const quotaRatio = quota && quota.daily > 0 ? Math.min(100, Math.round((quota.used / quota.daily) * 100)) : 0;
   const searchFinished = active ? ["COMPLETED", "PARTIALLY_COMPLETED", "FAILED", "CANCELLED"].includes(active.status) : false;
 
@@ -166,7 +181,11 @@ export default function DiscoverPage() {
           maxResults,
         }),
       });
-      toast.success(`Search queued. Up to about ${formatNumber(result.estimatedQuota)} API units.`);
+      toast.success(
+        usesInvidious
+          ? "Search queued on Invidious."
+          : `Search queued. Up to about ${formatNumber(result.estimatedQuota)} API units.`,
+      );
       setLive(null);
       setResults([]);
       setResultTotal(0);
@@ -224,9 +243,11 @@ export default function DiscoverPage() {
 
   return (
     <div className="mx-auto w-full max-w-md space-y-6">
-      {youtube === false ? (
+      {catalogMissing ? (
         <div className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-100">
-          YOUTUBE_API_KEY is not configured. Discovery stays unavailable until you add the key and restart the app.
+          {usesInvidious
+            ? "Invidious is not configured. Set INVIDIOUS_INSTANCE and restart the app."
+            : "YOUTUBE_API_KEY is not configured. Discovery stays unavailable until you add the key and restart the app."}
         </div>
       ) : null}
 
@@ -242,14 +263,26 @@ export default function DiscoverPage() {
         </div>
 
         <div className="rounded-2xl border px-4 py-3">
-          <div className="flex items-center justify-between text-xs font-semibold tracking-wide">
-            <span>QUOTA</span>
-            <span>{quota ? `${formatNumber(quota.used)} / ${formatNumber(quota.daily)}` : "—"}</span>
-          </div>
-          <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-muted">
-            <div className="h-full rounded-full bg-primary" style={{ width: `${quotaRatio}%` }} />
-          </div>
-          <p className="mt-2 text-xs text-muted-foreground">{quotaLeft == null ? "YouTube Data API units used today." : `${formatNumber(quotaLeft)} units left today.`}</p>
+          {usesInvidious ? (
+            <>
+              <div className="flex items-center justify-between text-xs font-semibold tracking-wide">
+                <span>CATALOG</span>
+                <span>Invidious</span>
+              </div>
+              <p className="mt-2 text-xs text-muted-foreground">Searches use Invidious. YouTube Data API quota does not apply.</p>
+            </>
+          ) : (
+            <>
+              <div className="flex items-center justify-between text-xs font-semibold tracking-wide">
+                <span>QUOTA</span>
+                <span>{quota ? `${formatNumber(quota.used)} / ${formatNumber(quota.daily)}` : "—"}</span>
+              </div>
+              <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-muted">
+                <div className="h-full rounded-full bg-primary" style={{ width: `${quotaRatio}%` }} />
+              </div>
+              <p className="mt-2 text-xs text-muted-foreground">{quotaLeft == null ? "YouTube Data API units used today." : `${formatNumber(quotaLeft)} units left today.`}</p>
+            </>
+          )}
         </div>
 
         <form
@@ -358,13 +391,13 @@ export default function DiscoverPage() {
             <div className="mt-3 grid grid-cols-4 gap-2">
               {RESULT_COUNTS.map((count) => {
                 const cost = estimateSearchQuota({ ...quotaInput, maxResults: count });
-                const tooCostly = quotaLeft != null && cost > quotaLeft;
+                const tooCostly = !usesInvidious && quotaLeft != null && cost > quotaLeft;
                 return (
                   <button
                     key={count}
                     type="button"
                     disabled={tooCostly}
-                    title={`Up to about ${formatNumber(cost)} units`}
+                    title={usesInvidious ? undefined : `Up to about ${formatNumber(cost)} units`}
                     className={`h-12 rounded-full text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-40 ${maxResults === count ? "bg-primary text-primary-foreground" : "border bg-card"}`}
                     onClick={() => setMaxResults(count)}
                   >
@@ -377,11 +410,15 @@ export default function DiscoverPage() {
           </div>
 
           <p className="rounded-2xl border bg-muted/40 px-4 py-3 text-sm">
-            {domain
-              ? `This search uses up to about ${formatNumber(estimatedQuota)} YouTube API units.`
-              : "Choose a domain to see how many YouTube API units this search may use."}
+            {usesInvidious
+              ? domain
+                ? "This search runs on Invidious and does not use YouTube API quota."
+                : "Choose a domain to start an Invidious search."
+              : domain
+                ? `This search uses up to about ${formatNumber(estimatedQuota)} YouTube API units.`
+                : "Choose a domain to see how many YouTube API units this search may use."}
           </p>
-          <Button type="submit" className="h-12 w-full rounded-full text-base" disabled={pending || youtube === false || overQuota}>
+          <Button type="submit" className="h-12 w-full rounded-full text-base" disabled={pending || catalogMissing || overQuota}>
             {pending ? "Finding..." : "Find Creators"}
           </Button>
           {overQuota ? (

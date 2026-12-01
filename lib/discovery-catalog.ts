@@ -1,6 +1,9 @@
 import { DOMAIN_PATHS } from "@/lib/icp/domain-taxonomy";
 
-/** Wayo Ads countries a Discover search can target. Same set as the campaign country field. */
+/**
+ * Same set as Wayo Ads matching (`YOUTUBE_TOP_COUNTRY_CODES`): largest YouTube
+ * audiences plus Gulf, Europe and North Africa.
+ */
 export const DISCOVERY_COUNTRY_CODES = [
   "US", "ID", "BR", "MX", "JP", "TR", "EG", "TH", "KR", "AR", "CA", "CO", "AU",
   "AE", "BH", "KW", "OM", "QA", "SA",
