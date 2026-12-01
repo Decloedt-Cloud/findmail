@@ -34,6 +34,7 @@ export const DOMAIN_PATHS = [
   "education/learning/general",
   "education/languages/general",
   "gaming/video-games/general",
+  "entertainment/general/general",
   "entertainment/film-tv/general",
   "entertainment/music/general",
   "home/interior-design/general",
@@ -61,6 +62,11 @@ export function canonicalizeDomainPath(value: unknown): string | null {
   if (!normalized) return null;
   if (DOMAIN_PATH_SET.has(normalized)) return normalized;
   const parts = normalized.split("/").filter(Boolean);
+  // `entertainment/general` → `entertainment/general/general`.
+  if (parts.length === 2 && parts[1] === "general") {
+    const catchAll = `${parts[0]}/general/general`;
+    if (isDomainPath(catchAll)) return catchAll;
+  }
   if (parts.length >= 2) {
     const leaf = `${parts[0]}/${parts[1]}/general`;
     if (isDomainPath(leaf)) return leaf;

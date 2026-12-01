@@ -25,6 +25,7 @@ describe("domainInputHash", () => {
 describe("domain reply", () => {
   it("folds a more specific product into the listed branch", () => {
     expect(canonicalizeDomainPath("fashion/footwear/sneakers")).toBe("fashion/footwear/general");
+    expect(canonicalizeDomainPath("entertainment/general")).toBe("entertainment/general/general");
     const read = domainProfileFromReply(
       JSON.stringify({
         path: "fashion/footwear/sneakers",
