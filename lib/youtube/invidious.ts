@@ -1,4 +1,6 @@
+import { logger } from "@/lib/logger";
 import {
+  RATE_LIMIT_WAITS_MS,
   YouTubeApiError,
   type YouTubeChannel,
   type YouTubeFetch,
@@ -97,6 +99,7 @@ export class InvidiousClient {
   constructor(
     private readonly origin: string,
     private readonly fetchImpl: YouTubeFetch,
+    private readonly rateLimitWaitsMs: number[] = RATE_LIMIT_WAITS_MS,
   ) {}
 
   private async withCountry(channel: YouTubeChannel): Promise<YouTubeChannel> {
@@ -109,17 +112,24 @@ export class InvidiousClient {
     for (const [key, value] of Object.entries(params)) {
       if (value) url.searchParams.set(key, value);
     }
-    let response: Awaited<ReturnType<YouTubeFetch>>;
-    try {
-      response = await this.fetchImpl(url.toString());
-    } catch (error) {
-      throw new YouTubeApiError(error instanceof Error ? error.message : "Invidious request failed", "RETRYABLE");
+    for (let attempt = 0; ; attempt += 1) {
+      let response: Awaited<ReturnType<YouTubeFetch>>;
+      try {
+        response = await this.fetchImpl(url.toString());
+      } catch (error) {
+        throw new YouTubeApiError(error instanceof Error ? error.message : "Invidious request failed", "RETRYABLE");
+      }
+      const body = await response.json().catch(() => ({}));
+      if (response.ok) return body;
+      const message = text(asRecord(body).error) || `Invidious request failed (${response.status})`;
+      const retryable = response.status === 429 || response.status >= 500;
+      if (retryable && attempt < this.rateLimitWaitsMs.length) {
+        logger.warn("invidious request limited", { status: response.status, attempt: attempt + 1 });
+        await new Promise((resolve) => setTimeout(resolve, this.rateLimitWaitsMs[attempt]));
+        continue;
+      }
+      throw new YouTubeApiError(message, retryable ? "RETRYABLE" : "FATAL", response.status);
     }
-    const body = await response.json().catch(() => ({}));
-    if (response.ok) return body;
-    const message = text(asRecord(body).error) || `Invidious request failed (${response.status})`;
-    const retryable = response.status === 429 || response.status >= 500;
-    throw new YouTubeApiError(message, retryable ? "RETRYABLE" : "FATAL", response.status);
   }
 
   async search(input: {
@@ -299,10 +309,10 @@ function mapVideo(body: unknown): YouTubeVideoDetails | null {
   };
 }
 
-export function createInvidiousClient(instance: string, fetchImpl: YouTubeFetch) {
+export function createInvidiousClient(instance: string, fetchImpl: YouTubeFetch, rateLimitWaitsMs?: number[]) {
   const origin = invidiousInstance(instance);
   if (!origin) {
     throw new YouTubeApiError("INVIDIOUS_INSTANCE is not a valid URL", "NOT_CONFIGURED");
   }
-  return new InvidiousClient(origin, fetchImpl);
+  return new InvidiousClient(origin, fetchImpl, rateLimitWaitsMs);
 }

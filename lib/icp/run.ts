@@ -26,6 +26,8 @@ import { selectRecentPublicVideos } from "@/lib/youtube/metrics";
 import { contentCountryList, readContentCountries, storedCountriesCover } from "@/lib/youtube/content-country";
 import { channelLanguageRead, isSpecificLanguageChoice, storedLanguageCovers } from "@/lib/youtube/spoken-language";
 import { icpSearchPausedUntil, youtubeQuotaDayStart } from "@/lib/youtube/quota-day";
+import { isRecentlyActive } from "@/lib/youtube/qualify";
+import { FILL_REQUEST_GAP_MS, paceYouTubeFetch } from "@/lib/jobs/fill-pool";
 import { isCancelled, JobCancelled, throwIfCancelled } from "@/lib/jobs/progress";
 import type { RecentPublicVideoEvidence } from "@/lib/icp/domain-types";
 
@@ -629,7 +631,7 @@ const UPLOAD_SAMPLE = 200;
 async function openMatchClient() {
   if ((await readCatalogSource()) === "invidious") {
     const origin = invidiousInstance(process.env.INVIDIOUS_INSTANCE);
-    if (origin) return createInvidiousClient(origin, fetch);
+    if (origin) return createInvidiousClient(origin, paceYouTubeFetch(fetch, FILL_REQUEST_GAP_MS));
   }
   const daily = Number(process.env.YOUTUBE_DAILY_QUOTA || 10000);
   const since = youtubeQuotaDayStart();
@@ -929,6 +931,7 @@ async function findAudienceChannels(
     entry.languageOk = !isSpecificLanguageChoice(languages) || storedLanguageCovers(spoken, languages);
   }
   const matching = selected.filter((entry) => {
+    if (!isRecentlyActive(entry.publishedAt)) return false;
     if (!entry.languageOk) return false;
     if (!entry.awaitContentCountry || countries.length === 0) return true;
     return storedCountriesCover(entry.contentCountries, countries);

@@ -7,6 +7,7 @@ import { icpHost } from "@/lib/icp/identity";
 import { snapshotSearchLanguages } from "@/lib/icp/search-language";
 import { isSpecificLanguageChoice } from "@/lib/youtube/spoken-language";
 import { readDomainMatchAudit } from "@/lib/icp/domain-types";
+import { activeSince } from "@/lib/youtube/qualify";
 
 function snapshotSearchPhase(snapshot: unknown): "catalog" | "writing" | "youtube" | null {
   if (!snapshot || typeof snapshot !== "object") return null;
@@ -41,19 +42,6 @@ async function creatorsProposedOnOtherRequests(
     select: { creatorId: true },
   });
   return new Set(links.map((link) => link.creatorId));
-}
-
-function maxChannels(snapshot: unknown) {
-  const raw = snapshot && typeof snapshot === "object" ? Number((snapshot as { maxChannels?: unknown }).maxChannels) : NaN;
-  if (Number.isFinite(raw) && raw >= 1 && raw <= 50) return Math.floor(raw);
-  return 10;
-}
-
-/** How many batches this request has asked for. One before any search again. */
-function snapshotRounds(snapshot: unknown) {
-  if (!snapshot || typeof snapshot !== "object") return 1;
-  const raw = Number((snapshot as { rounds?: unknown }).rounds);
-  return Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : 1;
 }
 
 function sameSite(websiteUrl: string, requested: string | undefined) {
@@ -101,9 +89,6 @@ export async function listWayoIcpMatches(input: {
     return { id: null, status: "MISSING" as const, creators: [] };
   }
   const alreadyProposed = await creatorsProposedOnOtherRequests(rows, brand.id, input.requestId ?? "");
-  /* Every batch this request asked for stays readable: the first search plus each
-     search again, up to a ceiling the screen can still scroll. */
-  const limit = Math.min(maxChannels(brand.snapshot) * snapshotRounds(brand.snapshot), 100);
   const countries = (input.countries || "")
     .split(",")
     .map((code) => code.trim().toUpperCase())
@@ -128,6 +113,7 @@ export async function listWayoIcpMatches(input: {
         hidden: false,
         subscriberVisibility: "PUBLIC",
         subscriberCount: { gte: ICP_MIN_SUBSCRIBERS, lte: ICP_MAX_SUBSCRIBERS },
+        lastActiveAt: { gte: activeSince() },
         AND: [
           USABLE_CONTACT,
           ...(languageWhere ? [languageWhere] : []),
@@ -148,7 +134,6 @@ export async function listWayoIcpMatches(input: {
       },
     },
     orderBy: { creator: { subscriberCount: "desc" } },
-    take: limit,
     include: {
       creator: {
         select: {

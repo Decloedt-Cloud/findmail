@@ -11,8 +11,6 @@ import {
 import { activeSince } from "@/lib/youtube/qualify";
 import { isSpecificLanguageChoice, LANGUAGE_READ_VERSION } from "@/lib/youtube/spoken-language";
 
-const VECTOR_LIMIT = 40;
-
 export function vectorLiteral(vector: number[]): Prisma.Sql {
   const body = vector
     .slice(0, EMBED_DIMS)
@@ -102,7 +100,7 @@ function catalogWhere(input: {
     ? Prisma.sql`c.id NOT IN (${Prisma.join(excluded)})`
     : Prisma.sql`TRUE`;
   const activitySql = input.requireRecentActivity
-    ? Prisma.sql`c."lastActiveAt" >= ${activeSince()} AND c."averageViews" IS NOT NULL`
+    ? Prisma.sql`c."lastActiveAt" >= ${activeSince()}`
     : Prisma.sql`TRUE`;
   const modelSql = input.model
     ? Prisma.sql`c.embedding IS NOT NULL AND c."embeddingModel" = ${input.model}`
@@ -156,14 +154,14 @@ export async function nearestStoredCreatorIds(input: {
   limit?: number;
 }): Promise<VectorLookup> {
   const where = catalogWhere({ ...input, model: input.model });
-  const limit = input.limit ?? VECTOR_LIMIT;
+  const limitSql = input.limit && input.limit > 0 ? Prisma.sql`LIMIT ${Math.floor(input.limit)}` : Prisma.empty;
   try {
     const rows = await prisma.$queryRaw<{ id: string }[]>(Prisma.sql`
       SELECT c.id
       FROM "Creator" c
       WHERE ${where}
       ORDER BY c.embedding <=> ${vectorLiteral(input.vector)}
-      LIMIT ${limit}
+      ${limitSql}
     `);
     if (rows.length > 0) return { status: "hits", ids: rows.map((row) => row.id) };
     const present = await prisma.$queryRaw<{ found: boolean }[]>(Prisma.sql`

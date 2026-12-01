@@ -1,7 +1,7 @@
 import type { SubscriberVisibility } from "@/lib/youtube/client";
 
 /** Latest public upload must fall inside this window. */
-export const ACTIVE_WINDOW_MONTHS = 2;
+export const ACTIVE_WINDOW_MONTHS = 3;
 
 /** Recheck a stored channel once its last video is this close to the activity window. */
 export const RECHECK_MARGIN_DAYS = 14;
@@ -24,7 +24,7 @@ export function activityRecheckBefore(now = new Date()) {
   return cutoff;
 }
 
-/** A recent video can wait. A missing date, or one near the two-month line, is read again. */
+/** A recent video can wait. A missing date, or one near the three-month line, is read again. */
 export function needsActivityRecheck(lastActiveAt: Date | null | undefined, now = new Date()) {
   if (!lastActiveAt || Number.isNaN(lastActiveAt.getTime())) return true;
   return lastActiveAt.getTime() < activityRecheckBefore(now).getTime();

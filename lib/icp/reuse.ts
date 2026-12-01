@@ -6,12 +6,9 @@ import { ICP_MAX_SUBSCRIBERS, ICP_MIN_SUBSCRIBERS } from "@/lib/icp/audience";
 import { selectCreatorsForIcp } from "@/lib/icp/select-creators";
 import { embedText } from "@/lib/icp/embed";
 import { nearestStoredCreatorIds } from "@/lib/icp/vector-search";
-import { activeSince, hasEnoughViews } from "@/lib/youtube/qualify";
+import { activeSince } from "@/lib/youtube/qualify";
 import { isSpecificLanguageChoice, LANGUAGE_READ_VERSION } from "@/lib/youtube/spoken-language";
-import { readRecentPublicVideos, type DomainProfile } from "@/lib/icp/domain-types";
-
-/** How many on-topic channels one DeepSeek call can read. The catalog itself is not cut to this size. */
-const MODEL_CANDIDATE_LIMIT = 40;
+import { type DomainProfile } from "@/lib/icp/domain-types";
 
 /**
  * A requested language keeps a channel whose stored language is that code,
@@ -154,6 +151,19 @@ function textOf(value: unknown, out: string[], depth = 0) {
   for (const child of Object.values(value)) textOf(child, out, depth + 1);
 }
 
+/**
+ * Text used to find stored channels. It is the advertiser domain, not the
+ * campaign brief: a channel in that domain is eligible even when its latest
+ * videos do not mention the offer.
+ */
+export function catalogQueryText(domain: DomainProfile): string {
+  return [domain.label, domain.path.replace(/\//g, " "), ...domain.evidence]
+    .map((part) => part.replace(/\s+/g, " ").trim())
+    .filter(Boolean)
+    .join("\n")
+    .slice(0, 8000);
+}
+
 /** The site's topic, from the ICP snapshot and the searches written for it. */
 export function advertiserTopicText(snapshot: unknown, searchQueries: string[]): string {
   const parts: string[] = [];
@@ -215,10 +225,8 @@ export async function reuseStoredCreators(input: {
     keywords: true,
     channelIcp: true,
     recentPublicVideos: true,
-    subscriberCount: true,
-    averageViews: true,
   } as const;
-  const onTopic = advertiserTopicText(input.snapshot, input.searchQueries);
+  const onTopic = catalogQueryText(input.advertiserDomain) || advertiserTopicText(input.snapshot, input.searchQueries);
   let mode: "vector" | "scan" = "scan";
   let candidates: Array<{
     id: string;
@@ -227,8 +235,6 @@ export async function reuseStoredCreators(input: {
     keywords: string[];
     channelIcp: unknown;
     recentPublicVideos: unknown;
-    subscriberCount: number | null;
-    averageViews: number | null;
   }> = [];
   if (onTopic.trim()) {
     try {
@@ -240,7 +246,7 @@ export async function reuseStoredCreators(input: {
         languages: languageList,
         settledLanguage: input.settledLanguage === true,
         excludeCreatorIds: excluded,
-        requireRecentActivity: !requested,
+        requireRecentActivity: true,
       });
       if (nearest.status === "hits") {
         mode = "vector";
@@ -276,35 +282,18 @@ export async function reuseStoredCreators(input: {
         subscriberVisibility: "PUBLIC",
         subscriberCount: { gte: ICP_MIN_SUBSCRIBERS, lte: ICP_MAX_SUBSCRIBERS },
         channelIcp: { not: Prisma.DbNull },
-        ...(requested
-          ? {}
-          : {
-              lastActiveAt: { gte: activeSince() },
-              averageViews: { not: null },
-            }),
+        lastActiveAt: { gte: activeSince() },
         AND: [USABLE_CONTACT],
       },
       select: creatorSelect,
     });
   }
-  const passingViews = requested
-    ? candidates
-    : candidates.filter((creator) =>
-        hasEnoughViews({
-          subscriberCount: creator.subscriberCount,
-          subscriberVisibility: "PUBLIC",
-          averageViews: creator.averageViews,
-        }),
-      );
-  const withEvidence = passingViews.filter(
-    (creator) => readRecentPublicVideos(creator.recentPublicVideos).length > 0,
-  );
   const matched = mode === "vector"
-    ? withEvidence
-    : withEvidence.filter((creator) => sharesAdvertiserTopic(onTopic, channelTopicText(creator)));
+    ? candidates
+    : candidates.filter((creator) => sharesAdvertiserTopic(onTopic, channelTopicText(creator)));
   const ranked = mode === "vector"
-    ? matched.slice(0, MODEL_CANDIDATE_LIMIT)
-    : rankChannelsForModel(onTopic, matched, channelTopicText, MODEL_CANDIDATE_LIMIT);
+    ? matched
+    : rankChannelsForModel(onTopic, matched, channelTopicText, matched.length);
   if (ranked.length === 0) {
     logger.info("icp catalog reuse", {
       brandIcpId: input.brandIcpId,
@@ -335,9 +324,9 @@ export async function reuseStoredCreators(input: {
     searchQueries: input.searchQueries,
     advertiserDomain: input.advertiserDomain,
     candidates: domainCandidates,
-    limit: input.limit,
+    limit: domainCandidates.length,
   });
-  const ids = catalogCreatorIds(selection.creatorIds, input.limit);
+  const ids = catalogCreatorIds(selection.creatorIds, domainCandidates.length);
   if (ids.length === 0) {
     const linked = await prisma.icpChannelMatch.count({ where: { brandIcpId: input.brandIcpId } });
     logger.info("icp catalog reuse", {

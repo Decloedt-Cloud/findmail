@@ -1,5 +1,22 @@
 import { describe, expect, it } from "vitest";
-import { catalogCreatorIds, languageReuseFilter, rankChannelsForModel, sharesAdvertiserTopic } from "@/lib/icp/reuse";
+import { catalogCreatorIds, catalogQueryText, languageReuseFilter, rankChannelsForModel, sharesAdvertiserTopic } from "@/lib/icp/reuse";
+
+describe("catalogQueryText", () => {
+  it("searches the advertiser domain, not the video brief", () => {
+    const text = catalogQueryText({
+      taxonomyVersion: 1,
+      path: "business/marketing/general",
+      label: "Marketing",
+      evidence: ["Brands buy creator campaigns."],
+      confidence: 0.9,
+      model: "deepseek-chat",
+      classifiedAt: "2026-12-01T00:00:00.000Z",
+    });
+    expect(text).toContain("Marketing");
+    expect(text).toContain("business marketing general");
+    expect(text).not.toContain("hook");
+  });
+});
 
 describe("catalogCreatorIds", () => {
   it("keeps the model choice when it selected channels", () => {

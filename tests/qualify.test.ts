@@ -4,13 +4,13 @@ import { hasEnoughViews, isRecentlyActive, needsActivityRecheck, qualifiesForSto
 const now = new Date("2026-10-28T12:00:00.000Z");
 
 describe("channel storage filters", () => {
-  it("keeps a channel that posted within two months", () => {
-    expect(isRecentlyActive("2026-08-28T12:00:00.000Z", now)).toBe(true);
+  it("keeps a channel that posted within three months", () => {
+    expect(isRecentlyActive("2026-07-28T12:00:00.000Z", now)).toBe(true);
     expect(isRecentlyActive("2026-10-01T00:00:00.000Z", now)).toBe(true);
   });
 
-  it("rejects a channel whose latest video is older than two months", () => {
-    expect(isRecentlyActive("2026-08-27T12:00:00.000Z", now)).toBe(false);
+  it("rejects a channel whose latest video is older than three months", () => {
+    expect(isRecentlyActive("2026-07-27T12:00:00.000Z", now)).toBe(false);
     expect(isRecentlyActive(null, now)).toBe(false);
   });
 
@@ -20,9 +20,9 @@ describe("channel storage filters", () => {
     expect(hasEnoughViews({ subscriberCount: 100_000, subscriberVisibility: "HIDDEN", averageViews: 10 })).toBe(true);
   });
 
-  it("rereads a channel only when its last video is near the two-month line", () => {
+  it("rereads a channel only when its last video is near the three-month line", () => {
     expect(needsActivityRecheck(new Date("2026-10-20T12:00:00.000Z"), now)).toBe(false);
-    expect(needsActivityRecheck(new Date("2026-09-01T12:00:00.000Z"), now)).toBe(true);
+    expect(needsActivityRecheck(new Date("2026-08-01T12:00:00.000Z"), now)).toBe(true);
     expect(needsActivityRecheck(null, now)).toBe(true);
   });
 

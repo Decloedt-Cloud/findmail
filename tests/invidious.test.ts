@@ -69,6 +69,23 @@ describe("invidious catalog", () => {
     expect(video?.viewCount).toBe(80);
   });
 
+  it("waits and retries when the instance answers 429", async () => {
+    let calls = 0;
+    const client = createInvidiousClient(
+      "https://invidious.example",
+      async (url) => {
+        if (String(url).includes("youtube.com")) return { ok: false, status: 500, json: async () => ({}) };
+        calls += 1;
+        if (calls === 1) return { ok: false, status: 429, json: async () => ({ error: "Too many requests" }) };
+        return { ok: true, status: 200, json: async () => ({ authorId: "UCada", author: "Ada" }) };
+      },
+      [0],
+    );
+    const channel = await client.channelForHandle("ada");
+    expect(channel?.id).toBe("UCada");
+    expect(calls).toBe(2);
+  });
+
   it("resolves a handle and a video to a channel", async () => {
     const client = createInvidiousClient(
       "https://invidious.example",

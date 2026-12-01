@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { agreeDomainAudits } from "@/lib/icp/select-creators";
+import { agreeDomainAudits, domainClassificationInstructions } from "@/lib/icp/select-creators";
 import { readDomainMatchAudit } from "@/lib/icp/domain-types";
 
 const fashion = {
@@ -19,6 +19,22 @@ const travel = {
   audienceFit: "strong" as const,
   confidence: 0.96,
 };
+
+describe("domainClassificationInstructions", () => {
+  it("judges the channel domain and ignores the latest videos", () => {
+    const text = domainClassificationInstructions("classifier", {
+      taxonomyVersion: 1,
+      path: "business/marketing/general",
+      label: "Marketing",
+      evidence: ["The site sells creator advertising to brands."],
+      confidence: 0.9,
+      model: "deepseek-chat",
+      classifiedAt: "2026-12-01T00:00:00.000Z",
+    });
+    expect(text).toContain("Recent videos are not evidence.");
+    expect(text).not.toContain("strongest evidence");
+  });
+});
 
 describe("agreeDomainAudits", () => {
   it("keeps only channels both passes name with a strong same-domain path", () => {

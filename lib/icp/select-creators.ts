@@ -1,4 +1,5 @@
 import { readChannelIcp } from "@/lib/icp/channel-icp";
+import { confirmNeighborVideos, neighborDomainPair } from "@/lib/icp/neighbor-videos";
 import { logger } from "@/lib/logger";
 import {
   MIN_DOMAIN_CONFIDENCE,
@@ -13,6 +14,8 @@ import {
   domainTaxonomyPrompt,
   isDomainPath,
 } from "@/lib/icp/domain-taxonomy";
+/** How many channels one model call can read. The catalog is walked in batches of this size. */
+const MODEL_READ_BATCH = 40;
 
 export type IcpSelectCandidate = {
   id: string;
@@ -98,6 +101,28 @@ type SelectInput = {
   limit: number;
 };
 
+/** The channel's own domain. Recent videos are not part of this decision. */
+export function domainClassificationInstructions(role: "classifier" | "verifier", advertiserDomain: DomainProfile) {
+  return [
+    role === "classifier"
+      ? "Classify each YouTube channel's own content domain."
+      : "Independently verify each YouTube channel's own content domain. You have not seen another classifier's decision.",
+    `The advertiser domain is fixed as ${advertiserDomain.path} (${advertiserDomain.label}).`,
+    "Decide from the channel name, the About description, the keywords, and the audience profile.",
+    "Recent videos are not evidence. Do not reject a channel because its latest videos do not mention the advertiser's product, offer, or campaign subject.",
+    "A channel in the advertiser domain is a fit even when a recent video covers a narrower topic.",
+    "Choose exactly one path from the canonical taxonomy.",
+    "audienceFit is strong when the channel itself is in the advertiser domain, weak when it is another domain, and unclear when the channel profile is too thin to name a domain.",
+    "Do not mark a channel unclear only because no recent video mentions the subject.",
+    "Confidence is not a guess: use 0.85 or higher only when the channel profile is specific and unambiguous.",
+    "Return a decision for every candidate.",
+    "Return concise evidence, not hidden chain-of-thought.",
+    'Return JSON only: {"decisions":[{"id":"","path":"","label":"","evidence":[""],"audienceFit":"strong|weak|unclear","confidence":0.0}]}.',
+    `Taxonomy version ${DOMAIN_TAXONOMY_VERSION}:`,
+    domainTaxonomyPrompt(),
+  ].join("\n");
+}
+
 function candidatePayload(candidate: IcpSelectCandidate) {
   return {
     id: candidate.id,
@@ -105,7 +130,6 @@ function candidatePayload(candidate: IcpSelectCandidate) {
     description: candidate.description?.slice(0, 500) || null,
     keywords: candidate.keywords.slice(0, 12),
     audience: readChannelIcp(candidate.channelIcp),
-    recentVideos: readRecentPublicVideos(candidate.recentPublicVideos),
   };
 }
 
@@ -128,24 +152,7 @@ async function classify(
       messages: [
         {
           role: "system",
-          content: [
-            role === "classifier"
-              ? "Classify each YouTube channel's primary content domain."
-              : "Independently verify each YouTube channel's primary content domain. You have not seen another classifier's decision.",
-            `The advertiser domain is fixed as ${input.advertiserDomain.path} (${input.advertiserDomain.label}).`,
-            "Use recent public video titles and descriptions as the strongest evidence.",
-            "The About description, keywords, and audience profile are supporting evidence only.",
-            "Choose exactly one path from the canonical taxonomy.",
-            "Do not accept audience overlap, demographics, lifestyle affinity, or one shared keyword as domain evidence.",
-            "audienceFit must be one of: strong, weak, unclear.",
-            "Confidence is not a guess: use 0.85 or higher only when the supplied evidence is specific and unambiguous.",
-            "When recent video evidence is insufficient or mixed, use unclear and low confidence.",
-            "Return a decision for every candidate.",
-            "Return concise evidence, not hidden chain-of-thought.",
-            'Return JSON only: {"decisions":[{"id":"","path":"","label":"","evidence":[""],"audienceFit":"strong|weak|unclear","confidence":0.0}]}.',
-            `Taxonomy version ${DOMAIN_TAXONOMY_VERSION}:`,
-            domainTaxonomyPrompt(),
-          ].join("\n"),
+          content: domainClassificationInstructions(role, input.advertiserDomain),
         },
         {
           role: "user",
@@ -209,33 +216,81 @@ export function agreeDomainAudits(input: {
   return audits;
 }
 
-/** Classifier and verifier must independently agree on a strong same-domain fit. */
+function batchesOf<T>(items: T[], size: number): T[][] {
+  const batches: T[][] = [];
+  for (let index = 0; index < items.length; index += size) batches.push(items.slice(index, index + size));
+  return batches;
+}
+
+async function classifyAll(
+  input: SelectInput,
+  candidates: IcpSelectCandidate[],
+  role: "classifier" | "verifier",
+) {
+  const decisions: ChannelDomainDecision[] = [];
+  let model = "";
+  for (const batch of batchesOf(candidates, MODEL_READ_BATCH)) {
+    const result = await classify(input, batch, role);
+    model = result.model || model;
+    decisions.push(...result.decisions);
+  }
+  return { model, decisions };
+}
+
+function isAdjacentCandidate(advertiserPath: string, decision: ChannelDomainDecision) {
+  return domainRelationship(advertiserPath, decision.path) === "adjacent"
+    && decision.confidence >= MIN_DOMAIN_CONFIDENCE;
+}
+
+/** A clear domain agreement is kept. A neighbor disagreement is kept only when recent videos cover the subject. */
 export async function selectCreatorsForIcp(input: SelectInput): Promise<DomainSelectionResult> {
   if (input.limit <= 0 || input.candidates.length === 0) return { creatorIds: [], audits: [] };
-  const candidates = input.candidates.filter((candidate) =>
-    readRecentPublicVideos(candidate.recentPublicVideos).length > 0
+  const first = await classifyAll(input, input.candidates, "classifier");
+  const preliminary = first.decisions.filter((decision) =>
+    isStrongFit(input.advertiserDomain.path, decision) || isAdjacentCandidate(input.advertiserDomain.path, decision)
   );
-  if (candidates.length === 0) return { creatorIds: [], audits: [] };
-  const first = await classify(input, candidates, "classifier");
-  const preliminary = first.decisions
-    .filter((decision) => isStrongFit(input.advertiserDomain.path, decision))
-    .slice(0, input.limit);
   if (preliminary.length === 0) return { creatorIds: [], audits: [] };
   const preliminaryIds = new Set(preliminary.map((decision) => decision.creatorId));
-  const verifyCandidates = candidates.filter((candidate) => preliminaryIds.has(candidate.id));
-  const second = await classify(input, verifyCandidates, "verifier");
-  const audits = agreeDomainAudits({
+  const verifyCandidates = input.candidates.filter((candidate) => preliminaryIds.has(candidate.id));
+  const second = await classifyAll(input, verifyCandidates, "verifier");
+  const agreed = agreeDomainAudits({
     advertiserPath: input.advertiserDomain.path,
-    classifier: preliminary,
+    classifier: preliminary.filter((decision) => isStrongFit(input.advertiserDomain.path, decision)),
     verifier: second.decisions,
     model: first.model || second.model,
     limit: input.limit,
   });
+  const accepted = new Set(agreed.map((audit) => audit.classifier.creatorId));
+  const verified = new Map(second.decisions.map((decision) => [decision.creatorId, decision]));
+  const byId = new Map(input.candidates.map((candidate) => [candidate.id, candidate]));
+  const neighbors = preliminary.flatMap((decision) => {
+    if (accepted.has(decision.creatorId)) return [];
+    const other = verified.get(decision.creatorId);
+    const candidate = byId.get(decision.creatorId);
+    if (!other || !candidate) return [];
+    const pair = neighborDomainPair(input.advertiserDomain.path, decision, other);
+    if (!pair) return [];
+    return [{
+      id: decision.creatorId,
+      aligned: pair.aligned,
+      neighbor: pair.neighbor,
+      videos: readRecentPublicVideos(candidate.recentPublicVideos),
+    }];
+  });
+  const rescued = neighbors.length > 0 && agreed.length < input.limit
+    ? await confirmNeighborVideos({
+      advertiserDomain: input.advertiserDomain,
+      snapshot: input.snapshot,
+      channels: neighbors,
+    })
+    : [];
+  const audits = [...agreed, ...rescued].slice(0, input.limit);
   logger.info("icp domain selection", {
     advertiserDomain: input.advertiserDomain.path,
-    candidates: candidates.length,
+    candidates: input.candidates.length,
     classified: preliminary.length,
-    verified: audits.length,
+    verified: agreed.length,
+    rescued: rescued.length,
   });
   return { creatorIds: audits.map((audit) => audit.classifier.creatorId), audits };
 }
