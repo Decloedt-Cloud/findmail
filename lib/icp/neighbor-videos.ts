@@ -1,3 +1,4 @@
+import { mapPool } from "@/lib/icp/map-pool";
 import { logger } from "@/lib/logger";
 import {
   MIN_DOMAIN_CONFIDENCE,
@@ -139,6 +140,7 @@ function neighborAudit(
 }
 
 const VIDEO_BATCH = 40;
+const VIDEO_CALLS_AT_ONCE = 4;
 
 async function confirmNeighborBatch(input: {
   advertiserDomain: DomainProfile;
@@ -154,7 +156,7 @@ async function confirmNeighborBatch(input: {
     body: JSON.stringify({
       model: input.model,
       temperature: 0,
-      max_tokens: 5000,
+      max_tokens: 8000,
       response_format: { type: "json_object" },
       messages: [
         { role: "system", content: neighborVideoInstructions(input.advertiserDomain) },
@@ -200,16 +202,16 @@ export async function confirmNeighborVideos(input: {
   const apiKey = process.env.DEEPSEEK_API_KEY?.trim();
   if (ready.length === 0 || !apiKey) return [];
   const model = process.env.DEEPSEEK_MODEL?.trim() || "deepseek-chat";
-  const audits: DomainMatchAudit[] = [];
+  const batches: NeighborChannel[][] = [];
   for (let index = 0; index < ready.length; index += VIDEO_BATCH) {
-    const batch = await confirmNeighborBatch({
-      advertiserDomain: input.advertiserDomain,
-      snapshot: input.snapshot,
-      channels: ready.slice(index, index + VIDEO_BATCH),
-      apiKey,
-      model,
-    });
-    audits.push(...batch);
+    batches.push(ready.slice(index, index + VIDEO_BATCH));
   }
-  return audits;
+  const reviewed = await mapPool(batches, VIDEO_CALLS_AT_ONCE, (channels) => confirmNeighborBatch({
+    advertiserDomain: input.advertiserDomain,
+    snapshot: input.snapshot,
+    channels,
+    apiKey,
+    model,
+  }));
+  return reviewed.flat();
 }

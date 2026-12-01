@@ -14,8 +14,12 @@ import {
   domainTaxonomyPrompt,
   isDomainPath,
 } from "@/lib/icp/domain-taxonomy";
+import { mapPool } from "@/lib/icp/map-pool";
+
 /** How many channels one model call can read. The catalog is walked in batches of this size. */
 const MODEL_READ_BATCH = 40;
+/** Model calls in flight at once. The batches stay the same size. */
+const MODEL_CALLS_AT_ONCE = 4;
 
 export type IcpSelectCandidate = {
   id: string;
@@ -147,7 +151,7 @@ async function classify(
     body: JSON.stringify({
       model,
       temperature: 0,
-      max_tokens: 5000,
+      max_tokens: 8000,
       response_format: { type: "json_object" },
       messages: [
         {
@@ -227,14 +231,15 @@ async function classifyAll(
   candidates: IcpSelectCandidate[],
   role: "classifier" | "verifier",
 ) {
-  const decisions: ChannelDomainDecision[] = [];
-  let model = "";
-  for (const batch of batchesOf(candidates, MODEL_READ_BATCH)) {
-    const result = await classify(input, batch, role);
-    model = result.model || model;
-    decisions.push(...result.decisions);
-  }
-  return { model, decisions };
+  const results = await mapPool(
+    batchesOf(candidates, MODEL_READ_BATCH),
+    MODEL_CALLS_AT_ONCE,
+    (batch) => classify(input, batch, role),
+  );
+  return {
+    model: results.find((result) => result.model)?.model ?? "",
+    decisions: results.flatMap((result) => result.decisions),
+  };
 }
 
 function isAdjacentCandidate(advertiserPath: string, decision: ChannelDomainDecision) {
