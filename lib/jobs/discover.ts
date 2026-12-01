@@ -157,9 +157,14 @@ export async function runDiscoverCreators(jobId: string) {
   let reusedCount = 0;
   try {
     if (channels.length === 0) {
-      const reusedIds = await attachReusableCreators(jobId, search);
+      const fill = isFillPayload(payload);
+      // Manual Discover wants new channels only. The nightly fill may still reuse
+      // on-topic stock for half the lot, then search for the rest.
+      const reusedIds = fill ? await attachReusableCreators(jobId, search) : [];
       reusedCount = reusedIds.length;
-      const remaining = search.maxResults - reusedCount;
+      const knownIds = await knownYoutubeChannelIds();
+      const excludeChannelIds = [...new Set([...knownIds, ...reusedIds])];
+      const remaining = Math.max(0, search.maxResults - reusedCount);
       if (reusedCount > 0) await publish({ phase: "saving", scanned: reusedCount, found: reusedCount });
       if (remaining > 0) {
         const daily = Number(process.env.YOUTUBE_DAILY_QUOTA || 10000);
@@ -169,7 +174,6 @@ export async function runDiscoverCreators(jobId: string) {
           where: { provider: "youtube", createdAt: { gte: since } },
         });
         let consumed = used._sum.units ?? 0;
-        const fill = isFillPayload(payload);
         const tonight = fill
           ? await prisma.searchJob.aggregate({
               _sum: { quotaUsed: true },
@@ -216,7 +220,7 @@ export async function runDiscoverCreators(jobId: string) {
               maxSubscribers: Math.min(search.maxSubscribers ?? MAX_CREATOR_SUBSCRIBERS, MAX_CREATOR_SUBSCRIBERS),
               maxResults: remaining,
               recencyDays: search.recencyDays,
-              excludeChannelIds: reusedIds,
+              excludeChannelIds,
             },
             () => isCancelled(jobId),
             {
@@ -238,7 +242,8 @@ export async function runDiscoverCreators(jobId: string) {
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : "YouTube discovery failed";
-    const partial = channels.length > 0 || reusedCount > 0 || (error instanceof YouTubeApiError && error.code === "QUOTA");
+    const partial = channels.length > 0 || reusedCount > 0
+      || (error instanceof YouTubeApiError && (error.code === "QUOTA" || error.code === "RETRYABLE"));
     await recordJobError(jobId, message, undefined, false);
     await prisma.searchJob.update({
       where: { id: search.id },
@@ -341,6 +346,11 @@ export async function applyEmailOutcome(
     }
   });
   return created;
+}
+
+async function knownYoutubeChannelIds() {
+  const rows = await prisma.creator.findMany({ select: { youtubeChannelId: true } });
+  return rows.map((row) => row.youtubeChannelId);
 }
 
 async function attachReusableCreators(

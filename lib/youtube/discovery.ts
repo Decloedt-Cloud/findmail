@@ -3,11 +3,13 @@ import {
   inspectLimit,
   matchesDeclaredCountry,
   matchesSubscriberRange,
+  YouTubeApiError,
   type YouTubeChannel,
   type CatalogClient,
   type YouTubeSearchItem,
   type YouTubeVideoDetails,
 } from "@/lib/youtube/client";
+import { logger } from "@/lib/logger";
 import { audienceSearchPasses } from "@/lib/youtube/audience";
 import { matchTerms, searchQueries } from "@/lib/youtube/terms";
 import { AVERAGE_VIEWS_METHOD, fitViewCount, selectRecentPublicVideos } from "@/lib/youtube/metrics";
@@ -307,16 +309,28 @@ export async function discoverYouTubeChannels(
             if (await shouldStop()) break;
             if (kept.length >= wanted || seen.size >= cap) break;
             await report("searching");
-            const result = await client.search({
-              query: term,
-              type: pass.type,
-              order: pass.order,
-              regionCode: country || undefined,
-              relevanceLanguage: query.language || (country === "FR" ? "fr" : undefined),
-              publishedAfter: pass.type === "video" ? publishedAfter : undefined,
-              pageToken,
-              maxResults: 50,
-            });
+            let result;
+            try {
+              result = await client.search({
+                query: term,
+                type: pass.type,
+                order: pass.order,
+                regionCode: country || undefined,
+                relevanceLanguage: query.language || (country === "FR" ? "fr" : undefined),
+                publishedAfter: pass.type === "video" ? publishedAfter : undefined,
+                pageToken,
+                maxResults: 50,
+              });
+            } catch (error) {
+              if (error instanceof YouTubeApiError && (error.code === "QUOTA" || error.code === "RETRYABLE")) {
+                logger.warn("discovery search page skipped", {
+                  code: error.code,
+                  message: error.message.slice(0, 200),
+                });
+                break;
+              }
+              throw error;
+            }
             const fresh: string[] = [];
             for (const hit of result.items) {
               if (!hit.channelId) continue;
@@ -330,7 +344,19 @@ export async function discoverYouTubeChannels(
             }
             let pageTopical = 0;
             if (fresh.length > 0) {
-              const listed = await client.listChannels(fresh);
+              let listed: YouTubeChannel[] = [];
+              try {
+                listed = await client.listChannels(fresh);
+              } catch (error) {
+                if (error instanceof YouTubeApiError && (error.code === "QUOTA" || error.code === "RETRYABLE")) {
+                  logger.warn("discovery channel page skipped", {
+                    code: error.code,
+                    message: error.message.slice(0, 200),
+                  });
+                  break;
+                }
+                throw error;
+              }
               const returned = new Set(listed.map((channel) => channel.id));
               filteredOut += fresh.filter((id) => !returned.has(id)).length;
               const pageStrong: DiscoveredChannel[] = [];

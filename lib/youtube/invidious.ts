@@ -28,6 +28,13 @@ function text(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
+/** Invidious sometimes returns an HTML troubleshooting blurb in `error`. */
+function plainApiMessage(value: unknown, fallback: string) {
+  const raw = text(value);
+  if (!raw) return fallback;
+  return raw.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 300) || fallback;
+}
+
 function count(value: unknown): number | null {
   if (typeof value === "number" && Number.isFinite(value)) return value;
   if (typeof value === "string" && value.trim()) {
@@ -133,7 +140,10 @@ export class InvidiousClient {
       }
       const body = await response.json().catch(() => ({}));
       if (response.ok) return body;
-      const message = text(asRecord(body).error) || `Invidious request failed (${response.status})`;
+      const message = plainApiMessage(
+        asRecord(body).error,
+        `Invidious request failed (${response.status})`,
+      );
       const retryable = response.status === 429 || response.status >= 500;
       if (retryable && attempt < this.rateLimitWaitsMs.length) {
         logger.warn("invidious request limited", { status: response.status, attempt: attempt + 1 });
