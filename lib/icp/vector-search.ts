@@ -136,10 +136,13 @@ function catalogWhere(input: {
 /**
  * Cosine distance on normalized vectors (`<=>`): 0 is the same text.
  * Channels farther than this from the advertiser domain are not sent to the model.
- * 0.6 is similarity 0.4, which keeps a neighboring business domain and drops a
- * distant one (gaming, beauty, ASMR).
+ * 0.6 is similarity 0.4. On this catalog that line still covers most channels,
+ * so the read also stops at the nearest `DOMAIN_NEIGHBORHOOD` under it.
  */
 export const MAX_DOMAIN_DISTANCE = 0.6;
+
+/** Nearest channels under `MAX_DOMAIN_DISTANCE` that one catalog step will read. */
+export const DOMAIN_NEIGHBORHOOD = 200;
 
 export function isNearDomain(distance: number, max = MAX_DOMAIN_DISTANCE): boolean {
   return Number.isFinite(distance) && distance >= 0 && distance <= max;

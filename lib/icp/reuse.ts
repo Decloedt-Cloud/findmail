@@ -5,7 +5,7 @@ import { USABLE_CONTACT } from "@/lib/creators/contact";
 import { ICP_MAX_SUBSCRIBERS, ICP_MIN_SUBSCRIBERS } from "@/lib/icp/audience";
 import { selectCreatorsForIcp } from "@/lib/icp/select-creators";
 import { embedText } from "@/lib/icp/embed";
-import { MAX_DOMAIN_DISTANCE, nearestStoredCreatorIds } from "@/lib/icp/vector-search";
+import { DOMAIN_NEIGHBORHOOD, MAX_DOMAIN_DISTANCE, nearestStoredCreatorIds } from "@/lib/icp/vector-search";
 import { activeSince } from "@/lib/youtube/qualify";
 import { isSpecificLanguageChoice, LANGUAGE_READ_VERSION } from "@/lib/youtube/spoken-language";
 import { type DomainProfile } from "@/lib/icp/domain-types";
@@ -249,6 +249,7 @@ export async function reuseStoredCreators(input: {
         excludeCreatorIds: excluded,
         requireRecentActivity: true,
         maxDistance: MAX_DOMAIN_DISTANCE,
+        limit: DOMAIN_NEIGHBORHOOD,
       });
       if (nearest.status === "hits") {
         mode = "vector";
@@ -296,7 +297,7 @@ export async function reuseStoredCreators(input: {
     : candidates.filter((creator) => sharesAdvertiserTopic(onTopic, channelTopicText(creator)));
   const ranked = mode === "vector"
     ? matched
-    : rankChannelsForModel(onTopic, matched, channelTopicText, matched.length);
+    : rankChannelsForModel(onTopic, matched, channelTopicText, DOMAIN_NEIGHBORHOOD);
   if (ranked.length === 0) {
     logger.info("icp catalog reuse", {
       brandIcpId: input.brandIcpId,
