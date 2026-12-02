@@ -42,6 +42,11 @@ export async function listCompanyLeads(q: string | undefined, page: number, page
         salesVolume: true,
         employeeBand: true,
         revenueBand: true,
+        companyType: true,
+        fax: true,
+        locationType: true,
+        stockTicker: true,
+        creditScore: true,
       },
     }),
   ]);

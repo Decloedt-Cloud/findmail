@@ -23,6 +23,11 @@ type CompanyRow = {
   salesVolume: string | null;
   employeeBand: string | null;
   revenueBand: string | null;
+  companyType: string | null;
+  fax: string | null;
+  locationType: string | null;
+  stockTicker: string | null;
+  creditScore: string | null;
 };
 
 const PAGE_SIZE = 25;
@@ -103,15 +108,18 @@ export default function CompaniesPage() {
               {rows.map((row) => {
                 const person = [row.firstName, row.lastName].filter(Boolean).join(" ");
                 const place = [row.mailingCity, row.mailingState].filter(Boolean).join(", ");
+                const profile = [row.locationType, row.companyType, row.stockTicker ? `Ticker ${row.stockTicker}` : null, row.creditScore ? `Credit ${row.creditScore}` : null].filter(Boolean).join(" · ");
                 return (
                   <tr key={row.id} className="border-t align-top">
                     <td className="px-3 py-3">
                       <div className="font-medium">{row.businessName}</div>
                       <div className="text-muted-foreground">{row.domain || "No website"}</div>
+                      {profile ? <div className="text-muted-foreground">{profile}</div> : null}
                     </td>
                     <td className="px-3 py-3">
                       <div>{row.email}</div>
                       <div className="text-muted-foreground">{[person, row.title].filter(Boolean).join(" · ") || "No name"}</div>
+                      {row.fax ? <div className="text-muted-foreground">Fax {row.fax}</div> : null}
                     </td>
                     <td className="px-3 py-3">{row.sicName || "—"}</td>
                     <td className="px-3 py-3">{place || "—"}</td>

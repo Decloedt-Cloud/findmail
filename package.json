@@ -24,7 +24,8 @@
     "db:backfill-domains": "tsx scripts/backfill-channel-domains.ts",
     "db:bounce-verify": "tsx scripts/bounce-verify.ts",
     "db:check-indexes": "tsx scripts/check-company-lead-indexes.ts",
-    "import:company-leads": "tsx scripts/import-company-leads-csv.ts"
+    "import:company-leads": "tsx scripts/import-company-leads-csv.ts",
+    "db:backfill-company-columns": "tsx scripts/backfill-company-lead-columns.ts"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"
