@@ -120,7 +120,9 @@ export class InvidiousClient {
 
   private async withCountry(channel: YouTubeChannel): Promise<YouTubeChannel> {
     if (!this.readCountry) return channel;
-    channel.country = await readDeclaredCountry(channel.id, this.fetchImpl);
+    channel.country = await readDeclaredCountry(channel.id, this.fetchImpl, {
+      invidiousOrigin: this.origin,
+    });
     return channel;
   }
 

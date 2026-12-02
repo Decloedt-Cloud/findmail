@@ -10,7 +10,7 @@ import { youtubeQuotaDayStart } from "../lib/youtube/quota-day";
 /**
  * Fill Creator.country for rows stored without a YouTube country.
  *
- * Invidious catalog: InnerTube About tab (ANDROID then WEB). No Data API quota.
+ * Invidious catalog: YouTube /channel/…/about HTML (aboutChannelViewModel).
  * YouTube catalog: channels.list snippet.country.
  *
  * Usage:
@@ -65,6 +65,7 @@ async function fillViaInvidious(
   creators: Array<{ id: string; youtubeChannelId: string; channelName: string }>,
   fetchImpl: YouTubeFetch,
   logVerbose: boolean,
+  invidiousOrigin: string,
 ) {
   let filled = 0;
   let stillEmpty = 0;
@@ -72,14 +73,16 @@ async function fillViaInvidious(
 
   for (let index = 0; index < creators.length; index += 1) {
     const creator = creators[index];
-    const { country, attempts } = await readDeclaredCountryDetailed(creator.youtubeChannelId, fetchImpl);
+    const { country, attempts } = await readDeclaredCountryDetailed(creator.youtubeChannelId, fetchImpl, {
+      invidiousOrigin,
+    });
     if (!country) {
       stillEmpty += 1;
       if (logVerbose && sampleLogged < 3) {
         sampleLogged += 1;
         console.warn(
           `empty ${creator.youtubeChannelId} (${creator.channelName}): ${attempts
-            .map((a) => `${a.client}:${a.status ?? "err"}${a.error ? `/${a.error}` : ""}`)
+            .map((a) => `${a.source}:${a.status ?? "err"}${a.error ? `/${a.error}` : ""}`)
             .join(", ")}`,
         );
       }
@@ -167,8 +170,13 @@ async function main() {
     if (!origin) {
       throw new Error("INVIDIOUS_INSTANCE is not configured");
     }
-    console.log(`catalog source: invidious ${origin} (About tab via InnerTube ANDROID→WEB)`);
-    result = await fillViaInvidious(creators, paceYouTubeFetch(fetch, SEARCH_REQUEST_GAP_MS), logVerbose);
+    console.log(`catalog source: invidious ${origin} (About panel via /channel/… HTML)`);
+    result = await fillViaInvidious(
+      creators,
+      paceYouTubeFetch(fetch, SEARCH_REQUEST_GAP_MS),
+      logVerbose,
+      origin,
+    );
   } else {
     console.log("catalog source: youtube");
     result = await fillViaYouTube(creators);
@@ -177,8 +185,8 @@ async function main() {
   console.log(
     `done: ${result.filled} filled, ${result.stillEmpty} still empty (no About/API country), ${result.missing} not returned${result.stopped ? ", stopped on quota" : ""}`,
   );
-  if (result.filled === 0 && result.stillEmpty > 0 && catalog === "invidious") {
-    console.warn("Hint: re-run with --verbose to see InnerTube status codes from the container.");
+  if (result.filled === 0 && result.stillEmpty > 0) {
+    console.warn("Hint: re-run with --verbose to see About-page status codes from the container.");
   }
 }
 

@@ -38,10 +38,13 @@ export type YouTubeFetch = (url: string, init?: {
   method?: string;
   headers?: Record<string, string>;
   body?: string;
+  redirect?: RequestRedirect;
 }) => Promise<{
   ok: boolean;
   status: number;
   json: () => Promise<unknown>;
+  /** Present on the real `fetch` Response; used for About-page HTML. */
+  text?: () => Promise<string>;
 }>;
 
 export class YouTubeApiError extends Error {
