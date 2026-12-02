@@ -102,5 +102,16 @@ export const wayoAdsOpenApi = {
         },
       },
     },
+    "/api/integrations/wayo-ads/email-bounces": {
+      post: {
+        operationId: "reportEmailBounces",
+        summary: "Mark invitation emails that Gmail says do not exist, and drop creators left without a usable contact",
+        responses: {
+          "200": { description: "Emails marked and unreachable creators dropped where needed" },
+          "400": { description: "Invalid body", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+          "401": { description: "Missing or wrong API key", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+        },
+      },
+    },
   },
 } as const;

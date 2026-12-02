@@ -8,7 +8,7 @@ import {
   icpSearchPlan,
   regionSearchCodes,
 } from "@/lib/icp/audience";
-import { hasPublicContact, USABLE_CONTACT } from "@/lib/creators/contact";
+import { discardCreatorIfUnreachable, hasPublicContact, USABLE_CONTACT } from "@/lib/creators/contact";
 import { writeChannelDomain } from "@/lib/icp/channel-domain";
 import { writeChannelIcp } from "@/lib/icp/channel-icp";
 import { ensureAdvertiserDomain } from "@/lib/icp/advertiser-domain";
@@ -272,7 +272,7 @@ export async function runMatchIcpChannels(processingJobId: string) {
     for (const channel of [...found.unread, ...found.dropped]) {
       await stop();
       try {
-        await upsertMatchedChannel(
+        const saved = await upsertMatchedChannel(
           channel.channel,
           channel.publishedAt,
           channel.averageViews,
@@ -285,6 +285,7 @@ export async function runMatchIcpChannels(processingJobId: string) {
           channel.contentCountries,
           channel.recentPublicVideos,
         );
+        if (saved.created) createdCandidateIds.push(saved.creator.id);
       } catch (error) {
         logger.warn("icp unread channel skipped", {
           brandIcpId: brand.id,
@@ -336,9 +337,9 @@ export async function runMatchIcpChannels(processingJobId: string) {
     await attachPublicEmails(brand.id);
     await writeMissingChannelIcps(brand.id, found.channels.map((row) => row.channel));
     await pruneUnusableMatches(brand.id);
-    // Channels created for this run must not stay in the catalog without a contact.
-    if (createdCandidateIds.length > 0) {
-      await discardCreatedWithoutContact(createdCandidateIds);
+    // New catalog rows from this run must not stay without contact or channel ICP.
+    for (const creatorId of createdCandidateIds) {
+      await discardCreatorIfUnreachable(creatorId);
     }
 
     await stop();
@@ -550,44 +551,8 @@ async function writeMissingChannelIcps(brandIcpId: string, youtubeChannels: YouT
   }
 }
 
-async function discardCreatedWithoutContact(creatorIds: string[]) {
-  const rows = await prisma.creator.findMany({
-    where: { id: { in: creatorIds } },
-    select: {
-      id: true,
-      instagramUrl: true,
-      twitterUrl: true,
-      tiktokUrl: true,
-      emails: {
-        where: {
-          emailAddress: { not: "" },
-          NOT: { verificationStatus: "INVALID" as const, verificationProvider: "gmail-bounce" },
-        },
-        select: { id: true },
-        take: 1,
-      },
-      _count: { select: { icpChannels: true } },
-    },
-  });
-  for (const creator of rows) {
-    if (
-      hasPublicContact({
-        instagramUrl: creator.instagramUrl,
-        twitterUrl: creator.twitterUrl,
-        tiktokUrl: creator.tiktokUrl,
-        emailCount: creator.emails.length,
-      })
-    ) {
-      continue;
-    }
-    if (creator._count.icpChannels > 0) continue;
-    await prisma.jobItem.updateMany({ where: { creatorId: creator.id }, data: { creatorId: null } });
-    await prisma.creator.deleteMany({ where: { id: creator.id } });
-  }
-}
-
 /** Drop matches Wayo cannot propose: no usable contact, or no channel ICP.
- *  Creators left without contact (and without another ICP link) are removed from the catalog. */
+ *  Creators left with no other match link are removed from the catalog when still unusable. */
 async function pruneUnusableMatches(brandIcpId: string) {
   const matches = await prisma.icpChannelMatch.findMany({
     where: { brandIcpId },
@@ -604,7 +569,7 @@ async function pruneUnusableMatches(brandIcpId: string) {
           emails: {
             where: {
               emailAddress: { not: "" },
-              NOT: { verificationStatus: "INVALID" as const, verificationProvider: "gmail-bounce" },
+              verificationStatus: { notIn: ["INVALID", "NOT_FOUND"] },
             },
             select: { id: true },
             take: 1,
@@ -628,26 +593,10 @@ async function pruneUnusableMatches(brandIcpId: string) {
 
   await prisma.icpChannelMatch.deleteMany({ where: { id: { in: dropped.map((row) => row.id) } } });
 
-  const unreachableIds = [
-    ...new Set(
-      dropped
-        .filter((row) => {
-          const creator = row.creator;
-          return !hasPublicContact({
-            instagramUrl: creator.instagramUrl,
-            twitterUrl: creator.twitterUrl,
-            tiktokUrl: creator.tiktokUrl,
-            emailCount: creator.emails.length,
-          });
-        })
-        .map((row) => row.creatorId),
-    ),
-  ];
-  for (const creatorId of unreachableIds) {
+  for (const creatorId of [...new Set(dropped.map((row) => row.creatorId))]) {
     const stillLinked = await prisma.icpChannelMatch.count({ where: { creatorId } });
     if (stillLinked > 0) continue;
-    await prisma.jobItem.updateMany({ where: { creatorId }, data: { creatorId: null } });
-    await prisma.creator.deleteMany({ where: { id: creatorId } });
+    await discardCreatorIfUnreachable(creatorId);
   }
 }
 

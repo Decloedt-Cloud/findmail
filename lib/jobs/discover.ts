@@ -151,7 +151,6 @@ export async function runDiscoverCreators(jobId: string) {
         title: channel.title,
         handle: channel.customUrl,
         description: channel.description,
-        videoTitle: null,
         keywords: search.keywords,
       }) === "strong";
       const missingSocial = !saved.creator.instagramUrl || !saved.creator.twitterUrl || !saved.creator.tiktokUrl;
@@ -459,7 +458,6 @@ async function attachReusableCreators(
       title: creator.channelName,
       handle: creator.channelHandle,
       description: creator.description,
-      videoTitle: null,
       keywords: search.keywords,
     });
     if (tier !== "strong") continue;

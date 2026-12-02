@@ -98,7 +98,6 @@ export function creatorMatchesTopic(creator: { channelName: string; channelHandl
     title: creator.channelName,
     handle: creator.channelHandle,
     description: creator.description,
-    videoTitle: null,
     keywords,
   }) === "strong";
 }

@@ -2,6 +2,7 @@ import "../lib/load-env";
 import { fileURLToPath } from "node:url";
 import nodemailer from "nodemailer";
 import { prisma } from "../lib/db";
+import { discardCreatorIfUnreachable } from "../lib/creators/contact";
 import { addressMissing, BOUNCE_SENDER_KEY, failedRecipient } from "../lib/email/bounce-mail";
 import { inviteImageFiles, creatorInviteEmail, inviteLocale } from "../lib/email/creator-invite";
 import { transitionEmailStatus, type EmailVerificationStatus } from "../lib/email/status";
@@ -20,11 +21,15 @@ function inviteAttachments(locale: ReturnType<typeof inviteLocale>) {
 //        npm run db:bounce-verify -- check
 // The From address is the one saved in Settings. SMTP sends the note.
 // `check` reads Gmail bounces and marks a missing mailbox invalid.
-// No bounce leaves the address unchanged.
+// Addresses probed long enough ago with no bounce are marked VERIFIED
+// (provider gmail-bounce) so the dashboard KPI and Wayo Ads can use them.
 
 const MAX_LOT = 50;
 const SEND_GAP_MS = 2000;
+/** Wait for a delivery report before treating a probe as delivered. */
+const VERIFY_AFTER_MS = 24 * 60 * 60 * 1000;
 const CHECK_STATUSES = ["DISCOVERED", "SYNTAX_VALID", "UNKNOWN", "NEEDS_REVIEW", "VERIFIED"] as const;
+const PENDING_VERIFY = ["DISCOVERED", "SYNTAX_VALID", "UNKNOWN", "NEEDS_REVIEW"] as const;
 
 function lotSize(): number {
   const bare = process.argv.slice(3).find((arg) => /^\d+$/.test(arg));
@@ -169,8 +174,9 @@ async function checkBounces() {
     if (!recipient) continue;
     const rows = await prisma.emailContact.findMany({
       where: { normalizedEmail: recipient, verificationStatus: { in: [...CHECK_STATUSES] } },
-      select: { id: true, verificationStatus: true },
+      select: { id: true, verificationStatus: true, creatorId: true },
     });
+    const touchedCreators = new Set<string>();
     for (const row of rows) {
       const next = transitionEmailStatus(row.verificationStatus as EmailVerificationStatus, "INVALID");
       await prisma.emailContact.update({
@@ -182,11 +188,49 @@ async function checkBounces() {
           provenanceNote: "Gmail reported that this address does not exist.",
         },
       });
+      touchedCreators.add(row.creatorId);
       invalid += 1;
       console.log(`${recipient} invalid`);
     }
+    for (const creatorId of touchedCreators) {
+      if (await discardCreatorIfUnreachable(creatorId)) {
+        console.log(`creator ${creatorId} removed (no usable contact)`);
+      }
+    }
   }
   console.log(`invalid: ${invalid}`);
+
+  const cutoff = new Date(Date.now() - VERIFY_AFTER_MS);
+  const survivors = await prisma.emailContact.findMany({
+    where: {
+      bounceProbeSentAt: { not: null, lte: cutoff },
+      verificationStatus: { in: [...PENDING_VERIFY] },
+    },
+    select: { id: true, normalizedEmail: true, verificationStatus: true },
+    take: 500,
+  });
+  let verified = 0;
+  for (const row of survivors) {
+    try {
+      const next = transitionEmailStatus(row.verificationStatus as EmailVerificationStatus, "VERIFIED");
+      await prisma.emailContact.update({
+        where: { id: row.id },
+        data: {
+          verificationStatus: next,
+          verificationProvider: "gmail-bounce",
+          verifiedAt: new Date(),
+          provenanceNote: "No bounce after the delivery check. Treated as a working mailbox.",
+        },
+      });
+      verified += 1;
+      console.log(`${row.normalizedEmail} verified`);
+    } catch (error) {
+      console.error(
+        `${row.normalizedEmail} skipped: ${error instanceof Error ? error.message : "verify failed"}`,
+      );
+    }
+  }
+  console.log(`verified: ${verified}`);
 }
 
 async function main() {

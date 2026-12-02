@@ -100,7 +100,6 @@ function creatorUsableForDomain(
     title: creator.channelName,
     handle: creator.channelHandle,
     description: creator.description,
-    videoTitle: null,
     keywords: [query],
   }) === "strong";
 }

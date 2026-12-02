@@ -8,7 +8,7 @@ import { toast } from "sonner";
 import { api } from "@/lib/client";
 import { icpSiteLabel } from "@/lib/icp/identity";
 import { emailStatusLabel } from "@/lib/email/status";
-import { countryName, formatNumber } from "@/lib/utils";
+import { countryName, formatNumber, statedCountryLabel } from "@/lib/utils";
 import type { CreatorRow } from "@/lib/types";
 import { ChannelAvatar } from "@/components/channel-avatar";
 import { FilterMenu } from "@/components/filter-menu";
@@ -21,6 +21,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input, Select } from "@/components/ui/input";
 import { EmptyState, Skeleton } from "@/components/ui/feedback";
+import { Pagination } from "@/components/ui/pagination";
 
 const columnHelper = legacyCreateColumnHelper<CreatorRow>();
 
@@ -259,7 +260,10 @@ export function CreatorsTable({ listId, onlyWithEmail = !listId }: { listId?: st
       }),
       columnHelper.accessor("country", {
         header: "Country",
-        cell: (info) => countryName(info.getValue()) || "—",
+        cell: (info) =>
+          countryName(info.getValue())
+          || statedCountryLabel(info.row.original.contentCountries)
+          || "—",
       }),
       columnHelper.accessor("subscriberCount", {
         header: () => <SortHeader label="Subscribers" active={sort === "subscribers"} direction={direction} onClick={() => toggleSort("subscribers")} />,
@@ -436,14 +440,16 @@ export function CreatorsTable({ listId, onlyWithEmail = !listId }: { listId?: st
           </table>
         </div>
       )}
-      <div className="flex items-center justify-between text-sm">
-        <span>{total} creators</span>
-        <div className="flex gap-2">
-          <Button variant="outline" size="sm" disabled={page <= 1} onClick={() => void load(page - 1)}>Previous</Button>
-          <span className="px-2 py-1">Page {page} of {pageCount}</span>
-          <Button variant="outline" size="sm" disabled={page >= pageCount} onClick={() => void load(page + 1)}>Next</Button>
-        </div>
-      </div>
+      {!loading && total > 0 ? (
+        <Pagination
+          page={page}
+          pages={pageCount}
+          total={total}
+          pageSize={pageSize}
+          disabled={loading}
+          onPage={(next) => void load(next)}
+        />
+      ) : null}
       <CreatorDetailDialog creatorId={openCreatorId} onClose={() => setOpenCreatorId(null)} />
       <IcpDetailDialog icpId={openIcpId} onClose={() => setOpenIcpId(null)} />
       <Dialog open={Boolean(evidence)} onOpenChange={(open) => !open && setEvidence(null)}>

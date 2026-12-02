@@ -1,17 +1,22 @@
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { DuplicateStrategy } from "@prisma/client";
-import { assessEmail } from "@/lib/email/normalize";
+import { discardCreatorIfUnreachable } from "@/lib/creators/contact";
 import { provenanceNote } from "@/lib/creators/email";
 import { mapImportRows, parseCsv, toCsv, type CsvField, type ImportRow } from "@/lib/csv";
 import { prisma, isUniqueViolation } from "@/lib/db";
-import { isCancelled, markRunning, recordJobError, refreshJobCounts, updateProgress } from "@/lib/jobs/progress";
-import { ensureDataDirs, paths } from "@/lib/paths";
-import { assertPublicHttpUrl } from "@/lib/ssrf";
+import { fetchPublicPage, fetchPublicText } from "@/lib/email/crawl";
+import { EmailDiscoveryService } from "@/lib/email/discovery";
+import { assessEmail } from "@/lib/email/normalize";
+import { hunterProviderFromEnv } from "@/lib/email/providers";
 import { writeChannelDomain } from "@/lib/icp/channel-domain";
 import { writeChannelIcp } from "@/lib/icp/channel-icp";
+import { applyEmailOutcome } from "@/lib/jobs/discover";
 import { fillMissingMatchCriteria, type StoredMatchCriteria } from "@/lib/jobs/import-criteria";
+import { isCancelled, markRunning, recordJobError, refreshJobCounts, updateProgress } from "@/lib/jobs/progress";
 import { logger } from "@/lib/logger";
+import { ensureDataDirs, paths } from "@/lib/paths";
+import { assertPublicHttpUrl } from "@/lib/ssrf";
 import { YouTubeApiError, createYouTubeClient, parseYouTubeReference, type CatalogClient } from "@/lib/youtube/client";
 import { readCatalogSource } from "@/lib/youtube/catalog-source";
 import { createInvidiousClient, invidiousInstance } from "@/lib/youtube/invidious";
@@ -290,6 +295,34 @@ export async function importRow(row: ImportRow, strategy: DuplicateStrategy) {
       });
     });
     await fillMissingMatchCriteria(await youtube(), existing.id, channelId, storedCriteria);
+    if (row.email) {
+      const assessment = assessEmail(row.email);
+      if (assessment.validSyntax && !assessment.placeholder) {
+        const existingEmail = await prisma.emailContact.findUnique({
+          where: { creatorId_normalizedEmail: { creatorId: existing.id, normalizedEmail: assessment.normalized } },
+        });
+        if (!existingEmail) {
+          await prisma.emailContact.create({
+            data: {
+              creatorId: existing.id,
+              emailAddress: assessment.normalized,
+              normalizedEmail: assessment.normalized,
+              sourceType: "CSV_IMPORT",
+              extractionMethod: "CSV_COLUMN",
+              confidenceStatus: "MEDIUM",
+              verificationStatus: "SYNTAX_VALID",
+              isGenericInbox: assessment.genericInbox,
+              provenanceNote: provenanceNote("CSV_IMPORT"),
+            },
+          });
+          await prisma.creator.update({ where: { id: existing.id }, data: { emailSearchStatus: "FOUND" } });
+        }
+      }
+    }
+    await discoverContactIfMissing(existing.id);
+    if (await discardCreatorIfUnreachable(existing.id)) {
+      throw new Error("No usable public contact (email or social). The channel was not kept.");
+    }
     return { creatorId: existing.id, duplicate: true };
   }
 
@@ -385,6 +418,12 @@ export async function importRow(row: ImportRow, strategy: DuplicateStrategy) {
       }
     }
   }
+
+  await discoverContactIfMissing(creatorId);
+  if (await discardCreatorIfUnreachable(creatorId)) {
+    throw new Error("No usable public contact (email or social). The channel was not kept.");
+  }
+
   const { rememberCreatorEmbedding } = await import("@/lib/icp/vector-search");
   await rememberCreatorEmbedding(creatorId).catch((error) => {
     logger.warn("channel embedding skipped", {
@@ -394,6 +433,62 @@ export async function importRow(row: ImportRow, strategy: DuplicateStrategy) {
   });
   await fillMissingMatchCriteria(await youtube(), creatorId, channelId, storedCriteria);
   return { creatorId, duplicate };
+}
+
+/** Same public crawl as Email Finder / Discover, when the CSV row had no contact. */
+async function discoverContactIfMissing(creatorId: string) {
+  const creator = await prisma.creator.findUnique({
+    where: { id: creatorId },
+    select: {
+      description: true,
+      channelUrl: true,
+      officialWebsiteUrl: true,
+      instagramUrl: true,
+      twitterUrl: true,
+      tiktokUrl: true,
+      emails: {
+        where: {
+          emailAddress: { not: "" },
+          verificationStatus: { notIn: ["INVALID", "NOT_FOUND"] },
+        },
+        select: { id: true },
+        take: 1,
+      },
+    },
+  });
+  if (!creator) return;
+  if (
+    creator.emails.length > 0
+    || (creator.instagramUrl && creator.instagramUrl.trim())
+    || (creator.twitterUrl && creator.twitterUrl.trim())
+    || (creator.tiktokUrl && creator.tiktokUrl.trim())
+  ) {
+    return;
+  }
+
+  const hunter = hunterProviderFromEnv({
+    provider: process.env.CONTACT_PROVIDER,
+    apiKey: process.env.CONTACT_SEARCH_API_KEY,
+  });
+  const discovery = new EmailDiscoveryService({
+    maxPages: Number(process.env.MAX_PAGES_PER_DOMAIN || 10),
+    fetchPage: fetchPublicPage,
+    fetchText: fetchPublicText,
+    licensedLookup: hunter.configured ? (domain) => hunter.findByDomain(domain) : undefined,
+  });
+  try {
+    const outcome = await discovery.discover({
+      description: creator.description,
+      channelUrl: creator.channelUrl,
+      existingWebsite: creator.officialWebsiteUrl,
+    });
+    await applyEmailOutcome(creatorId, outcome.website, outcome.emails, outcome.socials);
+  } catch (error) {
+    logger.warn("csv import contact discovery skipped", {
+      creatorId,
+      message: error instanceof Error ? error.message.slice(0, 300) : "unknown",
+    });
+  }
 }
 
 function criteriaOf(creator: {

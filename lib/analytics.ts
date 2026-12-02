@@ -25,7 +25,6 @@ export async function analyticsOverview() {
     creatorsWithEmail,
     unverified,
     verified,
-    duplicates,
     activeJobs,
     creatorsPerDay,
     emailsPerDay,
@@ -51,7 +50,6 @@ export async function analyticsOverview() {
       },
     }),
     prisma.emailContact.count({ where: { creator: { hidden: false }, verificationStatus: "VERIFIED" } }),
-    prisma.dedupEvent.count(),
     prisma.processingJob.count({ where: { status: { in: ["QUEUED", "RUNNING"] } } }),
     prisma.$queryRaw<DayRow[]>`
       SELECT date_trunc('day', "discoveredAt") AS day, COUNT(*)::int AS count
@@ -105,7 +103,6 @@ export async function analyticsOverview() {
       emailsUnverified: unverified,
       emailsVerified: verified,
       creatorsWithoutEmail: totalCreators - creatorsWithEmail,
-      duplicatesPrevented: duplicates,
       activeJobs,
     },
     creatorsPerDay: creatorsPerDay.map((row) => ({ date: row.day.toISOString().slice(0, 10), count: num(row.count) })),

@@ -127,8 +127,6 @@ export function searchRelevance(input: {
   title: string;
   handle: string | null;
   description?: string | null;
-  videoTitle: string | null;
-  recentTitles?: string[];
   keywords: string[];
   hasEmail: boolean;
 }) {
@@ -137,33 +135,22 @@ export function searchRelevance(input: {
   if (hits(input.title, input.keywords)) score += 5;
   if (input.handle && hits(input.handle, input.keywords)) score += 3;
   if (input.description && hits(input.description, input.keywords)) score += 4;
-  score += Math.min(4, matchingTitles(input).length) * 2;
   if (tier === "strong") score += 2;
   if (input.hasEmail) score += 1;
   return score;
 }
 
+/** On-topic only from channel name, handle, or description — never from a video title alone. */
 export function topicTier(input: {
   title: string;
   handle: string | null;
   description?: string | null;
-  videoTitle: string | null;
-  recentTitles?: string[];
   keywords: string[];
-}): "strong" | "video" | "none" {
+}): "strong" | "none" {
   const name = hits(input.title, input.keywords) || (input.handle ? hits(input.handle, input.keywords) : false);
   const description = input.description ? hits(input.description, input.keywords) : false;
-  const videos = matchingTitles(input).length;
-  // A channel is on topic only when its name or description says so.
-  // Matching video titles alone are a news clip or a one-off, not the channel's subject.
   if (name || description) return "strong";
-  if (videos >= 1) return "video";
   return "none";
-}
-
-function matchingTitles(input: { videoTitle: string | null; recentTitles?: string[]; keywords: string[] }) {
-  const titles = [...new Set([input.videoTitle, ...(input.recentTitles ?? [])].filter((title): title is string => Boolean(title)))];
-  return titles.filter((title) => hits(title, input.keywords));
 }
 
 function hits(text: string, keywords: string[]) {
@@ -230,8 +217,6 @@ export async function discoverYouTubeChannels(
       title: channel.title,
       handle: channel.customUrl,
       description: channel.description,
-      videoTitle: channel.matchedVideo.title,
-      recentTitles: channel.recentTitles,
       keywords: query.keywords,
     };
     channel.relevanceScore = searchRelevance({ ...evidence, hasEmail: channel.descriptionEmails.length > 0 });
@@ -385,7 +370,6 @@ export async function discoverYouTubeChannels(
                   title: built.title,
                   handle: built.customUrl,
                   description: built.description,
-                  videoTitle: built.matchedVideo.title,
                   keywords: query.keywords,
                 });
                 if (tier === "strong") pageTopical += 1;
@@ -433,7 +417,6 @@ function cheapScore(channel: DiscoveredChannel, keywords: string[]) {
     title: channel.title,
     handle: channel.customUrl,
     description: channel.description,
-    videoTitle: channel.matchedVideo.title,
     keywords,
     hasEmail: channel.descriptionEmails.length > 0,
   });

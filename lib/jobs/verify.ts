@@ -1,3 +1,4 @@
+import { discardCreatorIfUnreachable } from "@/lib/creators/contact";
 import { prisma } from "@/lib/db";
 import { statusFromVerificationResult, transitionEmailStatus, type EmailVerificationStatus } from "@/lib/email/status";
 import { verificationProviderFromEnv } from "@/lib/email/providers";
@@ -49,7 +50,18 @@ export async function runVerify(jobId: string) {
           provenanceNote: `Verification status ${next} came from ${provider.id} (${result.rawStatus}). Syntax checks and provider results are not proof of consent.`,
         },
       });
-      await prisma.jobItem.update({ where: { id: item.id }, data: { status: "COMPLETED", creatorId: email.creatorId, result: { status: next, provider: provider.id } } });
+      let dropped = false;
+      if (next === "INVALID" || next === "NOT_FOUND") {
+        dropped = await discardCreatorIfUnreachable(email.creatorId);
+      }
+      await prisma.jobItem.update({
+        where: { id: item.id },
+        data: {
+          status: "COMPLETED",
+          creatorId: dropped ? null : email.creatorId,
+          result: { status: next, provider: provider.id, creatorDropped: dropped },
+        },
+      });
     } catch (error) {
       const message = error instanceof Error ? error.message : "Verification failed";
       await prisma.jobItem.update({ where: { id: item.id }, data: { status: "FAILED", lastError: message.slice(0, 500) } });

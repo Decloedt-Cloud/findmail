@@ -584,7 +584,7 @@ describe("youtube credentials and quota", () => {
     expect(audienceSearchPasses(5000, 20000)).toEqual([{ type: "video", order: "date" }, { type: "video" }]);
     expect(audienceSearchPasses(500000, null)[0]).toEqual({ type: "video", order: "viewCount" });
     expect(audienceSearchPasses(5000, null)).toEqual([{ type: "channel" }, { type: "video" }]);
-    expect(topicTier({ title: "Finance Hebdo", handle: null, description: "", videoTitle: null, keywords: ["Business et finance"] })).toBe("strong");
+    expect(topicTier({ title: "Finance Hebdo", handle: null, description: "", keywords: ["Business et finance"] })).toBe("strong");
     expect(reuseLimit(10)).toBe(5);
     expect(reuseLimit(25)).toBe(12);
     expect(reuseLimit(1)).toBe(0);

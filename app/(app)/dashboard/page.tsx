@@ -27,9 +27,8 @@ const CARDS = [
   ["uniqueEmails", "Unique public emails"],
   ["creatorsWithEmail", "Creators with an email"],
   ["emailsUnverified", "Emails not yet verified"],
-  ["emailsVerified", "Verified by a provider"],
+  ["emailsVerified", "Verified (bounce / provider)"],
   ["creatorsWithoutEmail", "Creators without an email"],
-  ["duplicatesPrevented", "Duplicates prevented"],
   ["activeJobs", "Active processing jobs"],
 ] as const;
 

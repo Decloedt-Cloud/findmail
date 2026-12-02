@@ -113,6 +113,11 @@ export const wayoAdsCreatorQuerySchema = z.object({
   ids: z.string().trim().max(4000).optional(),
 });
 
+/** Invitation bounce from Wayo Ads: mailboxes Gmail says do not exist. */
+export const wayoAdsEmailBouncesSchema = z.object({
+  emails: z.array(z.string().trim().email().max(320)).min(1).max(100),
+});
+
 /** Wayo Ads creator→brand company lead prefilter. */
 const codePrefix = z.string().trim().regex(/^\d{2,6}$/);
 

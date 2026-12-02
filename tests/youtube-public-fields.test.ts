@@ -214,8 +214,8 @@ describe("discovery enrichment", () => {
 
   it("drops auto-generated topic channels and ranks a name match first", async () => {
     expect(isAutoTopicChannel("MIKE DEAN - Topic")).toBe(true);
-    expect(searchRelevance({ title: "SaaS Club", handle: "@saasclub", videoTitle: "Pricing", keywords: ["SaaS"], hasEmail: true }))
-      .toBeGreaterThan(searchRelevance({ title: "ABC News", handle: "@abc", videoTitle: "What is SaaS?", keywords: ["SaaS"], hasEmail: true }));
+    expect(searchRelevance({ title: "SaaS Club", handle: "@saasclub", description: "SaaS tips", keywords: ["SaaS"], hasEmail: true }))
+      .toBeGreaterThan(searchRelevance({ title: "ABC News", handle: "@abc", description: "tips@abc.test", keywords: ["SaaS"], hasEmail: true }));
     const fetchImpl = vi.fn(async (url: string) => {
       const parsed = new URL(url);
       if (parsed.pathname.endsWith("/search") && parsed.searchParams.get("type") === "video") {
@@ -261,21 +261,21 @@ describe("discovery enrichment", () => {
   });
 
   it("fills the requested count with name and description matches before a single video mention", async () => {
-    expect(topicTier({ title: "Caleb Hammer", handle: null, description: "Weekly finance show", videoTitle: "Episode 12", recentTitles: [], keywords: ["Finance"] })).toBe("strong");
-    expect(topicTier({ title: "AI Lab", handle: null, description: "", videoTitle: null, recentTitles: [], keywords: ["artificial intelligence"] })).toBe("strong");
-    expect(topicTier({ title: "Daily Cuts", handle: null, description: "", videoTitle: "Intro", recentTitles: ["Finance Friday", "More finance talk"], keywords: ["Finance"] })).toBe("video");
-    expect(topicTier({ title: "CBS News", handle: "@cbs", description: "Breaking news", videoTitle: "What is artificial intelligence?", recentTitles: ["Evening news"], keywords: ["artificial intelligence"] })).toBe("video");
-    expect(topicTier({ title: "CBS News", handle: null, description: "Evening intelligence briefing", videoTitle: null, recentTitles: [], keywords: ["artificial intelligence"] })).toBe("none");
-    expect(topicTier({ title: "Home Cook", handle: null, description: "", videoTitle: null, recentTitles: [], keywords: ["Food"] })).toBe("strong");
-    expect(topicTier({ title: "Finance Hebdo", handle: null, description: "", videoTitle: null, recentTitles: [], keywords: ["Business et finance"] })).toBe("strong");
-    expect(topicTier({ title: "Tech Weekly", handle: null, description: "", videoTitle: null, recentTitles: [], keywords: ["AI and tech"] })).toBe("strong");
-    expect(topicTier({ title: "Les affaires", handle: null, description: "", videoTitle: null, recentTitles: [], keywords: ["Business et finance"] })).toBe("none");
-    expect(topicTier({ title: "Néobanque", handle: null, description: "Banque en ligne", videoTitle: null, recentTitles: [], keywords: ["fintech"] })).toBe("strong");
-    expect(topicTier({ title: "How To", handle: null, description: "A weekly tutorial", videoTitle: null, recentTitles: [], keywords: ["education"] })).toBe("none");
-    expect(topicTier({ title: "My Days", handle: null, description: "Daily vlog", videoTitle: null, recentTitles: [], keywords: ["lifestyle"] })).toBe("none");
-    expect(topicTier({ title: "At Home", handle: null, description: "Family life", videoTitle: null, recentTitles: [], keywords: ["parenting"] })).toBe("none");
-    expect(topicTier({ title: "Lauren", handle: null, description: "Honest makeup reviews", videoTitle: null, recentTitles: [], keywords: ["beauty"] })).toBe("strong");
-    expect(topicTier({ title: "Mode", handle: null, description: "Tenues", videoTitle: null, recentTitles: [], keywords: ["fashion"] })).toBe("strong");
+    expect(topicTier({ title: "Caleb Hammer", handle: null, description: "Weekly finance show", keywords: ["Finance"] })).toBe("strong");
+    expect(topicTier({ title: "AI Lab", handle: null, description: "", keywords: ["artificial intelligence"] })).toBe("strong");
+    expect(topicTier({ title: "Daily Cuts", handle: null, description: "", keywords: ["Finance"] })).toBe("none");
+    expect(topicTier({ title: "CBS News", handle: "@cbs", description: "Breaking news", keywords: ["artificial intelligence"] })).toBe("none");
+    expect(topicTier({ title: "CBS News", handle: null, description: "Evening intelligence briefing", keywords: ["artificial intelligence"] })).toBe("none");
+    expect(topicTier({ title: "Home Cook", handle: null, description: "", keywords: ["Food"] })).toBe("strong");
+    expect(topicTier({ title: "Finance Hebdo", handle: null, description: "", keywords: ["Business et finance"] })).toBe("strong");
+    expect(topicTier({ title: "Tech Weekly", handle: null, description: "", keywords: ["AI and tech"] })).toBe("strong");
+    expect(topicTier({ title: "Les affaires", handle: null, description: "", keywords: ["Business et finance"] })).toBe("none");
+    expect(topicTier({ title: "Néobanque", handle: null, description: "Banque en ligne", keywords: ["fintech"] })).toBe("strong");
+    expect(topicTier({ title: "How To", handle: null, description: "A weekly tutorial", keywords: ["education"] })).toBe("none");
+    expect(topicTier({ title: "My Days", handle: null, description: "Daily vlog", keywords: ["lifestyle"] })).toBe("none");
+    expect(topicTier({ title: "At Home", handle: null, description: "Family life", keywords: ["parenting"] })).toBe("none");
+    expect(topicTier({ title: "Lauren", handle: null, description: "Honest makeup reviews", keywords: ["beauty"] })).toBe("strong");
+    expect(topicTier({ title: "Mode", handle: null, description: "Tenues", keywords: ["fashion"] })).toBe("strong");
     const fetchImpl = vi.fn(async (url: string) => {
       const parsed = new URL(url);
       if (parsed.pathname.endsWith("/search") && parsed.searchParams.get("type") === "video") {

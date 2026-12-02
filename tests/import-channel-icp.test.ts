@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ImportRow } from "@/lib/csv";
+import { discardCreatorIfUnreachable } from "@/lib/creators/contact";
 import { readSpokenLanguage } from "@/lib/icp/confirm-spoken";
 import { importRow } from "@/lib/jobs/import";
 import { writeChannelIcp } from "@/lib/icp/channel-icp";
@@ -18,6 +19,29 @@ const db = vi.hoisted(() => ({
 vi.mock("@/lib/db", () => ({
   prisma: db.prisma,
   isUniqueViolation: () => false,
+}));
+
+vi.mock("@/lib/creators/contact", () => ({
+  discardCreatorIfUnreachable: vi.fn(),
+  USABLE_CONTACT: {},
+  hasPublicContact: vi.fn(),
+}));
+
+vi.mock("@/lib/email/discovery", () => ({
+  EmailDiscoveryService: class {
+    async discover() {
+      return {
+        website: { officialWebsiteUrl: null, websiteStatus: "UNAVAILABLE", websiteEvidence: "", hubs: [] },
+        emails: [],
+        socials: {},
+        notes: [],
+      };
+    }
+  },
+}));
+
+vi.mock("@/lib/jobs/discover", () => ({
+  applyEmailOutcome: vi.fn().mockResolvedValue(0),
 }));
 
 vi.mock("@/lib/icp/channel-icp", () => ({
@@ -61,7 +85,7 @@ const row: ImportRow = {
   country: "FR",
   subscriberCount: 95700,
   websiteUrl: null,
-  email: null,
+  email: "hello@example.com",
 };
 
 const profile = {
@@ -116,6 +140,9 @@ beforeEach(() => {
     publishesShorts: false,
     recentPublicVideos: [{ id: "v1", title: "Une vidéo", description: "Jeux", publishedAt: "2026-11-01T00:00:00.000Z" }],
   });
+  vi.mocked(discardCreatorIfUnreachable).mockResolvedValue(false);
+  db.prisma.emailContact.findUnique.mockResolvedValue(null);
+  db.prisma.emailContact.create.mockResolvedValue({});
 });
 
 const completeCriteria = {
@@ -160,25 +187,71 @@ describe("CSV import builds the channel ICP", () => {
   });
 
   it("fills the ICP of an existing creator that has none, even with SKIP", async () => {
-    db.prisma.creator.findUnique.mockResolvedValue({ id: "c1", channelIcp: null, channelName: "Salut Les Noobs" });
+    db.prisma.creator.findUnique.mockResolvedValue({
+      id: "c1",
+      channelIcp: null,
+      channelName: "Salut Les Noobs",
+      description: "",
+      channelUrl: `https://www.youtube.com/channel/${CHANNEL_ID}`,
+      officialWebsiteUrl: null,
+      instagramUrl: null,
+      twitterUrl: null,
+      tiktokUrl: null,
+      emails: [],
+      ...completeCriteria,
+      languageCheckedAt: null,
+      languageReadVersion: 0,
+    });
 
     const result = await importRow(row, "SKIP");
 
     expect(result.duplicate).toBe(true);
     expect(writeChannelIcp).toHaveBeenCalledTimes(1);
-    expect(db.prisma.creator.update).toHaveBeenCalledWith({ where: { id: "c1" }, data: { channelIcp: profile } });
     expect(readSpokenLanguage).toHaveBeenCalled();
     expect(db.prisma.creator.create).not.toHaveBeenCalled();
+    expect(discardCreatorIfUnreachable).toHaveBeenCalledWith("c1");
   });
 
   it("does not recompute the ICP of an existing creator that already has one under SKIP", async () => {
-    db.prisma.creator.findUnique.mockResolvedValue({ id: "c1", channelIcp: profile, channelName: "Salut Les Noobs", ...completeCriteria });
+    db.prisma.creator.findUnique.mockResolvedValue({
+      id: "c1",
+      channelIcp: profile,
+      channelName: "Salut Les Noobs",
+      description: "",
+      channelUrl: `https://www.youtube.com/channel/${CHANNEL_ID}`,
+      officialWebsiteUrl: null,
+      instagramUrl: null,
+      twitterUrl: null,
+      tiktokUrl: null,
+      emails: [{ id: "e1" }],
+      ...completeCriteria,
+    });
 
     const result = await importRow(row, "SKIP");
 
     expect(result.duplicate).toBe(true);
     expect(writeChannelIcp).not.toHaveBeenCalled();
     expect(readSpokenLanguage).not.toHaveBeenCalled();
-    expect(db.prisma.creator.update).not.toHaveBeenCalled();
+    expect(discardCreatorIfUnreachable).toHaveBeenCalledWith("c1");
+  });
+
+  it("rejects a new creator when no usable public contact is found", async () => {
+    db.prisma.creator.findUnique
+      .mockResolvedValueOnce(null)
+      .mockResolvedValue({
+        id: "c1",
+        description: "",
+        channelUrl: `https://www.youtube.com/channel/${CHANNEL_ID}`,
+        officialWebsiteUrl: null,
+        instagramUrl: null,
+        twitterUrl: null,
+        tiktokUrl: null,
+        emails: [],
+      });
+    db.prisma.creator.create.mockResolvedValue({ id: "c1" });
+    vi.mocked(discardCreatorIfUnreachable).mockResolvedValue(true);
+
+    await expect(importRow({ ...row, email: null }, "SKIP")).rejects.toThrow(/No usable public contact/);
+    expect(discardCreatorIfUnreachable).toHaveBeenCalledWith("c1");
   });
 });

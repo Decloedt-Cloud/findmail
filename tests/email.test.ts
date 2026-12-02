@@ -90,8 +90,9 @@ describe("email status", () => {
     expect(emailOriginLabel("MAILTO")).toBe("Mailto link");
     expect(statusFromVerificationResult("valid")).toBe("VERIFIED");
     expect(canTransitionEmailStatus("SYNTAX_VALID", "VERIFIED")).toBe(true);
+    expect(canTransitionEmailStatus("DISCOVERED", "VERIFIED")).toBe(true);
     expect(canTransitionEmailStatus("NOT_FOUND", "VERIFIED")).toBe(false);
-    expect(() => transitionEmailStatus("DISCOVERED", "VERIFIED")).toThrow(/Cannot change/);
+    expect(transitionEmailStatus("DISCOVERED", "VERIFIED")).toBe("VERIFIED");
   });
 });
 
