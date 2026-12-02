@@ -165,9 +165,23 @@ export const bulkDiscoverSchema = z.object({
   creatorIds: z.array(z.string().min(1)).min(1).max(500),
 });
 
-export const verifySchema = z.object({
-  emailIds: z.array(z.string().min(1)).min(1).max(200),
-});
+export const verifySchema = z
+  .object({
+    emailIds: z.array(z.string().min(1)).min(1).max(500).optional(),
+    /** Resolve the pending Instantly queue server-side (all, or first `limit`). */
+    scope: z.literal("PENDING").optional(),
+    limit: z.number().int().min(1).max(5000).optional(),
+  })
+  .superRefine((value, ctx) => {
+    const hasIds = Boolean(value.emailIds?.length);
+    const hasScope = value.scope === "PENDING";
+    if (hasIds === hasScope) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Provide either emailIds or scope PENDING",
+      });
+    }
+  });
 
 export const exportSchema = z.object({
   scope: z.enum(["FILTERED", "SELECTED", "WITH_EMAIL", "VERIFIED_ONLY", "WITHOUT_EMAIL", "JOB", "CONTACT_LIST"]),
