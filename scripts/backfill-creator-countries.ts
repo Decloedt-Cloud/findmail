@@ -1,23 +1,22 @@
 import "../lib/load-env";
 import { prisma } from "../lib/db";
 import { paceYouTubeFetch, SEARCH_REQUEST_GAP_MS } from "../lib/jobs/fill-pool";
-import { createYouTubeClient, YouTubeApiError } from "../lib/youtube/client";
+import { createYouTubeClient, YouTubeApiError, type YouTubeFetch } from "../lib/youtube/client";
 import { readCatalogSource } from "../lib/youtube/catalog-source";
-import { createInvidiousClient, invidiousInstance } from "../lib/youtube/invidious";
+import { invidiousInstance } from "../lib/youtube/invidious";
+import { readDeclaredCountryDetailed } from "../lib/youtube/declared-country";
 import { youtubeQuotaDayStart } from "../lib/youtube/quota-day";
 
 /**
  * Fill Creator.country for rows stored without a YouTube country.
  *
- * Invidious: About-tab browse (no Data API quota).
- * YouTube: channels.list snippet.country.
+ * Invidious catalog: InnerTube About tab (ANDROID then WEB). No Data API quota.
+ * YouTube catalog: channels.list snippet.country.
  *
  * Usage:
  *   npx tsx scripts/backfill-creator-countries.ts
  *   npx tsx scripts/backfill-creator-countries.ts --limit=100
- *
- * Channels that still have no declared country stay in the DB with country null
- * (discover no longer adds new empty ones). Re-run later if InnerTube was flaky.
+ *   npx tsx scripts/backfill-creator-countries.ts --limit=20 --verbose
  */
 
 const BATCH = 20;
@@ -29,19 +28,15 @@ function takeLimit(): number {
   return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 0;
 }
 
+function verbose(): boolean {
+  return process.argv.includes("--verbose") || process.argv.includes("-v");
+}
+
 function quotaError(error: unknown): boolean {
   return error instanceof YouTubeApiError && error.code === "QUOTA";
 }
 
-async function openClient() {
-  if ((await readCatalogSource()) === "invidious") {
-    const origin = invidiousInstance(process.env.INVIDIOUS_INSTANCE);
-    if (origin) {
-      console.log(`catalog source: invidious ${origin}`);
-      return createInvidiousClient(origin, paceYouTubeFetch(fetch, SEARCH_REQUEST_GAP_MS));
-    }
-  }
-  console.log("catalog source: youtube");
+async function openYouTubeClient() {
   const daily = Number(process.env.YOUTUBE_DAILY_QUOTA || 10000);
   const since = youtubeQuotaDayStart();
   const used = await prisma.apiUsage.aggregate({
@@ -66,18 +61,50 @@ async function openClient() {
   );
 }
 
-async function main() {
-  const limit = takeLimit();
-  const creators = await prisma.creator.findMany({
-    where: { country: null, hidden: false },
-    select: { id: true, youtubeChannelId: true, channelName: true },
-    orderBy: { discoveredAt: "desc" },
-    ...(limit ? { take: limit } : {}),
-  });
-  console.log(`${creators.length} creator(s) without a declared country`);
-  if (creators.length === 0) return;
+async function fillViaInvidious(
+  creators: Array<{ id: string; youtubeChannelId: string; channelName: string }>,
+  fetchImpl: YouTubeFetch,
+  logVerbose: boolean,
+) {
+  let filled = 0;
+  let stillEmpty = 0;
+  let sampleLogged = 0;
 
-  const client = await openClient();
+  for (let index = 0; index < creators.length; index += 1) {
+    const creator = creators[index];
+    const { country, attempts } = await readDeclaredCountryDetailed(creator.youtubeChannelId, fetchImpl);
+    if (!country) {
+      stillEmpty += 1;
+      if (logVerbose && sampleLogged < 3) {
+        sampleLogged += 1;
+        console.warn(
+          `empty ${creator.youtubeChannelId} (${creator.channelName}): ${attempts
+            .map((a) => `${a.client}:${a.status ?? "err"}${a.error ? `/${a.error}` : ""}`)
+            .join(", ")}`,
+        );
+      }
+    } else {
+      await prisma.creator.update({
+        where: { id: creator.id },
+        data: { country, lastMetadataSyncAt: new Date() },
+      });
+      filled += 1;
+      if (logVerbose && filled <= 5) {
+        console.log(`filled ${creator.youtubeChannelId} → ${country}`);
+      }
+    }
+    if ((index + 1) % BATCH === 0 || index + 1 === creators.length) {
+      console.log(`progress ${index + 1}/${creators.length} (filled ${filled})`);
+    }
+  }
+
+  return { filled, stillEmpty, missing: 0, stopped: false };
+}
+
+async function fillViaYouTube(
+  creators: Array<{ id: string; youtubeChannelId: string; channelName: string }>,
+) {
+  const client = await openYouTubeClient();
   let filled = 0;
   let stillEmpty = 0;
   let missing = 0;
@@ -117,9 +144,42 @@ async function main() {
     console.log(`progress ${Math.min(index + BATCH, creators.length)}/${creators.length} (filled ${filled})`);
   }
 
+  return { filled, stillEmpty, missing, stopped };
+}
+
+async function main() {
+  const limit = takeLimit();
+  const logVerbose = verbose();
+  const creators = await prisma.creator.findMany({
+    where: { country: null, hidden: false },
+    select: { id: true, youtubeChannelId: true, channelName: true },
+    orderBy: { discoveredAt: "desc" },
+    ...(limit ? { take: limit } : {}),
+  });
+  console.log(`${creators.length} creator(s) without a declared country`);
+  if (creators.length === 0) return;
+
+  const catalog = await readCatalogSource();
+  let result: { filled: number; stillEmpty: number; missing: number; stopped: boolean };
+
+  if (catalog === "invidious") {
+    const origin = invidiousInstance(process.env.INVIDIOUS_INSTANCE);
+    if (!origin) {
+      throw new Error("INVIDIOUS_INSTANCE is not configured");
+    }
+    console.log(`catalog source: invidious ${origin} (About tab via InnerTube ANDROID→WEB)`);
+    result = await fillViaInvidious(creators, paceYouTubeFetch(fetch, SEARCH_REQUEST_GAP_MS), logVerbose);
+  } else {
+    console.log("catalog source: youtube");
+    result = await fillViaYouTube(creators);
+  }
+
   console.log(
-    `done: ${filled} filled, ${stillEmpty} still empty (no About/API country), ${missing} not returned${stopped ? ", stopped on quota" : ""}`,
+    `done: ${result.filled} filled, ${result.stillEmpty} still empty (no About/API country), ${result.missing} not returned${result.stopped ? ", stopped on quota" : ""}`,
   );
+  if (result.filled === 0 && result.stillEmpty > 0 && catalog === "invidious") {
+    console.warn("Hint: re-run with --verbose to see InnerTube status codes from the container.");
+  }
 }
 
 main()

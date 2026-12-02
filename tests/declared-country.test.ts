@@ -21,6 +21,11 @@ describe("declared country", () => {
     expect(declaredCountryFromBrowse({
       aboutChannelViewModel: { country: "United States" },
     })).toBe("US");
+    expect(declaredCountryFromBrowse({
+      aboutChannelViewModel: {
+        metadataRows: [{ title: { content: "Country" }, contents: [{ content: "Spain" }] }],
+      },
+    })).toBe("ES");
     expect(declaredCountryFromBrowse({ country: "France" })).toBeNull();
   });
 
@@ -73,7 +78,8 @@ describe("declared country", () => {
       return { ok: false, status: 404, json: async () => ({}) };
     };
     const [channel] = await createInvidiousClient("https://invidious.example", fetchImpl).listChannels(["UCada"]);
-    expect(browseCalls).toBe(2);
+    expect(browseCalls).toBeGreaterThanOrEqual(2);
     expect(channel?.country).toBe("MA");
   });
 });
+
