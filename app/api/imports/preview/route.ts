@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { unlink, writeFile } from "node:fs/promises";
 import { Readable } from "node:stream";
+import type { ReadableStream as NodeWebStream } from "node:stream/web";
 import { pipeline } from "node:stream/promises";
 import path from "node:path";
 import { NextResponse } from "next/server";
@@ -68,7 +69,7 @@ async function previewCompanies(file: File, userId: string) {
   const token = randomBytes(16).toString("hex");
   await ensureDataDirs();
   const csvPath = path.join(paths.uploads, `${token}.csv`);
-  const stream = file.stream() as unknown as ReadableStream;
+  const stream = file.stream() as unknown as NodeWebStream<Uint8Array>;
   await pipeline(Readable.fromWeb(stream), createWriteStream(csvPath));
   const summary = await summarizeCompanyCsv(csvPath);
   if (!summary.hasEmailColumn || summary.rowCount < 1) {
