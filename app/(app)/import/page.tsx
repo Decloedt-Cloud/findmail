@@ -9,7 +9,8 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Select } from "@/components/ui/input";
 
-type Preview = {
+type CreatorPreview = {
+  kind?: "creators";
   token: string;
   fileName: string;
   headers: string[];
@@ -18,38 +19,87 @@ type Preview = {
   rowCount: number;
 };
 
+type CompanyPreview = {
+  kind: "companies";
+  token: string;
+  fileName: string;
+  headers: string[];
+  preview: string[][];
+  rowCount: number;
+};
+
+type Preview = CreatorPreview | CompanyPreview;
+
+const COPY = {
+  creators: {
+    intro:
+      "Accepted columns include channel id, name, URL, video URL, country, subscribers, website, and email. Imported emails keep CSV provenance and are not marked verified. A channel that is missing its language, views, format, or recent videos is read from YouTube during the import.",
+    upload: "CSV files up to 5 MB. The first rows are previewed before anything is saved.",
+  },
+  companies: {
+    intro:
+      "Accepted columns include business name, email, website, SIC, NAICS, employees, sales volume, and mailing address. Each row becomes a company contact. Rows without a usable email are skipped, and a company that is already stored is left as it is.",
+    upload: "CSV files up to 300 MB. The first rows are previewed before anything is saved. A large file can take a moment to count.",
+  },
+} as const;
+
 export default function ImportPage() {
   const router = useRouter();
+  const [kind, setKind] = useState<keyof typeof COPY>("creators");
   const [preview, setPreview] = useState<Preview | null>(null);
   const [mapping, setMapping] = useState<Record<string, CsvField>>({});
   const [strategy, setStrategy] = useState("SKIP");
+  const [replaceExisting, setReplaceExisting] = useState(false);
   const [pending, setPending] = useState(false);
+  const copy = COPY[kind];
 
   return (
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">Import CSV</h1>
-        <p className="max-w-3xl text-sm text-muted-foreground">
-          Accepted columns include channel id, name, URL, video URL, country, subscribers, website, and email. Imported emails keep CSV provenance and are not marked verified. A channel that is missing its language, views, format, or recent videos is read from YouTube during the import.
-        </p>
+        <p className="max-w-3xl text-sm text-muted-foreground">{copy.intro}</p>
+      </div>
+      <div className="flex gap-2">
+        <Button
+          type="button"
+          variant={kind === "creators" ? "default" : "outline"}
+          onClick={() => {
+            setKind("creators");
+            setPreview(null);
+          }}
+        >
+          Creators
+        </Button>
+        <Button
+          type="button"
+          variant={kind === "companies" ? "default" : "outline"}
+          onClick={() => {
+            setKind("companies");
+            setPreview(null);
+          }}
+        >
+          Companies
+        </Button>
       </div>
       <Card>
         <CardHeader>
           <CardTitle>1. Upload</CardTitle>
-          <CardDescription>CSV files up to 5 MB. The first rows are previewed before anything is saved.</CardDescription>
+          <CardDescription>{copy.upload}</CardDescription>
         </CardHeader>
         <CardContent>
           <form
+            key={kind}
             className="flex flex-wrap items-center gap-3"
             onSubmit={async (event) => {
               event.preventDefault();
               const form = new FormData(event.currentTarget);
+              form.set("kind", kind);
               setPending(true);
               try {
                 const result = await api<Preview>("/api/imports/preview", { method: "POST", body: form });
                 setPreview(result);
-                setMapping(result.mapping);
-                toast.success(`Previewing ${result.rowCount} rows`);
+                if (result.kind !== "companies") setMapping(result.mapping);
+                toast.success(`Previewing ${result.rowCount.toLocaleString()} rows`);
               } catch (error) {
                 toast.error(error instanceof Error ? error.message : "Upload failed");
               } finally {
@@ -62,11 +112,11 @@ export default function ImportPage() {
           </form>
         </CardContent>
       </Card>
-      {preview ? (
+      {preview && preview.kind !== "companies" ? (
         <Card>
           <CardHeader>
             <CardTitle>2. Map columns</CardTitle>
-            <CardDescription>{preview.fileName} · {preview.rowCount} data rows</CardDescription>
+            <CardDescription>{preview.fileName} · {preview.rowCount.toLocaleString()} data rows</CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
             <div className="overflow-x-auto">
@@ -110,6 +160,58 @@ export default function ImportPage() {
                   const result = await api<{ processingJobId: string }>("/api/imports", {
                     method: "POST",
                     body: JSON.stringify({ token: preview.token, mapping, duplicateStrategy: strategy }),
+                  });
+                  toast.success("Import queued");
+                  router.push(`/jobs/${result.processingJobId}`);
+                } catch (error) {
+                  toast.error(error instanceof Error ? error.message : "Import failed");
+                } finally {
+                  setPending(false);
+                }
+              }}
+            >
+              Start import
+            </Button>
+          </CardContent>
+        </Card>
+      ) : null}
+      {preview?.kind === "companies" ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>2. Review companies</CardTitle>
+            <CardDescription>{preview.fileName} · {preview.rowCount.toLocaleString()} data rows</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead>
+                  <tr>
+                    {preview.headers.map((header) => (
+                      <th key={header} className="px-2 py-2 font-medium">{header}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {preview.preview.map((row, rowIndex) => (
+                    <tr key={rowIndex} className="border-t">
+                      {row.map((cell, cellIndex) => <td key={cellIndex} className="px-2 py-2">{cell}</td>)}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={replaceExisting} onChange={(event) => setReplaceExisting(event.target.checked)} />
+              Replace the companies already imported
+            </label>
+            <Button
+              disabled={pending}
+              onClick={async () => {
+                setPending(true);
+                try {
+                  const result = await api<{ processingJobId: string }>("/api/imports/companies", {
+                    method: "POST",
+                    body: JSON.stringify({ token: preview.token, replaceExisting }),
                   });
                   toast.success("Import queued");
                   router.push(`/jobs/${result.processingJobId}`);
