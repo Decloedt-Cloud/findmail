@@ -15,7 +15,7 @@ export async function POST(request: Request) {
     if (!status.verification.configured) {
       throw new ApiError(
         503,
-        "Email verification is not configured. Set EMAIL_VERIFICATION_PROVIDER to zerobounce or neverbounce and provide EMAIL_VERIFICATION_API_KEY. No test emails are sent, and nothing was marked verified.",
+        "Email verification is not configured. Set EMAIL_VERIFICATION_PROVIDER to instantly, zerobounce, or neverbounce and provide EMAIL_VERIFICATION_API_KEY. No test emails are sent, and nothing was marked verified.",
       );
     }
     const input = verifySchema.parse(await readJson(request));

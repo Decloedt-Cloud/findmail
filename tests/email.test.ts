@@ -3,7 +3,13 @@ import { assessEmail, isSameSite, normalizeEmail } from "@/lib/email/normalize";
 import { extractEmailsFromHtml, extractEmailsFromText } from "@/lib/email/extract";
 import { canTransitionEmailStatus, emailStatusLabel, statusAfterSyntaxCheck, statusFromVerificationResult, transitionEmailStatus } from "@/lib/email/status";
 import { chooseOfficialWebsite, classifyUrl, extractUrls } from "@/lib/email/website";
-import { hunterEmailsFromResponse, mapNeverBounceResult, mapZeroBounceStatus, verificationProviderFromEnv } from "@/lib/email/providers";
+import {
+  hunterEmailsFromResponse,
+  mapInstantlyVerification,
+  mapNeverBounceResult,
+  mapZeroBounceStatus,
+  verificationProviderFromEnv,
+} from "@/lib/email/providers";
 import { EmailDiscoveryService } from "@/lib/email/discovery";
 import { channelOriginLabel, emailOriginLabel, matchableEmails, pickPrimaryEmail, pickVerifiedEmail, usablePublicEmails, verifiedPublicEmails } from "@/lib/creators/email";
 
@@ -122,6 +128,35 @@ describe("optional providers", () => {
     await expect(provider.verify("a@b.com")).rejects.toThrow(/not configured/);
     expect(mapZeroBounceStatus("catch-all")).toBe("unknown");
     expect(mapNeverBounceResult("invalid")).toBe("invalid");
+    expect(mapInstantlyVerification("verified", false)).toBe("valid");
+    expect(mapInstantlyVerification("verified", true)).toBe("unknown");
+    expect(mapInstantlyVerification("invalid")).toBe("invalid");
+    expect(mapInstantlyVerification("pending")).toBe("unknown");
+  });
+
+  it("calls Instantly and polls while the verification is pending", async () => {
+    const calls: string[] = [];
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      calls.push(`${init?.method ?? "GET"} ${url}`);
+      if (url.endsWith("/email-verification") && init?.method === "POST") {
+        return new Response(JSON.stringify({ verification_status: "pending", catch_all: "pending" }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ verification_status: "verified", catch_all: false }), { status: 200 });
+    }) as typeof fetch;
+    const sleeps: number[] = [];
+    const provider = verificationProviderFromEnv(
+      { provider: "instantly", apiKey: "test-key" },
+      fetchImpl,
+      { sleep: async (ms) => { sleeps.push(ms); }, maxPolls: 3 },
+    );
+    expect(provider.configured).toBe(true);
+    const result = await provider.verify("ada@brand.com");
+    expect(result.outcome).toBe("valid");
+    expect(result.rawStatus).toContain("verified");
+    expect(calls[0]).toMatch(/^POST /);
+    expect(calls[1]).toMatch(/email-verification\/ada%40brand\.com$/);
+    expect(sleeps).toEqual([2000]);
   });
 
   it("reads only emails returned by a licensed domain search", () => {
