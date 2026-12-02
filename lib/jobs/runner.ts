@@ -5,6 +5,7 @@ import { runMatchIcpChannels } from "@/lib/icp/run";
 import { runDiscoverCreators, runEmailDiscovery } from "@/lib/jobs/discover";
 import { runExport } from "@/lib/jobs/export";
 import { runImport } from "@/lib/jobs/import";
+import { runCompanyImport } from "@/lib/jobs/import-companies";
 import { runPruneInactiveChannels } from "@/lib/jobs/prune-inactive";
 import { runVerify } from "@/lib/jobs/verify";
 
@@ -44,6 +45,9 @@ export async function runProcessingJob(processingJobId: string) {
       return;
     case "IMPORT_CHANNELS":
       await runImport(processingJobId);
+      return;
+    case "IMPORT_COMPANIES":
+      await runCompanyImport(processingJobId);
       return;
     case "DISCOVER_WEBSITES":
     case "FIND_CONTACT_PAGES":

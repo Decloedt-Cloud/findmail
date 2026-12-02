@@ -84,6 +84,7 @@ enum JobStatus {
 enum JobType {
   DISCOVER_CREATORS
   IMPORT_CHANNELS
+  IMPORT_COMPANIES
   DISCOVER_WEBSITES
   FIND_CONTACT_PAGES
   EXTRACT_EMAILS
@@ -512,6 +513,23 @@ model CompanyLead {
   /// 0 MICRO / 1 MID / 2 MACRO / 3 MEGA — derived from `salesVolume` at import.
   revenueBand     Int?
   companyType     String?
+  fax             String?
+  /// HEADQUARTERS, BRANCH, UNKNOWN, …
+  locationType    String?
+  /// BUSINESS/FIRM or individual.
+  firmIndividual  String?
+  creditScore     String?
+  stockExchange   String?
+  stockTicker     String?
+  ncciCode        String?
+  wcCa            String?
+  wcDe            String?
+  wcPa            String?
+  wcMi            String?
+  wcNj            String?
+  wcNy            String?
+  wcTx            String?
+  isoCgl          String?
   sourceFile      String
   importBatchId   String
   createdAt       DateTime @default(now())

@@ -24,6 +24,21 @@ export type NormalizedCompanyLead = {
   salesVolume: string | null;
   employeeCount: string | null;
   companyType: string | null;
+  fax: string | null;
+  locationType: string | null;
+  firmIndividual: string | null;
+  creditScore: string | null;
+  stockExchange: string | null;
+  stockTicker: string | null;
+  ncciCode: string | null;
+  wcCa: string | null;
+  wcDe: string | null;
+  wcPa: string | null;
+  wcMi: string | null;
+  wcNj: string | null;
+  wcNy: string | null;
+  wcTx: string | null;
+  isoCgl: string | null;
   /** 0 MICRO … 3 MEGA, derived from `employeeCount` (null when unparseable). */
   employeeBand: number | null;
   /** 0 MICRO … 3 MEGA, derived from `salesVolume` (null when unparseable). */
@@ -112,6 +127,21 @@ export function normalizeCompanyLeadRow(row: RawCompanyLeadCsvRow): NormalizedCo
     salesVolume,
     employeeCount,
     companyType: clean(cell(row, "PUBLIC PRIVATE COMPANY"), 40),
+    fax: clean(cell(row, "FAX"), 40),
+    locationType: clean(cell(row, "LOCATION TYPE"), 40),
+    firmIndividual: clean(cell(row, "FIRM INDIVIDUAL"), 40),
+    creditScore: clean(cell(row, "CREDIT SCORE CODE"), 20),
+    stockExchange: clean(cell(row, "STOCK EXCHANGE"), 40),
+    stockTicker: clean(cell(row, "STOCK TICKER SYMBOL"), 20),
+    ncciCode: clean(cell(row, "NCCI"), 20),
+    wcCa: clean(cell(row, "CA WC"), 20),
+    wcDe: clean(cell(row, "DE WC"), 20),
+    wcPa: clean(cell(row, "PA WC"), 20),
+    wcMi: clean(cell(row, "MI WC"), 20),
+    wcNj: clean(cell(row, "NJ WC"), 20),
+    wcNy: clean(cell(row, "NY WC"), 20),
+    wcTx: clean(cell(row, "TX WC"), 20),
+    isoCgl: clean(cell(row, "ISO CGL"), 20),
     employeeBand: employeeBand(employeeCount),
     revenueBand: revenueBand(salesVolume),
   };

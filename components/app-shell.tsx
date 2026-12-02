@@ -6,6 +6,7 @@ import { useState } from "react";
 import {
   Compass,
   Download,
+  Building2,
   LayoutDashboard,
   ListChecks,
   MailSearch,
@@ -29,6 +30,7 @@ const NAV = [
   { href: "/discover", label: "Discover Creators", icon: Compass },
   { href: "/email-finder", label: "Email Finder", icon: MailSearch },
   { href: "/creators", label: "All Creators", icon: Users },
+  { href: "/companies", label: "Companies", icon: Building2 },
   { href: "/lists", label: "Contact Lists", icon: ListChecks },
   { href: "/import", label: "Import CSV", icon: Upload },
   { href: "/jobs", label: "Processing Jobs", icon: Workflow },

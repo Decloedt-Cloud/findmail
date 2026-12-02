@@ -5,6 +5,8 @@ const nextConfig: NextConfig = {
   partialPrefetching: true,
   experimental: {
     agentUpgrade: "security",
+    // Company CSV uploads are about 230 MB. The proxy otherwise keeps only the first 10 MB.
+    proxyClientMaxBodySize: "300mb",
   },
   serverExternalPackages: ["bullmq", "ioredis", "bcryptjs"],
   turbopack: {
