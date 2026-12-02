@@ -314,8 +314,8 @@ export default function DiscoverPage() {
             </Select>
             <p className="mt-2 text-sm text-muted-foreground">
               {country
-                ? "Only a channel that publishes this country is stored."
-                : "No country filter. Any publishing country can be stored."}
+                ? "Only channels with this YouTube country (About tab) are stored. Empty country is skipped."
+                : "No country filter. Channels still need a YouTube country; empty About country is skipped."}
             </p>
           </div>
 

@@ -19,6 +19,7 @@
     "db:backfill-embeddings": "tsx scripts/backfill-creator-embeddings.ts",
     "db:backfill-formats": "tsx scripts/backfill-creator-formats.ts",
     "db:backfill-languages": "tsx scripts/backfill-creator-languages.ts",
+    "db:backfill-countries": "tsx scripts/backfill-creator-countries.ts",
     "db:backfill-domains": "tsx scripts/backfill-channel-domains.ts",
     "db:bounce-verify": "tsx scripts/bounce-verify.ts",
     "db:check-indexes": "tsx scripts/check-company-lead-indexes.ts",

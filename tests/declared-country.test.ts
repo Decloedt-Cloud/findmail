@@ -53,4 +53,27 @@ describe("declared country", () => {
     const [missing] = await createInvidiousClient("https://invidious.example", offline).listChannels(["UCada"]);
     expect(missing?.country).toBeNull();
   });
+
+  it("retries the About-tab country read once after a failed browse", async () => {
+    let browseCalls = 0;
+    const fetchImpl: YouTubeFetch = async (url) => {
+      const path = new URL(url).pathname;
+      if (path === "/api/v1/channels/UCada") {
+        return { ok: true, status: 200, json: async () => ({ author: "Ada", authorId: "UCada", subCount: 12000 }) };
+      }
+      if (path === "/youtubei/v1/browse") {
+        browseCalls += 1;
+        if (browseCalls === 1) return { ok: false, status: 503, json: async () => ({}) };
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ aboutChannelViewModel: { country: "Morocco" } }),
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    };
+    const [channel] = await createInvidiousClient("https://invidious.example", fetchImpl).listChannels(["UCada"]);
+    expect(browseCalls).toBe(2);
+    expect(channel?.country).toBe("MA");
+  });
 });

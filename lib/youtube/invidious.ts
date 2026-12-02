@@ -102,6 +102,10 @@ export function invidiousInstance(value: string | undefined): string | null {
 }
 
 export class InvidiousClient {
+  /**
+   * The channel JSON has no country field. Discover still drops empty countries
+   * after `withCountry` reads the About tab (same bar as the Data API path).
+   */
   readonly omitsDeclaredCountry = true;
   private readonly videos = new Map<string, YouTubeVideoDetails>();
 
@@ -109,7 +113,7 @@ export class InvidiousClient {
     private readonly origin: string,
     private readonly fetchImpl: YouTubeFetch,
     private readonly rateLimitWaitsMs: number[] = RATE_LIMIT_WAITS_MS,
-    /** About-tab country. Skip when the campaign has no country filter. */
+    /** About-tab country. Keep on for discover — empty countries are not stored. */
     private readonly readCountry = true,
     private readonly requestTimeoutMs = INVIDIOUS_REQUEST_TIMEOUT_MS,
   ) {}

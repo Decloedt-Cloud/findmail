@@ -366,9 +366,11 @@ export async function discoverYouTubeChannels(
                   continue;
                 }
                 const maxSubscribers = Math.min(query.maxSubscribers ?? MAX_CREATOR_SUBSCRIBERS, MAX_CREATOR_SUBSCRIBERS);
-                const countryOk = client.omitsDeclaredCountry
-                  ? !channel.country || matchesDeclaredCountry(channel.country, query.countries)
-                  : Boolean(channel.country) && matchesDeclaredCountry(channel.country, query.countries);
+                // Declared country required for every catalog (YouTube Data API and
+                // Invidious). Invidious fills it from the About tab first; a channel
+                // that still has none is dropped instead of stored empty.
+                const countryOk =
+                  Boolean(channel.country) && matchesDeclaredCountry(channel.country, query.countries);
                 const inRange =
                   countryOk &&
                   matchesSubscriberRange(channel.subscriberVisibility, channel.subscriberCount, query.minSubscribers, maxSubscribers);

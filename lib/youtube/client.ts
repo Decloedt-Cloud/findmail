@@ -163,7 +163,10 @@ function sleep(ms: number) {
 
 /** The public methods the catalog fill needs. YouTube and Invidious both satisfy it. */
 export type CatalogClient = {
-  /** A missing country is kept. Invidious fills it from the About tab when that read succeeds. */
+  /**
+   * When true, the catalog response itself may omit country (Invidious). Discover
+   * still requires a filled country after the About-tab read — empty is not stored.
+   */
   omitsDeclaredCountry?: boolean;
   search: YouTubeClient["search"];
   listChannels: YouTubeClient["listChannels"];

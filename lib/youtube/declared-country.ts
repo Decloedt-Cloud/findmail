@@ -119,9 +119,9 @@ function findAboutCountry(node: unknown): string | null {
 }
 
 const BROWSE_TIMEOUT_MS = 8_000;
+const BROWSE_RETRY_GAP_MS = 400;
 
-export async function readDeclaredCountry(channelId: string, fetchImpl: YouTubeFetch): Promise<string | null> {
-  if (!channelId.startsWith("UC")) return null;
+async function browseAboutOnce(channelId: string, fetchImpl: YouTubeFetch): Promise<string | null> {
   let response: Awaited<ReturnType<YouTubeFetch>>;
   try {
     response = await fetchImpl(BROWSE_URL, {
@@ -150,4 +150,13 @@ export async function readDeclaredCountry(channelId: string, fetchImpl: YouTubeF
   if (!response.ok) return null;
   const body = await response.json().catch(() => null);
   return declaredCountryFromBrowse(body);
+}
+
+/** About-tab country. One retry covers flaky InnerTube / rate limits. */
+export async function readDeclaredCountry(channelId: string, fetchImpl: YouTubeFetch): Promise<string | null> {
+  if (!channelId.startsWith("UC")) return null;
+  const first = await browseAboutOnce(channelId, fetchImpl);
+  if (first) return first;
+  await new Promise<void>((resolve) => setTimeout(resolve, BROWSE_RETRY_GAP_MS));
+  return browseAboutOnce(channelId, fetchImpl);
 }
