@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { api } from "@/lib/client";
+import { jobListSummary, jobStatusLabel, jobTypeLabel } from "@/lib/jobs/presentation";
 import { formatDateTime } from "@/lib/utils";
 import type { JobRow } from "@/lib/types";
 import { Badge, statusTone } from "@/components/ui/badge";
@@ -61,7 +62,10 @@ export default function JobsPage() {
     <div className="space-y-5">
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">Processing jobs</h1>
-        <p className="text-sm text-muted-foreground">Jobs stay queued until the worker process is running with Redis. Progress comes from the database, not a placeholder.</p>
+        <p className="text-sm text-muted-foreground">
+          Jobs stay queued until the worker process is running with Redis. Open a job for counts that match what that
+          task actually does.
+        </p>
       </div>
       <div className="max-w-xs">
         <FilterMenu
@@ -75,7 +79,9 @@ export default function JobsPage() {
           }}
         />
       </div>
-      {loading ? <Skeleton className="h-40" /> : jobs.length === 0 ? (
+      {loading ? (
+        <Skeleton className="h-40" />
+      ) : jobs.length === 0 ? (
         <EmptyState title="No jobs yet" body="Discovery, imports, email finding, verification, and exports appear here." />
       ) : (
         <div className="space-y-3">
@@ -84,12 +90,16 @@ export default function JobsPage() {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <p className="font-medium">{job.name}</p>
-                  <p className="text-xs text-muted-foreground">{job.type.replaceAll("_", " ")} · {formatDateTime(job.createdAt)}</p>
+                  <p className="text-xs text-muted-foreground">
+                    {jobTypeLabel(job.type)} · {formatDateTime(job.createdAt)}
+                  </p>
                 </div>
-                <Badge tone={statusTone(job.status)}>{job.status.replaceAll("_", " ")}</Badge>
+                <Badge tone={statusTone(job.status)}>{jobStatusLabel(job.status)}</Badge>
               </div>
-              <div className="mt-3"><Progress value={job.progress} /></div>
-              <p className="mt-2 text-xs text-muted-foreground">{job.successCount} succeeded · {job.failureCount} errors · {job.noEmailCount} without an email</p>
+              <div className="mt-3">
+                <Progress value={job.progress} />
+              </div>
+              <p className="mt-2 text-xs text-muted-foreground">{jobListSummary(job)}</p>
             </Link>
           ))}
         </div>

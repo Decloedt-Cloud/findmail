@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { assessEmail, isSameSite, normalizeEmail } from "@/lib/email/normalize";
 import { extractEmailsFromHtml, extractEmailsFromText } from "@/lib/email/extract";
 import { canTransitionEmailStatus, emailStatusLabel, statusAfterSyntaxCheck, statusFromVerificationResult, transitionEmailStatus } from "@/lib/email/status";
+import { describeJobItem } from "@/lib/jobs/item-outcome";
+import { emptyVerificationOutcomeSummary, tallyVerificationResult, verificationOutcomeFromPayload } from "@/lib/jobs/verify-summary";
 import { chooseOfficialWebsite, classifyUrl, extractUrls } from "@/lib/email/website";
 import {
   hunterEmailsFromResponse,
@@ -99,6 +101,52 @@ describe("email status", () => {
     expect(canTransitionEmailStatus("DISCOVERED", "VERIFIED")).toBe(true);
     expect(canTransitionEmailStatus("NOT_FOUND", "VERIFIED")).toBe(false);
     expect(transitionEmailStatus("DISCOVERED", "VERIFIED")).toBe("VERIFIED");
+  });
+});
+
+describe("verification outcome summary", () => {
+  it("tallies verified vs rejected vs unconfirmed", () => {
+    const summary = emptyVerificationOutcomeSummary();
+    tallyVerificationResult(summary, { status: "VERIFIED" });
+    tallyVerificationResult(summary, { status: "VERIFIED" });
+    tallyVerificationResult(summary, { status: "INVALID", creatorDropped: true });
+    tallyVerificationResult(summary, { status: "UNKNOWN" });
+    expect(summary).toEqual({
+      verified: 2,
+      invalid: 1,
+      unknown: 1,
+      needsReview: 0,
+      notFound: 0,
+      creatorsDropped: 1,
+    });
+    expect(verificationOutcomeFromPayload({ emailIds: ["a"], outcome: summary })).toEqual(summary);
+  });
+});
+
+describe("job item outcomes", () => {
+  it("explains verify and duplicate import results", () => {
+    const verified = describeJobItem("VERIFY_EMAILS", {
+      id: "1",
+      externalKey: "e1",
+      status: "COMPLETED",
+      lastError: null,
+      creatorId: "c1",
+      result: { status: "INVALID", email: "a@b.com", rawStatus: "invalid", creatorDropped: true },
+    });
+    expect(verified.outcome).toBe("Rejected");
+    expect(verified.reason).toMatch(/invalid/i);
+    expect(verified.reason).toMatch(/dropped/i);
+
+    const dup = describeJobItem("IMPORT_CHANNELS", {
+      id: "2",
+      externalKey: "ch1",
+      status: "COMPLETED",
+      lastError: null,
+      creatorId: "c2",
+      result: { duplicate: true, input: { channelName: "Ada" } },
+    });
+    expect(dup.outcome).toBe("Duplicate skipped");
+    expect(dup.subject).toBe("Ada");
   });
 });
 

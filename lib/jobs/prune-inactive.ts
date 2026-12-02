@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
+import { pushSample, type PayloadSample } from "@/lib/jobs/item-outcome";
 import { isCancelled, markRunning } from "@/lib/jobs/progress";
 import { enqueueProcessingJob } from "@/lib/jobs/queue";
 import { readUploadsFeed } from "@/lib/youtube/feed";
@@ -8,7 +9,7 @@ import { activityRecheckBefore } from "@/lib/youtube/qualify";
 const BATCH = 50;
 const RESUME_WINDOW_MS = 20 * 60 * 60 * 1000;
 
-type PrunePayload = { cursor?: string | null };
+type PrunePayload = { cursor?: string | null; samples?: PayloadSample[] };
 
 function readCursor(payload: unknown) {
   if (!payload || typeof payload !== "object") return null;
@@ -64,11 +65,41 @@ export async function runPruneInactiveChannels(jobId: string) {
   let processed = job.processedRecords;
   const removed = job.successCount;
   let skipped = job.failureCount;
+  const samples: PayloadSample[] = Array.isArray((job.payload as PrunePayload | null)?.samples)
+    ? [...((job.payload as PrunePayload).samples as PayloadSample[])]
+    : [];
   const remaining = await prisma.creator.count({
     where: cursor ? { AND: [{ id: { gt: cursor } }, due] } : due,
   });
   const total = processed + remaining;
   let rateLimited = false;
+
+  const writeProgress = async (extra?: {
+    status?: "FAILED" | "PARTIALLY_COMPLETED" | "COMPLETED" | "CANCELLED";
+    errorSummary?: string | null;
+    progress?: number;
+  }) => {
+    await prisma.processingJob.update({
+      where: { id: jobId },
+      data: {
+        payload: { cursor, samples },
+        processedRecords: processed,
+        successCount: removed,
+        failureCount: skipped,
+        totalRecords: total,
+        ...(extra?.status
+          ? {
+              status: extra.status,
+              ...(extra.errorSummary !== undefined ? { errorSummary: extra.errorSummary } : {}),
+              ...(extra.progress !== undefined ? { progress: extra.progress } : {}),
+              completedAt: new Date(),
+            }
+          : {
+              progress: total === 0 ? 100 : Math.min(99, Math.round((processed / total) * 100)),
+            }),
+      },
+    });
+  };
 
   try {
     while (!rateLimited) {
@@ -77,7 +108,7 @@ export async function runPruneInactiveChannels(jobId: string) {
         where: cursor ? { AND: [{ id: { gt: cursor } }, due] } : due,
         orderBy: { id: "asc" },
         take: BATCH,
-        select: { id: true, youtubeChannelId: true },
+        select: { id: true, youtubeChannelId: true, channelName: true },
       });
       if (creators.length === 0) break;
 
@@ -90,6 +121,11 @@ export async function runPruneInactiveChannels(jobId: string) {
         }
         if (activity.kind === "unavailable") {
           skipped += 1;
+          pushSample(samples, {
+            subject: creator.channelName || creator.youtubeChannelId,
+            outcome: "Feed unavailable",
+            reason: "YouTube uploads feed was unavailable. Channel left in the catalog — this sweep does not delete creators.",
+          });
           logger.warn("uploads feed skipped", { creatorId: creator.id, channelId: creator.youtubeChannelId });
         } else if (activity.kind === "active") {
           const published = new Date(activity.publishedAt);
@@ -100,74 +136,34 @@ export async function runPruneInactiveChannels(jobId: string) {
             });
           }
         }
-        // Inactive or missing channels are kept on purpose: this sweep never deletes creators.
+        // Inactive / missing feeds are kept on purpose — this sweep never deletes creators.
         processed += 1;
         cursor = creator.id;
       }
 
-      await prisma.processingJob.update({
-        where: { id: jobId },
-        data: {
-          payload: { cursor },
-          processedRecords: processed,
-          successCount: removed,
-          failureCount: skipped,
-          totalRecords: total,
-          progress: total === 0 ? 100 : Math.min(99, Math.round((processed / total) * 100)),
-        },
-      });
+      await writeProgress();
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : "Inactive channel sweep failed.";
     logger.error("inactive channel sweep failed", { jobId, message });
-    await prisma.processingJob.update({
-      where: { id: jobId },
-      data: {
-        status: "FAILED",
-        payload: { cursor },
-        processedRecords: processed,
-        successCount: removed,
-        failureCount: skipped,
-        totalRecords: total,
-        errorSummary: message.slice(0, 800),
-        completedAt: new Date(),
-      },
-    });
+    await writeProgress({ status: "FAILED", errorSummary: message.slice(0, 800) });
     throw error;
   }
 
   if (rateLimited) {
     logger.warn("inactive channel sweep paused", { jobId, processed, removed });
-    await prisma.processingJob.update({
-      where: { id: jobId },
-      data: {
-        status: "PARTIALLY_COMPLETED",
-        payload: { cursor },
-        processedRecords: processed,
-        successCount: removed,
-        failureCount: skipped,
-        totalRecords: total,
-        errorSummary: "YouTube asked us to slow down. The sweep continues on the next run.",
-        completedAt: new Date(),
-      },
+    await writeProgress({
+      status: "PARTIALLY_COMPLETED",
+      errorSummary: "YouTube asked us to slow down. The sweep continues on the next run.",
     });
     return;
   }
 
   const cancelled = await isCancelled(jobId);
-  await prisma.processingJob.update({
-    where: { id: jobId },
-    data: {
-      status: cancelled ? "CANCELLED" : "COMPLETED",
-      payload: { cursor },
-      processedRecords: processed,
-      successCount: removed,
-      failureCount: skipped,
-      totalRecords: total,
-      progress: cancelled ? undefined : 100,
-      errorSummary: null,
-      completedAt: new Date(),
-    },
+  await writeProgress({
+    status: cancelled ? "CANCELLED" : "COMPLETED",
+    errorSummary: null,
+    progress: cancelled ? undefined : 100,
   });
   logger.info("inactive channel sweep finished", { jobId, processed, removed, cancelled });
 }

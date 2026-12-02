@@ -73,7 +73,17 @@ export async function runImport(jobId: string) {
       if (saved.duplicate) duplicates += 1;
       await prisma.jobItem.update({
         where: { id: item.id },
-        data: { status: "COMPLETED", creatorId: saved.creatorId, result: { input: row, duplicate: saved.duplicate } },
+        data: {
+          status: "COMPLETED",
+          creatorId: saved.creatorId,
+          result: {
+            input: row,
+            duplicate: saved.duplicate,
+            reason: saved.duplicate
+              ? "Channel was already in the catalog — treated as a duplicate."
+              : "Channel imported from the CSV.",
+          },
+        },
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : "Import row failed";

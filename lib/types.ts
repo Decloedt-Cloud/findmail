@@ -74,4 +74,12 @@ export type JobRow = {
   createdAt: string;
   startedAt: string | null;
   completedAt: string | null;
+  payload?: {
+    outcome?: {
+      verified?: number;
+      invalid?: number;
+      unknown?: number;
+      needsReview?: number;
+    };
+  } | null;
 };

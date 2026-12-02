@@ -169,7 +169,10 @@ export async function runDiscoverCreators(jobId: string) {
           data: {
             status: "COMPLETED",
             creatorId: null,
-            result: { dropped: "no-usable-contact-or-channel-icp" },
+            result: {
+              dropped: "no-usable-contact-or-channel-icp",
+              reason: "Dropped after save — no usable email, social profile, or channel ICP left.",
+            },
           },
         });
         return;
@@ -190,7 +193,19 @@ export async function runDiscoverCreators(jobId: string) {
       }
       await prisma.jobItem.update({
         where: { id: item.id },
-        data: { status: "COMPLETED", creatorId: saved.creator.id, result: { duplicate: saved.duplicate, emails: foundEmails } },
+        data: {
+          status: "COMPLETED",
+          creatorId: saved.creator.id,
+          result: {
+            duplicate: saved.duplicate,
+            emails: foundEmails,
+            reason: saved.duplicate
+              ? "Channel was already in the catalog — existing record was kept."
+              : foundEmails > 0
+                ? `Saved with ${foundEmails} public email${foundEmails === 1 ? "" : "s"}.`
+                : "Saved without a public email yet.",
+          },
+        },
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : "Failed to save channel";
@@ -479,7 +494,11 @@ async function attachReusableCreators(
     if (existing) {
       await prisma.jobItem.update({
         where: { id: existing.id },
-        data: { status: "COMPLETED", creatorId: creator.id, result: { reused: true } },
+        data: {
+          status: "COMPLETED",
+          creatorId: creator.id,
+          result: { reused: true, reason: "Reused an on-topic creator already in the catalog." },
+        },
       });
     } else {
       await prisma.jobItem.create({
@@ -489,7 +508,7 @@ async function attachReusableCreators(
           status: "COMPLETED",
           creatorId: creator.id,
           attempts: 0,
-          result: { reused: true },
+          result: { reused: true, reason: "Reused an on-topic creator already in the catalog." },
         },
       });
     }
@@ -541,9 +560,21 @@ export async function runEmailDiscovery(jobId: string) {
       const created = await applyEmailOutcome(creator.id, outcome.website, outcome.emails, outcome.socials);
       if (outcome.emails.length === 0) noEmail += 1;
       duplicates += Math.max(0, outcome.emails.length - created);
+      const notes = outcome.notes.slice(0, 8);
+      const emailCount = outcome.emails.length;
       await prisma.jobItem.update({
         where: { id: item.id },
-        data: { status: "COMPLETED", result: { emails: outcome.emails.length, notes: outcome.notes.slice(0, 8) } },
+        data: {
+          status: "COMPLETED",
+          result: {
+            emails: emailCount,
+            notes,
+            reason:
+              emailCount > 0
+                ? `Found ${emailCount} public email${emailCount === 1 ? "" : "s"}.${notes[0] ? ` ${notes[0]}` : ""}`
+                : `No public email found on the channel description or linked sites.${notes[0] ? ` ${notes[0]}` : ""}`,
+          },
+        },
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : "Email discovery failed";
