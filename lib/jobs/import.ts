@@ -186,6 +186,8 @@ export async function importRow(row: ImportRow, strategy: DuplicateStrategy) {
   let thumbnailUrl: string | null = null;
   let handle: string | null = null;
   let keywords: string[] = [];
+  /** About-panel / Data API country when the CSV left the column empty. */
+  let resolvedCountry: string | null = row.country;
   let detailsLoaded = false;
   let client: CatalogClient | null = null;
   const youtube = async () => {
@@ -229,6 +231,7 @@ export async function importRow(row: ImportRow, strategy: DuplicateStrategy) {
       thumbnailUrl = channel?.thumbnailUrl ?? null;
       handle = channel?.customUrl ?? reference.handle;
       keywords = channel?.keywords ?? [];
+      resolvedCountry = resolvedCountry || channel?.country || null;
       detailsLoaded = Boolean(channel);
     }
   }
@@ -239,8 +242,8 @@ export async function importRow(row: ImportRow, strategy: DuplicateStrategy) {
   const storedCriteria = existing ? criteriaOf(existing) : null;
   // ICP is needed for new channels, for existing channels without one, and when UPDATE refreshes them.
   const needsIcp = !existing?.channelIcp || strategy === "UPDATE";
-  if (needsIcp && !detailsLoaded) {
-    // The CSV has no description or keywords, so read them from YouTube to build the ICP.
+  if ((needsIcp || !resolvedCountry) && !detailsLoaded) {
+    // Description/keywords for ICP, and About-panel country when the CSV omitted it.
     const [channel] = await (await youtube()).listChannels([channelId]);
     if (channel) {
       resolvedName = resolvedName || channel.title || null;
@@ -248,6 +251,7 @@ export async function importRow(row: ImportRow, strategy: DuplicateStrategy) {
       thumbnailUrl = thumbnailUrl ?? channel.thumbnailUrl;
       handle = handle ?? channel.customUrl;
       keywords = channel.keywords;
+      resolvedCountry = resolvedCountry || channel.country || null;
     }
   }
   const icpSource = {
@@ -255,7 +259,7 @@ export async function importRow(row: ImportRow, strategy: DuplicateStrategy) {
     title: resolvedName || channelId,
     description: description ?? "",
     keywords,
-    country: row.country,
+    country: resolvedCountry,
   };
   const icp = needsIcp ? await channelIcpFor(icpSource) : null;
   const domain = icp
@@ -296,7 +300,7 @@ export async function importRow(row: ImportRow, strategy: DuplicateStrategy) {
     channelHandle: handle,
     channelUrl: row.channelUrl || `https://www.youtube.com/channel/${channelId}`,
     description,
-    country: row.country,
+    country: resolvedCountry,
     subscriberCount: row.subscriberCount,
     subscriberVisibility: row.subscriberCount == null ? ("UNAVAILABLE" as const) : ("PUBLIC" as const),
     thumbnailUrl,
@@ -395,6 +399,7 @@ export async function importRow(row: ImportRow, strategy: DuplicateStrategy) {
 function criteriaOf(creator: {
   languageCheckedAt: Date | null;
   languageReadVersion: number;
+  contentCountries: string | null;
   averageViews: number | null;
   lastActiveAt: Date | null;
   recentPublicVideos: unknown;
@@ -403,6 +408,7 @@ function criteriaOf(creator: {
 }): StoredMatchCriteria {
   return {
     languageCheckedAt: creator.languageCheckedAt,
+    contentCountries: creator.contentCountries,
     languageReadVersion: creator.languageReadVersion,
     averageViews: creator.averageViews,
     lastActiveAt: creator.lastActiveAt,

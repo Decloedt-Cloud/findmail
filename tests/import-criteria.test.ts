@@ -5,6 +5,7 @@ import type { SpokenLanguageRead } from "@/lib/icp/confirm-spoken";
 const settled: StoredMatchCriteria = {
   languageCheckedAt: new Date("2026-11-01T00:00:00.000Z"),
   languageReadVersion: 2,
+  contentCountries: "FR",
   averageViews: 100,
   lastActiveAt: new Date("2026-11-01T00:00:00.000Z"),
   recentPublicVideos: [{ id: "v1", title: "Titre", description: "", publishedAt: null }],
@@ -30,6 +31,7 @@ describe("CSV import match criteria", () => {
     expect(needsMatchRead({ ...settled, recentPublicVideos: null })).toBe(true);
     expect(needsMatchRead({ ...settled, publishesLongForm: null, publishesShorts: null })).toBe(true);
     expect(needsMatchRead({ ...settled, languageReadVersion: 1 })).toBe(true);
+    expect(needsMatchRead({ ...settled, contentCountries: null })).toBe(true);
   });
 
   it("stores the language, views, format, and recent videos from one read", () => {
@@ -48,10 +50,24 @@ describe("CSV import match criteria", () => {
   it("keeps a current language when the read only refreshes activity", () => {
     const patch = matchCriteriaPatch({ ...spoken, conclusive: false, language: "en" }, false);
     expect(patch).not.toHaveProperty("language");
-    expect(patch).toEqual(expect.objectContaining({ averageViews: 400 }));
+    expect(patch).toEqual(expect.objectContaining({ averageViews: 400, contentCountries: "FR" }));
   });
 
-  it("returns nothing when the read found no language and no activity", () => {
+  it("stores stated country even when language is not conclusive", () => {
+    const patch = matchCriteriaPatch({
+      ...spoken,
+      language: null,
+      conclusive: false,
+      averageViews: null,
+      lastActiveAt: null,
+      publishesLongForm: null,
+      publishesShorts: null,
+      recentPublicVideos: [],
+    }, true);
+    expect(patch).toEqual({ contentCountries: "FR" });
+  });
+
+  it("returns nothing when the read found no language, country, and no activity", () => {
     expect(matchCriteriaPatch({
       language: null,
       conclusive: false,

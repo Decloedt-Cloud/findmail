@@ -10,6 +10,8 @@ const STATS_SAMPLE = 50;
 export type StoredMatchCriteria = {
   languageCheckedAt: Date | null;
   languageReadVersion: number;
+  /** Null = not read yet. Empty string = read, no stated place. */
+  contentCountries: string | null;
   averageViews: number | null;
   lastActiveAt: Date | null;
   recentPublicVideos: unknown;
@@ -21,10 +23,11 @@ export type StoredMatchCriteria = {
 export function needsMatchRead(creator: StoredMatchCriteria | null): boolean {
   if (!creator) return true;
   const languageDue = creator.languageCheckedAt == null || creator.languageReadVersion < LANGUAGE_READ_VERSION;
+  const countriesDue = creator.contentCountries == null;
   const viewsDue = creator.averageViews == null || creator.lastActiveAt == null;
   const videosDue = readRecentPublicVideos(creator.recentPublicVideos).length === 0;
   const formatDue = creator.publishesLongForm == null && creator.publishesShorts == null;
-  return languageDue || viewsDue || videosDue || formatDue;
+  return languageDue || countriesDue || viewsDue || videosDue || formatDue;
 }
 
 /** Fields a spoken-language read can fill. Null when the read found nothing worth storing. */
@@ -38,17 +41,18 @@ export function matchCriteriaPatch(spoken: SpokenLanguageRead, languageDue: bool
       }
     : null;
   const languageSettled = languageDue && spoken.conclusive;
+  const countriesSettled = spoken.countries != null;
   const activity = spoken.averageViews != null || Boolean(lastActiveAt) || Boolean(formats) || spoken.recentPublicVideos.length > 0;
-  if (!languageSettled && !activity) return null;
+  if (!languageSettled && !countriesSettled && !activity) return null;
   return {
     ...(languageSettled
       ? {
           language: spoken.language,
           languageCheckedAt: new Date(),
           languageReadVersion: LANGUAGE_READ_VERSION,
-          ...(spoken.countries != null ? { contentCountries: spoken.countries } : {}),
         }
       : {}),
+    ...(countriesSettled ? { contentCountries: spoken.countries } : {}),
     ...(spoken.averageViews != null
       ? { averageViews: spoken.averageViews, averageViewsMethod: AVERAGE_VIEWS_METHOD }
       : {}),

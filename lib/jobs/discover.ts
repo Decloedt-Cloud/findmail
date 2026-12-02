@@ -10,13 +10,14 @@ import { saveDiscoveredChannel } from "@/lib/creators/store";
 import { isCancelled, markRunning, recordJobError, refreshJobCounts, updateProgress } from "@/lib/jobs/progress";
 import { MAX_CREATOR_SUBSCRIBERS } from "@/lib/constants";
 import { qualifiesForStorage } from "@/lib/youtube/qualify";
-import { YouTubeApiError, createYouTubeClient, matchesSearchCountry, matchesSubscriberRange } from "@/lib/youtube/client";
+import { YouTubeApiError, createYouTubeClient, matchesSearchCountry, matchesSubscriberRange, type CatalogClient } from "@/lib/youtube/client";
 import { readCatalogSource } from "@/lib/youtube/catalog-source";
 import { createInvidiousClient, invidiousInstance } from "@/lib/youtube/invidious";
 import type { SocialProfiles } from "@/lib/youtube/contacts";
 import { discoverYouTubeChannels, topicTier, type DiscoveredChannel, type DiscoveryProgress } from "@/lib/youtube/discovery";
 import { reuseLimit } from "@/lib/youtube/terms";
 import { youtubeQuotaDayStart } from "@/lib/youtube/quota-day";
+import { fillMissingMatchCriteria, type StoredMatchCriteria } from "@/lib/jobs/import-criteria";
 import {
   FILL_REQUEST_GAP_MS,
   FILL_SEARCH_CALL_GAP_MS,
@@ -62,6 +63,37 @@ export async function runDiscoverCreators(jobId: string) {
   let channels = payload.channels ?? [];
   let duplicates = 0;
   let noEmail = 0;
+  let catalogClient: CatalogClient | null = null;
+
+  async function catalog(): Promise<CatalogClient> {
+    if (catalogClient) return catalogClient;
+    if ((await readCatalogSource()) === "invidious") {
+      const origin = invidiousInstance(process.env.INVIDIOUS_INSTANCE);
+      if (origin) {
+        catalogClient = createInvidiousClient(origin, fetch);
+        return catalogClient;
+      }
+    }
+    const daily = Number(process.env.YOUTUBE_DAILY_QUOTA || 10000);
+    const used = await prisma.apiUsage.aggregate({
+      _sum: { units: true },
+      where: { provider: "youtube", createdAt: { gte: youtubeQuotaDayStart() } },
+    });
+    let consumed = used._sum.units ?? 0;
+    catalogClient = createYouTubeClient(
+      fetch,
+      async (units, operation, success, message) => {
+        consumed += units;
+        await recordQuota(search.id, units, operation, success, message);
+      },
+      (units) => {
+        if (consumed + units > daily) {
+          throw new YouTubeApiError("The daily YouTube quota budget would be exceeded by the next request.", "QUOTA");
+        }
+      },
+    );
+    return catalogClient;
+  }
 
   async function publish(progress: DiscoveryProgress) {
     const percent = Math.min(95, Math.round((progress.found / Math.max(1, search.maxResults)) * 100));
@@ -143,6 +175,20 @@ export async function runDiscoverCreators(jobId: string) {
         });
         return;
       }
+      try {
+        await fillMissingMatchCriteria(
+          await catalog(),
+          saved.creator.id,
+          channel.id,
+          matchCriteriaOf(saved.creator),
+        );
+      } catch (error) {
+        // Stated country / language can wait for matching; the channel itself is already saved.
+        logger.warn("discover match criteria skipped", {
+          creatorId: saved.creator.id,
+          message: error instanceof Error ? error.message.slice(0, 300) : "unknown",
+        });
+      }
       await prisma.jobItem.update({
         where: { id: item.id },
         data: { status: "COMPLETED", creatorId: saved.creator.id, result: { duplicate: saved.duplicate, emails: foundEmails } },
@@ -210,6 +256,7 @@ export async function runDiscoverCreators(jobId: string) {
               }
             },
           );
+          catalogClient = client;
           const discovered = await discoverYouTubeChannels(
             client,
             {
@@ -346,6 +393,28 @@ export async function applyEmailOutcome(
     }
   });
   return created;
+}
+
+function matchCriteriaOf(creator: {
+  languageCheckedAt: Date | null;
+  languageReadVersion: number;
+  contentCountries: string | null;
+  averageViews: number | null;
+  lastActiveAt: Date | null;
+  recentPublicVideos: unknown;
+  publishesLongForm: boolean | null;
+  publishesShorts: boolean | null;
+}): StoredMatchCriteria {
+  return {
+    languageCheckedAt: creator.languageCheckedAt,
+    languageReadVersion: creator.languageReadVersion,
+    contentCountries: creator.contentCountries,
+    averageViews: creator.averageViews,
+    lastActiveAt: creator.lastActiveAt,
+    recentPublicVideos: creator.recentPublicVideos,
+    publishesLongForm: creator.publishesLongForm,
+    publishesShorts: creator.publishesShorts,
+  };
 }
 
 async function knownYoutubeChannelIds() {

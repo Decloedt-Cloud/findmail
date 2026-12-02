@@ -121,6 +121,7 @@ beforeEach(() => {
 const completeCriteria = {
   languageCheckedAt: new Date("2026-11-01T00:00:00.000Z"),
   languageReadVersion: 2,
+  contentCountries: "FR",
   averageViews: 1200,
   lastActiveAt: new Date("2026-11-01T00:00:00.000Z"),
   recentPublicVideos: [{ id: "v1", title: "Une vidéo", description: "Jeux", publishedAt: "2026-11-01T00:00:00.000Z" }],
