@@ -6,7 +6,7 @@ import {
   type PayloadSample,
 } from "@/lib/jobs/item-outcome";
 
-const PAGE_SIZE = 50;
+export const JOB_ITEM_PAGE_SIZE = 25;
 
 export async function loadJobItemOutcomes(
   jobId: string,
@@ -23,13 +23,14 @@ export async function loadJobItemOutcomes(
 }> {
   const itemTotal = await prisma.jobItem.count({ where: { jobId } });
   if (itemTotal > 0) {
-    const safePage = Math.max(1, page);
+    const pageCount = Math.max(1, Math.ceil(itemTotal / JOB_ITEM_PAGE_SIZE));
+    const safePage = Math.min(Math.max(1, page), pageCount);
     const items = await prisma.jobItem.findMany({
       where: { jobId },
       include: { creator: { select: { id: true, channelName: true } } },
-      orderBy: { updatedAt: "desc" },
-      skip: (safePage - 1) * PAGE_SIZE,
-      take: PAGE_SIZE,
+      orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
+      skip: (safePage - 1) * JOB_ITEM_PAGE_SIZE,
+      take: JOB_ITEM_PAGE_SIZE,
     });
 
     let emailById = new Map<string, string>();
@@ -52,15 +53,19 @@ export async function loadJobItemOutcomes(
       samples: [],
       total: itemTotal,
       page: safePage,
-      pageSize: PAGE_SIZE,
+      pageSize: JOB_ITEM_PAGE_SIZE,
       source: "items",
     };
   }
 
   const samples = samplesFromPayload(payload);
+  const sampleTotal = samples.length;
+  const pageCount = Math.max(1, Math.ceil(Math.max(sampleTotal, 1) / JOB_ITEM_PAGE_SIZE));
+  const safePage = Math.min(Math.max(1, page), pageCount);
+  const slice = samples.slice((safePage - 1) * JOB_ITEM_PAGE_SIZE, safePage * JOB_ITEM_PAGE_SIZE);
   return {
-    outcomes: samples.map((sample, index) => ({
-      id: `sample-${index}`,
+    outcomes: slice.map((sample, index) => ({
+      id: `sample-${(safePage - 1) * JOB_ITEM_PAGE_SIZE + index}`,
       subject: sample.subject,
       subjectHref: null,
       outcome: sample.outcome,
@@ -74,9 +79,9 @@ export async function loadJobItemOutcomes(
       itemStatus: "COMPLETED",
     })),
     samples,
-    total: samples.length,
-    page: 1,
-    pageSize: samples.length || PAGE_SIZE,
+    total: sampleTotal,
+    page: safePage,
+    pageSize: JOB_ITEM_PAGE_SIZE,
     source: "samples",
   };
 }

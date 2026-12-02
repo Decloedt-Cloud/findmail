@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { toast } from "sonner";
@@ -49,6 +49,8 @@ export default function JobDetailPage() {
   const router = useRouter();
   const [job, setJob] = useState<Detail | null>(null);
   const [itemsPage, setItemsPage] = useState(1);
+  const [itemsLoading, setItemsLoading] = useState(false);
+  const recordsRef = useRef<HTMLElement | null>(null);
 
   const load = useCallback(
     async (page = itemsPage) => {
@@ -61,25 +63,49 @@ export default function JobDetailPage() {
 
   useEffect(() => {
     let cancelled = false;
+    setItemsLoading(true);
     const pull = () =>
-      api<{ job: Detail }>(`/api/jobs/${params.id}?itemsPage=${itemsPage}`).then((result) => {
+      api<{ job: Detail }>(`/api/jobs/${params.id}?itemsPage=${itemsPage}`)
+        .then((result) => {
+          if (cancelled) return;
+          setJob(result.job);
+        })
+        .finally(() => {
+          if (!cancelled) setItemsLoading(false);
+        });
+    void pull();
+    const timer = window.setInterval(() => {
+      // Background refresh keeps progress fresh without resetting the pager.
+      void api<{ job: Detail }>(`/api/jobs/${params.id}?itemsPage=${itemsPage}`).then((result) => {
         if (!cancelled) setJob(result.job);
       });
-    void pull();
-    const timer = window.setInterval(() => void pull(), 4000);
+    }, 4000);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
     };
   }, [params.id, itemsPage]);
 
+  function goToItemsPage(next: number) {
+    setItemsPage(next);
+    recordsRef.current?.scrollIntoView({ behavior: "auto", block: "start" });
+  }
+
   if (!job) return null;
   const waiting = job.status === "QUEUED";
   const stats = visibleJobStats(jobDetailStats(job, { verificationOutcome: job.verificationOutcome }));
   const help = jobHelpText(job.type);
   const outcomes = job.itemOutcomes ?? [];
-  const meta = job.itemOutcomesMeta;
-  const outcomePages = meta ? Math.max(1, Math.ceil(meta.total / meta.pageSize)) : 1;
+  const meta = job.itemOutcomesMeta ?? {
+    total: outcomes.length,
+    page: itemsPage,
+    pageSize: Math.max(outcomes.length, 1),
+    source: "items" as const,
+  };
+  const outcomePages = Math.max(1, Math.ceil(meta.total / Math.max(meta.pageSize, 1)));
+  const showPager = meta.total > meta.pageSize;
+  const from = meta.total === 0 ? 0 : (meta.page - 1) * meta.pageSize + 1;
+  const to = Math.min(meta.page * meta.pageSize, meta.total);
 
   return (
     <div className="space-y-5">
@@ -146,14 +172,22 @@ export default function JobDetailPage() {
         </Button>
       </div>
 
-      <section className="space-y-3">
-        <div>
-          <h2 className="font-medium">Record details</h2>
-          <p className="text-sm text-muted-foreground">
-            {meta?.source === "samples"
-              ? "Sample of skipped / notable rows from this run (capped). Large CSV imports do not store every row."
-              : "Why each record was verified, skipped, reused, or failed."}
-          </p>
+      <section ref={recordsRef} className="space-y-3">
+        <div className="flex flex-wrap items-end justify-between gap-2">
+          <div>
+            <h2 className="font-medium">Record details</h2>
+            <p className="text-sm text-muted-foreground">
+              {meta.source === "samples"
+                ? "Sample of skipped / notable rows from this run (capped). Large CSV imports do not store every row."
+                : "Why each record was verified, skipped, reused, or failed."}
+            </p>
+          </div>
+          {meta.total > 0 ? (
+            <p className="text-xs tabular-nums text-muted-foreground">
+              {from}–{to} of {meta.total}
+              {itemsLoading ? " · Loading…" : ""}
+            </p>
+          ) : null}
         </div>
         {outcomes.length === 0 ? (
           <p className="text-sm text-muted-foreground">No per-record details stored for this job yet.</p>
@@ -180,13 +214,14 @@ export default function JobDetailPage() {
             ))}
           </ul>
         )}
-        {meta && meta.source === "items" && meta.total > meta.pageSize ? (
+        {showPager ? (
           <Pagination
             page={meta.page}
             pages={outcomePages}
             total={meta.total}
             pageSize={meta.pageSize}
-            onPage={(next) => setItemsPage(next)}
+            disabled={itemsLoading}
+            onPage={goToItemsPage}
           />
         ) : null}
       </section>
