@@ -15,8 +15,9 @@
  *     docker compose exec -T web npm run csv:icp-import -- --source invidious \
  *     >> /var/log/findmail-icp-csv.log 2>&1
  *
- * Default output: data/staged-imports/icp-import.csv — then open Import CSV in the UI,
- * pick the staged file, import. The file is deleted when the import job finishes.
+ * Default output: data/staged-imports/icp-import.csv. After a non-empty write the script
+ * queues IMPORT_CHANNELS (SKIP duplicates). The worker imports, then deletes the CSV.
+ * Pass --no-import to only stage the file for the Import CSV UI.
  *
  * On Invidious 429/500 the script skips that channel and keeps going, flushing the CSV
  * every 25 kept rows so a late crash still leaves a usable file.
@@ -45,7 +46,8 @@ const STALE_LOCK_MS = 6 * 60 * 60 * 1000;
 const TAXONOMY_QUERIES = DISCOVERY_DOMAINS.map((domain) => domain.query);
 
 const YOUTUBE_GAP_MS = 400;
-const INVIDIOUS_GAP_MS = 900;
+/** Pause between Invidious calls — 1500ms to stay under public-instance rate limits. */
+const INVIDIOUS_GAP_MS = 1500;
 const FLUSH_EVERY = 25;
 
 function sleep(ms: number) {
@@ -232,9 +234,63 @@ async function runBuild() {
   const rows: unknown[][] = [];
   const seen = new Set<string>();
   let failed = 0;
+  let outOfBand = 0;
   let lastFlush = 0;
+  let lastProgressLogMs = 0;
+  let progressDirty = false;
+  const enrichStarted = Date.now();
+  /** Non-TTY (cron / `docker compose exec -T`): print a new line at most this often. */
+  const PROGRESS_LOG_MS = 2_000;
+  const liveTty = Boolean(process.stdout.isTTY);
 
-  console.log(`Enriching ${ids.length} candidates (PUBLIC ${ICP_MIN_SUBSCRIBERS}–${ICP_MAX_SUBSCRIBERS})…`);
+  console.log(
+    `Enriching ${ids.length} candidates (PUBLIC ${ICP_MIN_SUBSCRIBERS.toLocaleString()}–${ICP_MAX_SUBSCRIBERS.toLocaleString()})…`,
+  );
+  console.log(
+    liveTty
+      ? "Live progress on one line (updates after each lookup)."
+      : "Progress line every ~2s (no TTY — e.g. docker -T / cron). Drop -T for a live updating line.",
+  );
+
+  const formatProgress = (done: number) => {
+    const pct = ids.length === 0 ? 100 : Math.min(100, Math.round((done / ids.length) * 100));
+    const elapsedMs = Date.now() - enrichStarted;
+    const perItem = done > 0 ? elapsedMs / done : 0;
+    const etaMs = perItem > 0 ? (ids.length - done) * perItem : 0;
+    const eta =
+      etaMs <= 0
+        ? "—"
+        : etaMs < 60_000
+          ? `~${Math.max(1, Math.round(etaMs / 1000))}s left`
+          : `~${(etaMs / 60_000).toFixed(1)}m left`;
+    return `enrich ${done}/${ids.length} (${pct}%) · in CSV: ${rows.length} · out of band: ${outOfBand} · errors: ${failed} · ${eta}`;
+  };
+
+  const logProgress = (done: number, force = false) => {
+    const now = Date.now();
+    const line = formatProgress(done);
+    if (liveTty) {
+      process.stdout.write(`\r${line.padEnd(110)}`);
+      progressDirty = true;
+      if (force || done >= ids.length) {
+        process.stdout.write("\n");
+        progressDirty = false;
+      }
+      return;
+    }
+    if (!force && now - lastProgressLogMs < PROGRESS_LOG_MS && done < ids.length) return;
+    lastProgressLogMs = now;
+    console.log(line);
+  };
+
+  /** Warn without smashing the live progress line. */
+  const warnProgress = (message: string) => {
+    if (liveTty && progressDirty) {
+      process.stdout.write("\n");
+      progressDirty = false;
+    }
+    console.warn(message);
+  };
 
   for (let i = 0; i < ids.length; i += 1) {
     const id = ids[i]!;
@@ -246,11 +302,13 @@ async function runBuild() {
       channels = await client.listChannels(batch);
     } catch (error) {
       failed += batch.length;
-      console.warn(
-        `listChannels failed at ${i + 1}/${ids.length} (${batch[0]}) — skip.`,
-        error instanceof Error ? error.message : error,
+      warnProgress(
+        `listChannels failed at ${i + 1}/${ids.length} (${batch[0]}) — skip. ${
+          error instanceof Error ? error.message : String(error)
+        }`,
       );
       await sleep(gapMs * 2);
+      logProgress(Math.min(i + batch.length, ids.length), true);
       continue;
     }
 
@@ -266,23 +324,50 @@ async function runBuild() {
           ICP_MAX_SUBSCRIBERS,
         )
       ) {
+        outOfBand += 1;
         continue;
       }
       seen.add(channel.id);
       rows.push(channelRow(channel));
     }
 
+    const done = Math.min(i + batch.length, ids.length);
     if (rows.length - lastFlush >= FLUSH_EVERY) {
       writeCsv(outPath, rows);
       lastFlush = rows.length;
-      console.log(`…kept ${rows.length} · failed ${failed} · scanned ${Math.min(i + 1, ids.length)}/${ids.length}`);
     }
+    logProgress(done);
   }
 
   writeCsv(outPath, rows);
+  logProgress(ids.length, true);
   console.log(
-    `Wrote ${rows.length} ICP-band channels (failed lookups: ${failed}) → ${outPath}`,
+    `Wrote ${rows.length} ICP-band channels to CSV (out of band: ${outOfBand}, lookup errors: ${failed}) → ${outPath}`,
   );
+
+  if (hasFlag("--no-import")) {
+    console.log("Skipped auto-import (--no-import). Open Import CSV to preview the staged file.");
+    return;
+  }
+  if (rows.length === 0) {
+    console.log("No ICP-band rows — nothing to import.");
+    return;
+  }
+
+  const { queueStagedImport } = await import("../lib/imports/queue-staged");
+  const { prisma } = await import("../lib/db");
+  try {
+    const queued = await queueStagedImport(path.basename(outPath));
+    if (!queued) {
+      console.log("Staged CSV was empty after write — nothing to import.");
+      return;
+    }
+    console.log(
+      `Queued import of ${queued.rowCount} rows → job ${queued.processingJobId} (CSV deleted when import finishes)`,
+    );
+  } finally {
+    await prisma.$disconnect().catch(() => undefined);
+  }
 }
 
 main().catch((error: unknown) => {

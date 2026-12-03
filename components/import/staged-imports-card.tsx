@@ -63,9 +63,9 @@ export function StagedImportsCard({ onPreview, pending, onPendingChange }: Props
       <CardHeader>
         <CardTitle>On the server</CardTitle>
         <CardDescription>
-          CSVs written into <code className="text-xs">data/staged-imports</code> by the hourly server cron
-          (<code className="text-xs">npm run csv:icp-import</code>). Preview one here, then start the import — the
-          file is removed when the job finishes.
+          Hourly cron usually builds and imports automatically. Files left here are from a manual{" "}
+          <code className="text-xs">--no-import</code> run (or a failed queue). Preview and import — the file is
+          removed when the job finishes.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
