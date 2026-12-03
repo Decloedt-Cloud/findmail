@@ -18,6 +18,7 @@ type Overview = {
   creatorsByCountry: { country: string; count: number }[];
   subscriberRanges: { range: string; count: number }[];
   sources: { source: string; count: number }[];
+  companiesByState: { state: string; count: number }[];
   recentJobs: { id: string; name: string; status: string; progress: number; createdAt: string }[];
   latestCreators: { id: string; channelName: string; country: string | null; discoveredAt: string }[];
   recentExports: { id: string; fileName: string; status: string; rowCount: number; createdAt: string }[];
@@ -31,6 +32,8 @@ const CARDS = [
   ["emailsVerified", "Verified (bounce / provider)"],
   ["creatorsWithoutEmail", "Creators without an email"],
   ["activeJobs", "Active processing jobs"],
+  ["totalCompanies", "Companies"],
+  ["companyDomains", "Distinct company domains"],
 ] as const;
 
 export default function DashboardPage() {
@@ -128,6 +131,17 @@ export default function DashboardPage() {
             <BarChart data={data.sources}>
               <CartesianGrid strokeDasharray="3 3" />
               <XAxis dataKey="source" tick={{ fontSize: 12 }} />
+              <YAxis allowDecimals={false} />
+              <Tooltip />
+              <Bar dataKey="count" fill="var(--primary)" />
+            </BarChart>
+          </ResponsiveContainer>
+        </ChartCard>
+        <ChartCard title="Companies by state">
+          <ResponsiveContainer width="100%" height={240}>
+            <BarChart data={data.companiesByState}>
+              <CartesianGrid strokeDasharray="3 3" />
+              <XAxis dataKey="state" tick={{ fontSize: 12 }} />
               <YAxis allowDecimals={false} />
               <Tooltip />
               <Bar dataKey="count" fill="var(--primary)" />
