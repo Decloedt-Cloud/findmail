@@ -53,8 +53,12 @@ const STALE_LOCK_MS = ICP_BUILD_STALE_LOCK_MS;
 const TAXONOMY_QUERIES = DISCOVERY_DOMAINS.map((domain) => domain.query);
 
 const YOUTUBE_GAP_MS = 400;
-/** Pause between Invidious calls — 1500ms to stay under public-instance rate limits. */
-const INVIDIOUS_GAP_MS = 1500;
+/**
+ * Default pause between Invidious calls for a self-hosted instance on the same
+ * Docker network. Public shared instances often need ~1500ms — override with
+ * `--gap 1500` (or env `ICP_INVIDIOUS_GAP_MS`) if you see many 429s.
+ */
+const INVIDIOUS_GAP_MS = 500;
 const FLUSH_EVERY = 25;
 
 function sleep(ms: number) {
@@ -240,7 +244,14 @@ async function runBuild() {
   const outPath = path.resolve(argValue("--out", DEFAULT_OUT));
   const existing = await loadExistingIds(hasFlag("--no-db"));
   const { client, label, invidious } = resolveClient();
-  const gapMs = invidious ? INVIDIOUS_GAP_MS : YOUTUBE_GAP_MS;
+  const gapOverride = Number(
+    argValue("--gap", "") || process.env.ICP_INVIDIOUS_GAP_MS || "",
+  );
+  const gapMs = invidious
+    ? Number.isFinite(gapOverride) && gapOverride >= 0
+      ? Math.min(10_000, gapOverride)
+      : INVIDIOUS_GAP_MS
+    : YOUTUBE_GAP_MS;
 
   let progress: IcpBuildProgress = {
     status: "running",

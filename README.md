@@ -122,6 +122,8 @@ cd /var/www/findmail
 docker compose exec -T web npm run csv:icp-import -- --source invidious
 ```
 
+Default Invidious pacing is **500ms** between calls (self-hosted). Public instances: add `--gap 1500` or set `ICP_INVIDIOUS_GAP_MS=1500`.
+
 Hourly crontab (skips the tick if the previous run is still holding the lock):
 
 ```cron
