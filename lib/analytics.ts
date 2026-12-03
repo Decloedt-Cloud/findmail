@@ -34,6 +34,9 @@ export async function analyticsOverview() {
     recentJobs,
     latestCreators,
     recentExports,
+    totalCompanies,
+    companyDomains,
+    companiesByState,
   ] = await Promise.all([
     prisma.creator.count({ where: { hidden: false } }),
     prisma.$queryRaw<CountRow[]>`
@@ -92,6 +95,15 @@ export async function analyticsOverview() {
       include: { emails: { take: 1, orderBy: { discoveredAt: "desc" } } },
     }),
     prisma.exportRecord.findMany({ orderBy: { createdAt: "desc" }, take: 6 }),
+    prisma.companyLead.count(),
+    prisma.$queryRaw<CountRow[]>`
+      SELECT COUNT(DISTINCT domain)::int AS count
+      FROM company_leads WHERE domain IS NOT NULL AND domain <> ''
+    `,
+    prisma.$queryRaw<LabelRow[]>`
+      SELECT COALESCE(NULLIF("mailingState", ''), 'Not provided') AS label, COUNT(*)::int AS count
+      FROM company_leads GROUP BY 1 ORDER BY count DESC LIMIT 12
+    `,
   ]);
 
   const range = ranges[0];
@@ -104,7 +116,10 @@ export async function analyticsOverview() {
       emailsVerified: verified,
       creatorsWithoutEmail: totalCreators - creatorsWithEmail,
       activeJobs,
+      totalCompanies,
+      companyDomains: num(companyDomains[0]?.count),
     },
+    companiesByState: companiesByState.map((row) => ({ state: row.label, count: num(row.count) })),
     creatorsPerDay: creatorsPerDay.map((row) => ({ date: row.day.toISOString().slice(0, 10), count: num(row.count) })),
     emailsPerDay: emailsPerDay.map((row) => ({ date: row.day.toISOString().slice(0, 10), count: num(row.count) })),
     creatorsByCountry: countries.map((row) => ({ country: row.label, count: num(row.count) })),
