@@ -339,18 +339,28 @@ async function runBuild() {
     logProgress(done);
   }
 
-  writeCsv(outPath, rows);
   logProgress(ids.length, true);
+
+  if (rows.length === 0) {
+    // Do not leave a header-only CSV — Preview would fail and the UI looks "stuck".
+    try {
+      if (existsSync(outPath)) unlinkSync(outPath);
+    } catch {
+      // ignore
+    }
+    console.log(
+      `No ICP-band rows (out of band: ${outOfBand}, lookup errors: ${failed}) — removed empty staged CSV if present.`,
+    );
+    return;
+  }
+
+  writeCsv(outPath, rows);
   console.log(
     `Wrote ${rows.length} ICP-band channels to CSV (out of band: ${outOfBand}, lookup errors: ${failed}) → ${outPath}`,
   );
 
   if (hasFlag("--no-import")) {
     console.log("Skipped auto-import (--no-import). Open Import CSV to preview the staged file.");
-    return;
-  }
-  if (rows.length === 0) {
-    console.log("No ICP-band rows — nothing to import.");
     return;
   }
 

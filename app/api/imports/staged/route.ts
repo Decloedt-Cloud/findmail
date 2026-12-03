@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { NextResponse } from "next/server";
 import { ApiError, enforceRateLimit, jsonError, readJson, requireUser } from "@/lib/api";
@@ -49,7 +49,13 @@ export async function POST(request: Request) {
     const text = decodeCsv(bytes);
     if (text.includes("\0")) throw new ApiError(400, "The file does not look like a CSV");
     const table = parseCsv(text);
-    if (table.length < 2) throw new ApiError(400, "The CSV needs a header row and at least one data row");
+    if (table.length < 2) {
+      await unlink(stagedPath).catch(() => undefined);
+      throw new ApiError(
+        400,
+        "That staged CSV had no data rows (header only). We removed it — wait for the next cron, or re-run the ICP CSV build.",
+      );
+    }
     const headers = table[0] ?? [];
     const mapping = suggestMapping(headers);
     const token = randomBytes(16).toString("hex");

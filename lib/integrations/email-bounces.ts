@@ -38,7 +38,7 @@ export async function markInviteEmailsMissing(emails: string[]) {
           verificationStatus: next,
           verificationProvider: "wayo-ads-invite",
           verifiedAt: new Date(),
-          provenanceNote: "Wayo Ads invitation bounce: Gmail reported that this address does not exist.",
+          provenanceNote: "Wayo Ads invitation bounce: the mailbox does not exist (Gmail or Instantly).",
         },
       });
       marked += 1;

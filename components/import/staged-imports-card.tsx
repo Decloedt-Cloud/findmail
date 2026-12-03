@@ -113,6 +113,7 @@ export function StagedImportsCard({ onPreview, pending, onPendingChange }: Props
                       toast.success(`Previewing ${formatNumber(result.rowCount)} rows`);
                     } catch (error) {
                       toast.error(error instanceof Error ? error.message : "We couldn't open that CSV. Please try again.");
+                      void load();
                     } finally {
                       setUsingName(null);
                       onPendingChange(false);

@@ -130,6 +130,8 @@ Hourly crontab (skips the tick if the previous run is still holding the lock):
 
 Pass `--no-import` to only write the staged file (visible under **Import CSV → On the server**) without queueing. Do not pass `--no-db` on the server. Without the DB the script exits instead of building a CSV full of duplicates.
 
+If the build finds **zero** ICP-band channels, it does **not** leave a header-only CSV (that broke Preview). Check `/var/log/findmail-icp-csv.log` for `No ICP-band rows` — usually Invidious rate limits, or every candidate was already in the catalog / out of the 5k–1M band.
+
 ## Data retention and backups
 
 Administrators set export and creator retention under Settings. Creator retention of 0 keeps records until a person deletes them. The worker removes expired export files.
