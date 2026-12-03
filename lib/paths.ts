@@ -5,6 +5,8 @@ export const dataRoot = path.join(process.cwd(), "data");
 
 export const paths = {
   uploads: path.join(dataRoot, "uploads"),
+  /** CSVs produced on the server (e.g. ICP seed script) ready for the Import page. */
+  stagedImports: path.join(dataRoot, "staged-imports"),
   exports: path.join(dataRoot, "exports"),
   imports: path.join(dataRoot, "imports"),
   postgres: path.join(dataRoot, "postgres"),

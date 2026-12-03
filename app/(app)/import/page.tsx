@@ -5,19 +5,12 @@ import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { CSV_FIELDS, type CsvField } from "@/lib/constants";
 import { api } from "@/lib/client";
+import { StagedImportsCard, type StagedCreatorPreview } from "@/components/import/staged-imports-card";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Select } from "@/components/ui/input";
 
-type CreatorPreview = {
-  kind?: "creators";
-  token: string;
-  fileName: string;
-  headers: string[];
-  mapping: Record<string, CsvField>;
-  preview: string[][];
-  rowCount: number;
-};
+type CreatorPreview = StagedCreatorPreview;
 
 type CompanyPreview = {
   kind: "companies";
@@ -81,9 +74,19 @@ export default function ImportPage() {
           Companies
         </Button>
       </div>
+      {kind === "creators" ? (
+        <StagedImportsCard
+          pending={pending}
+          onPendingChange={setPending}
+          onPreview={(result) => {
+            setPreview(result);
+            setMapping(result.mapping);
+          }}
+        />
+      ) : null}
       <Card>
         <CardHeader>
-          <CardTitle>1. Upload</CardTitle>
+          <CardTitle>{kind === "creators" ? "Or upload a file" : "1. Upload"}</CardTitle>
           <CardDescription>{copy.upload}</CardDescription>
         </CardHeader>
         <CardContent>

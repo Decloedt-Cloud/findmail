@@ -1,4 +1,4 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { DuplicateStrategy } from "@prisma/client";
 import { discardCreatorIfUnreachable } from "@/lib/creators/contact";
@@ -11,11 +11,12 @@ import { assessEmail } from "@/lib/email/normalize";
 import { hunterProviderFromEnv } from "@/lib/email/providers";
 import { writeChannelDomain } from "@/lib/icp/channel-domain";
 import { writeChannelIcp } from "@/lib/icp/channel-icp";
+import { resolveStagedImport } from "@/lib/imports/staged";
 import { applyEmailOutcome } from "@/lib/jobs/discover";
 import { fillMissingMatchCriteria, type StoredMatchCriteria } from "@/lib/jobs/import-criteria";
 import { isCancelled, markRunning, recordJobError, refreshJobCounts, updateProgress } from "@/lib/jobs/progress";
 import { logger } from "@/lib/logger";
-import { ensureDataDirs, paths } from "@/lib/paths";
+import { ensureDataDirs, insideDir, paths } from "@/lib/paths";
 import { assertPublicHttpUrl } from "@/lib/ssrf";
 import { YouTubeApiError, createYouTubeClient, parseYouTubeReference, type CatalogClient } from "@/lib/youtube/client";
 import { readCatalogSource } from "@/lib/youtube/catalog-source";
@@ -93,6 +94,7 @@ export async function runImport(jobId: string) {
       if (error instanceof YouTubeApiError && error.code === "QUOTA") {
         await refreshJobCounts(jobId, { duplicates, errorSummary: message });
         await prisma.importBatch.update({ where: { id: batch.id }, data: { status: "PARTIALLY_COMPLETED", duplicateCount: duplicates, completedAt: new Date() } });
+        await cleanupImportCsv(job.payload, batch.storedFilePath);
         return;
       }
     }
@@ -121,6 +123,42 @@ export async function runImport(jobId: string) {
       completedAt: new Date(),
     },
   });
+  await cleanupImportCsv(job.payload, batch.storedFilePath);
+}
+
+/** Drop the working upload and the staged source CSV once the import has finished. */
+async function cleanupImportCsv(payload: unknown, storedFilePath: string) {
+  const token =
+    payload && typeof payload === "object" && typeof (payload as { token?: unknown }).token === "string"
+      ? (payload as { token: string }).token
+      : null;
+
+  let stagedName: string | null = null;
+  if (token) {
+    const metaPath = path.join(paths.uploads, `${token}.json`);
+    const csvPath = path.join(paths.uploads, `${token}.csv`);
+    if (insideDir(paths.uploads, metaPath)) {
+      try {
+        const meta = JSON.parse(await readFile(metaPath, "utf8")) as { stagedSource?: unknown };
+        if (typeof meta.stagedSource === "string") stagedName = meta.stagedSource;
+      } catch {
+        // meta already gone
+      }
+      await unlink(metaPath).catch(() => undefined);
+    }
+    if (insideDir(paths.uploads, csvPath)) {
+      await unlink(csvPath).catch(() => undefined);
+    }
+  }
+
+  if (storedFilePath && insideDir(paths.uploads, storedFilePath)) {
+    await unlink(storedFilePath).catch(() => undefined);
+  }
+
+  if (stagedName) {
+    const stagedPath = resolveStagedImport(stagedName);
+    if (stagedPath) await unlink(stagedPath).catch(() => undefined);
+  }
 }
 
 function prepareRows(text: string, mapping: Record<string, string>) {

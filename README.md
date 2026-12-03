@@ -111,6 +111,24 @@ Imports accept `channel_id`, `channel_name`, `channel_url`, `video_url`, `countr
 
 Exports use the columns `channel_name`, `channel_id`, `channel_url`, `country`, `niche`, `subscriber_count`, `official_website`, `business_email`, `email_status`, `email_source_url`, and `email_discovered_at`. Values that start with `=`, `+`, `-`, `@`, or a tab are prefixed so spreadsheet apps do not treat them as formulas.
 
+### Hourly ICP seed (server cron)
+
+On the findmail host (real `DATABASE_URL`, `INVIDIOUS_INSTANCE` set), generate a CSV of PUBLIC 5k–1M channels that are not already in the catalog. The file lands in `data/staged-imports/icp-import.csv` and shows up under **Import CSV → On the server**. After you import it, the staged file is deleted.
+
+Manual run:
+
+```bash
+npm run csv:icp-import -- --source invidious
+```
+
+Hourly crontab (skips the tick if the previous run is still holding the lock):
+
+```cron
+0 * * * * cd /path/to/findmail && /usr/bin/flock -n /tmp/findmail-icp-csv.lock npm run csv:icp-import -- --source invidious >> /var/log/findmail-icp-csv.log 2>&1
+```
+
+Do not pass `--no-db` on the server — the script must exclude channels already stored.
+
 ## Data retention and backups
 
 Administrators set export and creator retention under Settings. Creator retention of 0 keeps records until a person deletes them. The worker removes expired export files.
