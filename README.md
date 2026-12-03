@@ -115,19 +115,20 @@ Exports use the columns `channel_name`, `channel_id`, `channel_url`, `country`, 
 
 On the findmail host (real `DATABASE_URL`, `INVIDIOUS_INSTANCE` set), generate a CSV of PUBLIC 5k–1M channels that are not already in the catalog. The file lands in `data/staged-imports/icp-import.csv` and shows up under **Import CSV → On the server**. After you import it, the staged file is deleted.
 
-Manual run:
+On Docker Compose (production), run **inside the web container** so `DATABASE_URL` reaches `postgres:5432` and the CSV is written to the shared `findmail-data` volume (otherwise Import CSV will not see the file):
 
 ```bash
-npm run csv:icp-import -- --source invidious
+cd /var/www/findmail
+docker compose exec -T web npm run csv:icp-import -- --source invidious
 ```
 
 Hourly crontab (skips the tick if the previous run is still holding the lock):
 
 ```cron
-0 * * * * cd /path/to/findmail && /usr/bin/flock -n /tmp/findmail-icp-csv.lock npm run csv:icp-import -- --source invidious >> /var/log/findmail-icp-csv.log 2>&1
+0 * * * * cd /var/www/findmail && /usr/bin/flock -n /tmp/findmail-icp-csv.lock docker compose exec -T web npm run csv:icp-import -- --source invidious >> /var/log/findmail-icp-csv.log 2>&1
 ```
 
-Do not pass `--no-db` on the server — the script must exclude channels already stored.
+Do not pass `--no-db` on the server — the script must exclude channels already stored. Without the DB it now exits instead of building a CSV full of duplicates.
 
 ## Data retention and backups
 

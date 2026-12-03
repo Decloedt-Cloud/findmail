@@ -6,9 +6,14 @@
  * Usage (on the findmail server, with the real DATABASE_URL — no --no-db):
  *   npm run csv:icp-import -- --source invidious
  *
- * Hourly cron (server time), with flock so overlapping hours are skipped:
- *   0 * * * * cd /path/to/findmail && flock -n /tmp/findmail-icp-csv.lock \
- *     npm run csv:icp-import -- --source invidious >> /var/log/findmail-icp-csv.log 2>&1
+ * On Docker Compose hosts, run inside the web container so DATABASE_URL (postgres:5432)
+ * resolves and the CSV lands on the shared findmail-data volume:
+ *   docker compose exec -T web npm run csv:icp-import -- --source invidious
+ *
+ * Hourly cron:
+ *   0 * * * * cd /var/www/findmail && flock -n /tmp/findmail-icp-csv.lock \
+ *     docker compose exec -T web npm run csv:icp-import -- --source invidious \
+ *     >> /var/log/findmail-icp-csv.log 2>&1
  *
  * Default output: data/staged-imports/icp-import.csv — then open Import CSV in the UI,
  * pick the staged file, import. The file is deleted when the import job finishes.
@@ -66,17 +71,18 @@ function hasFlag(flag: string) {
 
 async function loadExistingIds(skipDb: boolean): Promise<Set<string>> {
   if (skipDb || hasFlag("--include-existing")) return new Set();
+  const { prisma } = await import("../lib/db");
   try {
-    const { prisma } = await import("../lib/db");
     const rows = await prisma.creator.findMany({ select: { youtubeChannelId: true } });
-    await prisma.$disconnect();
     return new Set(rows.map((row) => row.youtubeChannelId));
   } catch (error) {
-    console.warn(
-      "Could not read existing creators (DB unavailable). Continuing without dedupe.",
-      error instanceof Error ? error.message : error,
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(
+      `Could not read the creator catalog (needed to skip channels already stored). ${message} ` +
+        `If findmail runs in Docker, use: docker compose exec -T web npm run csv:icp-import -- --source invidious`,
     );
-    return new Set();
+  } finally {
+    await prisma.$disconnect().catch(() => undefined);
   }
 }
 
