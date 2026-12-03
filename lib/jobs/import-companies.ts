@@ -5,6 +5,7 @@ import { randomBytes } from "node:crypto";
 import { prisma } from "@/lib/db";
 import { normalizeCompanyLeadRow, type NormalizedCompanyLead } from "@/lib/company-leads/normalize";
 import { parseCsvLine, zipCsvRow } from "@/lib/company-leads/parse-csv";
+import { pushSample, type PayloadSample } from "@/lib/jobs/item-outcome";
 import { isCancelled, markRunning } from "@/lib/jobs/progress";
 import { insideDir, paths } from "@/lib/paths";
 
@@ -32,14 +33,24 @@ export async function runCompanyImport(jobId: string) {
   const sourceFile = payload.fileName || "companies.csv";
   const seenEmails = new Set<string>();
   const pending: LeadRow[] = [];
+  const samples: PayloadSample[] = [];
   const counters = { read: 0, kept: 0, skipped: 0, duplicates: 0, inserted: 0 };
   let cancelled = false;
 
   const flush = async () => {
     if (pending.length === 0) return;
+    const before = pending.length;
     const result = await prisma.companyLead.createMany({ data: pending, skipDuplicates: true });
     counters.inserted += result.count;
-    counters.duplicates += pending.length - result.count;
+    const dbDupes = before - result.count;
+    counters.duplicates += dbDupes;
+    if (dbDupes > 0) {
+      pushSample(samples, {
+        subject: pending[0]?.email || pending[0]?.businessName || "row",
+        outcome: "Duplicate skipped",
+        reason: "Email already existed in the companies catalog (database unique constraint).",
+      });
+    }
     pending.length = 0;
   };
 
@@ -54,6 +65,7 @@ export async function runCompanyImport(jobId: string) {
         failureCount: counters.skipped,
         duplicatesPrevented: counters.duplicates,
         progress: total > 0 ? Math.min(99, Math.round((counters.read / total) * 100)) : 0,
+        payload: { ...payload, samples },
       },
     });
   };
@@ -70,11 +82,22 @@ export async function runCompanyImport(jobId: string) {
       continue;
     }
     counters.read += 1;
-    const lead = normalizeCompanyLeadRow(zipCsvRow(headers, parseCsvLine(line)));
+    const cells = zipCsvRow(headers, parseCsvLine(line));
+    const lead = normalizeCompanyLeadRow(cells);
     if (!lead) {
       counters.skipped += 1;
+      pushSample(samples, {
+        subject: String(cells.email || cells.businessName || cells.company || `Row ${counters.read}`),
+        outcome: "Skipped (no email)",
+        reason: "Row had no usable email address after normalization.",
+      });
     } else if (seenEmails.has(lead.emailNormalized)) {
       counters.duplicates += 1;
+      pushSample(samples, {
+        subject: lead.email || lead.businessName,
+        outcome: "Duplicate skipped",
+        reason: "Same email already appeared earlier in this CSV.",
+      });
     } else {
       seenEmails.add(lead.emailNormalized);
       counters.kept += 1;
@@ -103,6 +126,7 @@ export async function runCompanyImport(jobId: string) {
       duplicatesPrevented: counters.duplicates,
       completedAt: new Date(),
       errorSummary: counters.skipped > 0 ? `${counters.skipped} rows had no usable email` : null,
+      payload: { ...payload, samples },
     },
   });
 }

@@ -16,6 +16,25 @@ export function mapNeverBounceResult(result: string): VerificationOutcome {
   return "unknown";
 }
 
+/** Instantly: verified + catch-all is not proof the mailbox exists. */
+export function mapInstantlyVerification(
+  verificationStatus: string,
+  catchAll?: boolean | string | null,
+): VerificationOutcome {
+  const status = verificationStatus.toLowerCase();
+  if (status === "invalid") return "invalid";
+  if (status === "pending") return "unknown";
+  if (status !== "verified") return "unknown";
+  const catchAllFlag = catchAll === true || catchAll === "true";
+  if (catchAllFlag) return "unknown";
+  return "valid";
+}
+
+type InstantlyVerificationBody = {
+  verification_status?: string;
+  catch_all?: boolean | string | null;
+};
+
 export type VerificationProvider = {
   id: string;
   configured: boolean;
@@ -25,6 +44,7 @@ export type VerificationProvider = {
 export function verificationProviderFromEnv(
   env: { provider?: string; apiKey?: string },
   fetchImpl: typeof fetch = fetch,
+  options: { sleep?: (ms: number) => Promise<void>; maxPolls?: number } = {},
 ): VerificationProvider {
   const provider = (env.provider || "none").toLowerCase();
   const apiKey = env.apiKey?.trim() ?? "";
@@ -64,6 +84,45 @@ export function verificationProviderFromEnv(
         const body = (await response.json()) as { result?: string };
         const rawStatus = body.result ?? "unknown";
         return { outcome: mapNeverBounceResult(rawStatus), rawStatus };
+      },
+    };
+  }
+  if (provider === "instantly") {
+    const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+    const maxPolls = Math.max(0, options.maxPolls ?? 6);
+    return {
+      id: "instantly",
+      configured: true,
+      async verify(email: string) {
+        const headers = {
+          Authorization: `Bearer ${apiKey}`,
+          "content-type": "application/json",
+          Accept: "application/json",
+        };
+        const create = await fetchImpl("https://api.instantly.ai/api/v2/email-verification", {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ email }),
+        });
+        if (!create.ok) throw new Error(`Instantly returned HTTP ${create.status}`);
+        let body = (await create.json()) as InstantlyVerificationBody;
+        let polls = 0;
+        while ((body.verification_status ?? "").toLowerCase() === "pending" && polls < maxPolls) {
+          await sleep(2000);
+          const check = await fetchImpl(
+            `https://api.instantly.ai/api/v2/email-verification/${encodeURIComponent(email)}`,
+            { headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/json" } },
+          );
+          if (!check.ok) throw new Error(`Instantly poll returned HTTP ${check.status}`);
+          body = (await check.json()) as InstantlyVerificationBody;
+          polls += 1;
+        }
+        const rawStatus = body.verification_status ?? "unknown";
+        const catchLabel = body.catch_all == null ? "" : `,catch_all=${String(body.catch_all)}`;
+        return {
+          outcome: mapInstantlyVerification(rawStatus, body.catch_all),
+          rawStatus: `${rawStatus}${catchLabel}`,
+        };
       },
     };
   }

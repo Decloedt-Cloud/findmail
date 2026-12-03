@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { Bar, BarChart, CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { api } from "@/lib/client";
+import { jobStatusLabel } from "@/lib/jobs/presentation";
 import { formatDateTime, formatNumber } from "@/lib/utils";
 import { Badge, statusTone } from "@/components/ui/badge";
 import { CreatorDetailDialog } from "@/components/creator-detail-dialog";
@@ -154,7 +155,7 @@ export default function DashboardPage() {
           <CardContent className="space-y-3">
             {data.recentJobs.length === 0 ? <p className="text-sm text-muted-foreground">No jobs yet.</p> : data.recentJobs.map((job) => (
               <Link key={job.id} href={`/jobs/${job.id}`} className="block rounded-lg border p-3 hover:bg-accent">
-                <div className="flex items-center justify-between gap-2"><span className="truncate text-sm font-medium">{job.name}</span><Badge tone={statusTone(job.status)}>{job.status}</Badge></div>
+                <div className="flex items-center justify-between gap-2"><span className="truncate text-sm font-medium">{job.name}</span><Badge tone={statusTone(job.status)}>{jobStatusLabel(job.status)}</Badge></div>
                 <p className="mt-1 text-xs text-muted-foreground">{formatDateTime(job.createdAt)}</p>
               </Link>
             ))}

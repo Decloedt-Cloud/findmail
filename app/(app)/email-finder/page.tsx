@@ -10,55 +10,79 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/feedback";
 
+const PAGE_SIZE = 50;
+
 export default function EmailFinderPage() {
   const router = useRouter();
   const [creators, setCreators] = useState<CreatorRow[]>([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<string[]>([]);
-  const [provider, setProvider] = useState<string>("none");
-  const [configured, setConfigured] = useState(false);
+  const [loading, setLoading] = useState(true);
+
+  async function load(nextPage: number) {
+    setLoading(true);
+    try {
+      const result = await api<{ creators: CreatorRow[]; total?: number }>(
+        `/api/creators?hasEmail=false&page=${nextPage}&pageSize=${PAGE_SIZE}`,
+      );
+      setCreators(result.creators);
+      setTotal(typeof result.total === "number" ? result.total : result.creators.length);
+      setPage(nextPage);
+      setSelected([]);
+    } catch {
+      toast.error("We couldn't load creators without email.");
+    } finally {
+      setLoading(false);
+    }
+  }
 
   useEffect(() => {
-    api<{ creators: CreatorRow[] }>("/api/creators?hasEmail=false&pageSize=50").then((result) => setCreators(result.creators)).catch(() => undefined);
-    api<{ integrations: { verification: { provider: string; configured: boolean } } }>("/api/settings")
-      .then((result) => {
-        setProvider(result.integrations.verification.provider);
-        setConfigured(result.integrations.verification.configured);
-      })
-      .catch(() => undefined);
+    void load(1);
   }, []);
+
+  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
   return (
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">Email finder</h1>
         <p className="max-w-3xl text-sm text-muted-foreground">
-          The finder reads public websites and contact pages linked from a creator, plus emails already published in the channel description. It does not guess addresses, and it does not send test messages.
+          Find public emails from channel descriptions and linked websites. This does not verify whether an inbox
+          exists — use <strong>Verify emails</strong> for Instantly checks on addresses already stored.
         </p>
       </div>
       <Card>
-        <CardHeader><CardTitle>Verification provider</CardTitle></CardHeader>
-        <CardContent className="text-sm">
-          {configured ? <p>Configured provider: {provider}. Results are stored with the provider name and time.</p> : <p>No verification provider is configured. Discovered addresses can be syntax-checked, but they will not be marked verified.</p>}
-        </CardContent>
-      </Card>
-      <Card>
         <CardHeader>
-          <CardTitle>Creators without a stored email</CardTitle>
+          <CardTitle>
+            Creators without a stored email
+            {!loading && total > 0 ? ` · ${total}` : ""}
+          </CardTitle>
         </CardHeader>
         <CardContent className="space-y-3">
-          {creators.length === 0 ? <EmptyState title="Nothing waiting" body="Creators without a stored email will show up here after discovery or import." /> : creators.map((creator) => (
-            <label key={creator.id} className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2 text-sm">
-              <span className="flex items-center gap-3">
-                <input
-                  type="checkbox"
-                  checked={selected.includes(creator.id)}
-                  onChange={(event) => setSelected((current) => event.target.checked ? [...current, creator.id] : current.filter((id) => id !== creator.id))}
-                />
-                {creator.channelName}
-              </span>
-              <Badge tone={statusTone(creator.emailSearchStatus)}>{creator.emailSearchStatus.replaceAll("_", " ")}</Badge>
-            </label>
-          ))}
+          {loading ? <p className="text-sm text-muted-foreground">Loading…</p> : null}
+          {!loading && creators.length === 0 ? (
+            <EmptyState title="Nothing waiting" body="Creators without a stored email will show up here after discovery or import." />
+          ) : null}
+          {!loading
+            ? creators.map((creator) => (
+                <label key={creator.id} className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2 text-sm">
+                  <span className="flex items-center gap-3">
+                    <input
+                      type="checkbox"
+                      checked={selected.includes(creator.id)}
+                      onChange={(event) =>
+                        setSelected((current) =>
+                          event.target.checked ? [...current, creator.id] : current.filter((id) => id !== creator.id),
+                        )
+                      }
+                    />
+                    {creator.channelName}
+                  </span>
+                  <Badge tone={statusTone(creator.emailSearchStatus)}>{creator.emailSearchStatus.replaceAll("_", " ")}</Badge>
+                </label>
+              ))
+            : null}
           <Button
             disabled={selected.length === 0}
             onClick={async () => {
@@ -76,6 +100,25 @@ export default function EmailFinderPage() {
           >
             Find public emails
           </Button>
+          {totalPages > 1 ? (
+            <div className="flex items-center justify-between gap-2 pt-2">
+              <Button type="button" size="sm" variant="outline" disabled={page <= 1 || loading} onClick={() => void load(page - 1)}>
+                Previous
+              </Button>
+              <p className="text-xs text-muted-foreground">
+                Page {page} / {totalPages}
+              </p>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={page >= totalPages || loading}
+                onClick={() => void load(page + 1)}
+              >
+                Next
+              </Button>
+            </div>
+          ) : null}
         </CardContent>
       </Card>
     </div>

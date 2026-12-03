@@ -11,7 +11,11 @@ export function integrationStatus() {
     auth: Boolean(process.env.AUTH_SECRET && process.env.AUTH_SECRET.length >= 16),
     verification: {
       provider: verificationProvider,
-      configured: (verificationProvider === "zerobounce" || verificationProvider === "neverbounce") && verificationKey,
+      configured:
+        (verificationProvider === "zerobounce" ||
+          verificationProvider === "neverbounce" ||
+          verificationProvider === "instantly") &&
+        verificationKey,
     },
     contactSearch: {
       provider: contactProvider,

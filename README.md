@@ -70,8 +70,8 @@ docker compose exec web npm run db:seed
 | `APP_BASE_URL` | Yes | Public URL, also used in the crawler user agent |
 | `REDIS_URL` | For jobs | BullMQ queue. Without it, job routes return a configuration error |
 | `YOUTUBE_API_KEY` | For discovery | Official YouTube Data API v3 key |
-| `EMAIL_VERIFICATION_PROVIDER` | No | `none`, `zerobounce`, or `neverbounce` |
-| `EMAIL_VERIFICATION_API_KEY` | With a provider | Provider credential. The app never sends a test email |
+| `EMAIL_VERIFICATION_PROVIDER` | No | `none`, `instantly`, `zerobounce`, or `neverbounce` |
+| `EMAIL_VERIFICATION_API_KEY` | With a provider | Provider credential (Instantly API key with `email_verifications:all`). The app never sends a test email |
 | `CONTACT_PROVIDER` | No | `none` or `hunter` |
 | `CONTACT_SEARCH_API_KEY` | With Hunter | Hunter domain-search key. Name-based guessing is not used |
 | `MAX_PAGES_PER_DOMAIN` | No | Default 10 |

@@ -3,6 +3,7 @@ import { prisma } from "@/lib/db";
 import { statusFromVerificationResult, transitionEmailStatus, type EmailVerificationStatus } from "@/lib/email/status";
 import { verificationProviderFromEnv } from "@/lib/email/providers";
 import { isCancelled, markRunning, recordJobError, refreshJobCounts, updateProgress } from "@/lib/jobs/progress";
+import { loadVerificationOutcomeSummary, withVerificationOutcome } from "@/lib/jobs/verify-summary";
 
 export async function runVerify(jobId: string) {
   const job = await prisma.processingJob.findUnique({ where: { id: jobId } });
@@ -59,7 +60,13 @@ export async function runVerify(jobId: string) {
         data: {
           status: "COMPLETED",
           creatorId: dropped ? null : email.creatorId,
-          result: { status: next, provider: provider.id, creatorDropped: dropped },
+          result: {
+            status: next,
+            provider: provider.id,
+            rawStatus: result.rawStatus,
+            email: email.emailAddress,
+            creatorDropped: dropped,
+          },
         },
       });
     } catch (error) {
@@ -71,4 +78,9 @@ export async function runVerify(jobId: string) {
     await updateProgress(jobId, index, emailIds.length);
   }
   await refreshJobCounts(jobId);
+  const outcome = await loadVerificationOutcomeSummary(jobId);
+  await prisma.processingJob.update({
+    where: { id: jobId },
+    data: { payload: withVerificationOutcome(job.payload, outcome) },
+  });
 }

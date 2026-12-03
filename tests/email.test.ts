@@ -2,8 +2,16 @@ import { describe, expect, it } from "vitest";
 import { assessEmail, isSameSite, normalizeEmail } from "@/lib/email/normalize";
 import { extractEmailsFromHtml, extractEmailsFromText } from "@/lib/email/extract";
 import { canTransitionEmailStatus, emailStatusLabel, statusAfterSyntaxCheck, statusFromVerificationResult, transitionEmailStatus } from "@/lib/email/status";
+import { describeJobItem } from "@/lib/jobs/item-outcome";
+import { emptyVerificationOutcomeSummary, tallyVerificationResult, verificationOutcomeFromPayload } from "@/lib/jobs/verify-summary";
 import { chooseOfficialWebsite, classifyUrl, extractUrls } from "@/lib/email/website";
-import { hunterEmailsFromResponse, mapNeverBounceResult, mapZeroBounceStatus, verificationProviderFromEnv } from "@/lib/email/providers";
+import {
+  hunterEmailsFromResponse,
+  mapInstantlyVerification,
+  mapNeverBounceResult,
+  mapZeroBounceStatus,
+  verificationProviderFromEnv,
+} from "@/lib/email/providers";
 import { EmailDiscoveryService } from "@/lib/email/discovery";
 import { channelOriginLabel, emailOriginLabel, matchableEmails, pickPrimaryEmail, pickVerifiedEmail, usablePublicEmails, verifiedPublicEmails } from "@/lib/creators/email";
 
@@ -96,6 +104,52 @@ describe("email status", () => {
   });
 });
 
+describe("verification outcome summary", () => {
+  it("tallies verified vs rejected vs unconfirmed", () => {
+    const summary = emptyVerificationOutcomeSummary();
+    tallyVerificationResult(summary, { status: "VERIFIED" });
+    tallyVerificationResult(summary, { status: "VERIFIED" });
+    tallyVerificationResult(summary, { status: "INVALID", creatorDropped: true });
+    tallyVerificationResult(summary, { status: "UNKNOWN" });
+    expect(summary).toEqual({
+      verified: 2,
+      invalid: 1,
+      unknown: 1,
+      needsReview: 0,
+      notFound: 0,
+      creatorsDropped: 1,
+    });
+    expect(verificationOutcomeFromPayload({ emailIds: ["a"], outcome: summary })).toEqual(summary);
+  });
+});
+
+describe("job item outcomes", () => {
+  it("explains verify and duplicate import results", () => {
+    const verified = describeJobItem("VERIFY_EMAILS", {
+      id: "1",
+      externalKey: "e1",
+      status: "COMPLETED",
+      lastError: null,
+      creatorId: "c1",
+      result: { status: "INVALID", email: "a@b.com", rawStatus: "invalid", creatorDropped: true },
+    });
+    expect(verified.outcome).toBe("Rejected");
+    expect(verified.reason).toMatch(/invalid/i);
+    expect(verified.reason).toMatch(/dropped/i);
+
+    const dup = describeJobItem("IMPORT_CHANNELS", {
+      id: "2",
+      externalKey: "ch1",
+      status: "COMPLETED",
+      lastError: null,
+      creatorId: "c2",
+      result: { duplicate: true, input: { channelName: "Ada" } },
+    });
+    expect(dup.outcome).toBe("Duplicate skipped");
+    expect(dup.subject).toBe("Ada");
+  });
+});
+
 describe("website selection", () => {
   it("ignores social profiles and does not treat a link hub as the official site", () => {
     const links = extractUrls("https://instagram.com/creator https://linktr.ee/creator https://tools.example.com");
@@ -122,6 +176,35 @@ describe("optional providers", () => {
     await expect(provider.verify("a@b.com")).rejects.toThrow(/not configured/);
     expect(mapZeroBounceStatus("catch-all")).toBe("unknown");
     expect(mapNeverBounceResult("invalid")).toBe("invalid");
+    expect(mapInstantlyVerification("verified", false)).toBe("valid");
+    expect(mapInstantlyVerification("verified", true)).toBe("unknown");
+    expect(mapInstantlyVerification("invalid")).toBe("invalid");
+    expect(mapInstantlyVerification("pending")).toBe("unknown");
+  });
+
+  it("calls Instantly and polls while the verification is pending", async () => {
+    const calls: string[] = [];
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      calls.push(`${init?.method ?? "GET"} ${url}`);
+      if (url.endsWith("/email-verification") && init?.method === "POST") {
+        return new Response(JSON.stringify({ verification_status: "pending", catch_all: "pending" }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ verification_status: "verified", catch_all: false }), { status: 200 });
+    }) as typeof fetch;
+    const sleeps: number[] = [];
+    const provider = verificationProviderFromEnv(
+      { provider: "instantly", apiKey: "test-key" },
+      fetchImpl,
+      { sleep: async (ms) => { sleeps.push(ms); }, maxPolls: 3 },
+    );
+    expect(provider.configured).toBe(true);
+    const result = await provider.verify("ada@brand.com");
+    expect(result.outcome).toBe("valid");
+    expect(result.rawStatus).toContain("verified");
+    expect(calls[0]).toMatch(/^POST /);
+    expect(calls[1]).toMatch(/email-verification\/ada%40brand\.com$/);
+    expect(sleeps).toEqual([2000]);
   });
 
   it("reads only emails returned by a licensed domain search", () => {

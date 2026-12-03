@@ -1,11 +1,11 @@
 import { NextResponse } from "next/server";
-import { enforceRateLimit, jsonError, readJson, requireUser } from "@/lib/api";
+import { ApiError, enforceRateLimit, jsonError, readJson, requireUser } from "@/lib/api";
 import { audit } from "@/lib/audit";
 import { integrationStatus } from "@/lib/config";
 import { prisma } from "@/lib/db";
+import { pendingVerificationWhere } from "@/lib/email/pending";
 import { queueJob } from "@/lib/jobs/actions";
 import { verifySchema } from "@/lib/schemas";
-import { ApiError } from "@/lib/api";
 
 export async function POST(request: Request) {
   try {
@@ -15,23 +15,46 @@ export async function POST(request: Request) {
     if (!status.verification.configured) {
       throw new ApiError(
         503,
-        "Email verification is not configured. Set EMAIL_VERIFICATION_PROVIDER to zerobounce or neverbounce and provide EMAIL_VERIFICATION_API_KEY. No test emails are sent, and nothing was marked verified.",
+        "Email verification is not configured. Set EMAIL_VERIFICATION_PROVIDER to instantly, zerobounce, or neverbounce and provide EMAIL_VERIFICATION_API_KEY. No test emails are sent, and nothing was marked verified.",
       );
     }
     const input = verifySchema.parse(await readJson(request));
-    const emails = await prisma.emailContact.findMany({ where: { id: { in: input.emailIds } }, select: { id: true } });
-    if (emails.length === 0) throw new ApiError(404, "No email contacts were found");
+
+    let emailIds: string[];
+    if (input.scope === "PENDING") {
+      const rows = await prisma.emailContact.findMany({
+        where: pendingVerificationWhere,
+        select: { id: true },
+        orderBy: { discoveredAt: "desc" },
+        ...(input.limit ? { take: input.limit } : {}),
+      });
+      emailIds = rows.map((row) => row.id);
+    } else {
+      const requested = input.emailIds ?? [];
+      const emails = await prisma.emailContact.findMany({
+        where: { id: { in: requested } },
+        select: { id: true },
+      });
+      emailIds = emails.map((email) => email.id);
+    }
+
+    if (emailIds.length === 0) throw new ApiError(404, "No email contacts were found");
+
     const job = await prisma.processingJob.create({
       data: {
         type: "VERIFY_EMAILS",
-        name: `Verify ${emails.length} email${emails.length === 1 ? "" : "s"}`,
+        name: `Verify ${emailIds.length} email${emailIds.length === 1 ? "" : "s"}`,
         userId: user.id,
-        payload: { emailIds: emails.map((email) => email.id) },
-        totalRecords: emails.length,
+        payload: { emailIds },
+        totalRecords: emailIds.length,
       },
     });
     await queueJob(job.id);
-    await audit(user.id, "email.verify", "processingJob", job.id, { count: emails.length });
+    await audit(user.id, "email.verify", "processingJob", job.id, {
+      count: emailIds.length,
+      scope: input.scope ?? "SELECTED",
+      limit: input.limit ?? null,
+    });
     return NextResponse.json({ job }, { status: 202 });
   } catch (error) {
     return jsonError(error);
