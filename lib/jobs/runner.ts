@@ -2,6 +2,7 @@ import { unlink } from "node:fs/promises";
 import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
 import { runMatchIcpChannels } from "@/lib/icp/run";
+import { runBuildIcpCsv } from "@/lib/jobs/build-icp-csv";
 import { runDiscoverCreators, runEmailDiscovery } from "@/lib/jobs/discover";
 import { runExport } from "@/lib/jobs/export";
 import { runImport } from "@/lib/jobs/import";
@@ -65,6 +66,9 @@ export async function runProcessingJob(processingJobId: string) {
       return;
     case "PRUNE_INACTIVE_CHANNELS":
       await runPruneInactiveChannels(processingJobId);
+      return;
+    case "BUILD_ICP_CSV":
+      await runBuildIcpCsv(processingJobId);
       return;
     default:
       throw new Error(`Unknown job type: ${job.type}`);

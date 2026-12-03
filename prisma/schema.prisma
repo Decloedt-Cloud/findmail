@@ -92,6 +92,7 @@ enum JobType {
   EXPORT_RESULTS
   MATCH_ICP_CHANNELS
   PRUNE_INACTIVE_CHANNELS
+  BUILD_ICP_CSV
 }
 
 enum ExportScope {

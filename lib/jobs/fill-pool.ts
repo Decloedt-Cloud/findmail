@@ -31,7 +31,12 @@ export const SEARCH_CALL_GAP_MS = 5000;
 export const FILL_SEARCH_CALL_GAP_MS = 6000;
 const SEARCH_UNITS = 100;
 
-const BUSY_JOBS = ["DISCOVER_CREATORS", "MATCH_ICP_CHANNELS", "PRUNE_INACTIVE_CHANNELS"] as const;
+const BUSY_JOBS = [
+  "DISCOVER_CREATORS",
+  "MATCH_ICP_CHANNELS",
+  "PRUNE_INACTIVE_CHANNELS",
+  "BUILD_ICP_CSV",
+] as const;
 
 export type FillNiche = {
   id: string;

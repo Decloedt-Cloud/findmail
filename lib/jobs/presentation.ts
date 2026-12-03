@@ -36,6 +36,7 @@ const TYPE_LABELS: Record<string, string> = {
   EXPORT_RESULTS: "Export results",
   MATCH_ICP_CHANNELS: "Match ICP channels",
   PRUNE_INACTIVE_CHANNELS: "Prune inactive channels",
+  BUILD_ICP_CSV: "Build ICP import CSV",
 };
 
 const STATUS_LABELS: Record<string, string> = {
@@ -67,6 +68,8 @@ const HELP: Record<string, string> = {
     "Matched channels fit this brand ICP. Inspected is how many candidates were looked at during the run.",
   PRUNE_INACTIVE_CHANNELS:
     "This sweep refreshes activity from the YouTube uploads feed. Feed-unavailable channels are counted as skipped and kept — it does not delete creators. Open record details for examples.",
+  BUILD_ICP_CSV:
+    "Searches the taxonomy via Invidious (or YouTube), keeps PUBLIC 5k–1M channels not already in the catalog, writes a staged CSV, then queues an import. Cancel stops the build; rows already flushed stay on disk until the next run.",
 };
 
 export function jobTypeLabel(type: string) {
@@ -187,6 +190,15 @@ export function jobDetailStats(
         ],
         job.retryCount,
       );
+    case "BUILD_ICP_CSV":
+      return withRetries(
+        [
+          { label: "Channels in CSV", value: job.successCount, tone: "green" },
+          { label: "Candidates checked", value: job.processedRecords },
+          { label: "Lookup errors", value: job.failureCount, tone: job.failureCount ? "amber" : undefined },
+        ],
+        job.retryCount,
+      );
     default:
       return withRetries(
         [
@@ -231,6 +243,8 @@ export function jobListSummary(job: JobLike): string {
       return `${job.successCount} matched · ${job.processedRecords} inspected · ${job.failureCount} errors`;
     case "PRUNE_INACTIVE_CHANNELS":
       return `${job.processedRecords} scanned · ${job.failureCount} feed unavailable · open for details`;
+    case "BUILD_ICP_CSV":
+      return `${job.successCount} in CSV · ${job.processedRecords} checked · ${job.failureCount} lookup errors`;
     default:
       return `${job.successCount} succeeded · ${job.failureCount} errors · ${job.processedRecords} processed`;
   }

@@ -146,8 +146,8 @@ export function StagedImportsCard({ onPreview, pending, onPendingChange }: Props
       <CardHeader>
         <CardTitle>On the server</CardTitle>
         <CardDescription>
-          The hourly ICP cron shows live progress here while it builds. After a successful run it queues an import
-          (Processing jobs) and removes the CSV. Files left below are from{" "}
+          The ICP CSV build is a Processing job (Cancel there). Live progress also shows here. After a successful run
+          it queues an import and removes the CSV. Files left below are from{" "}
           <code className="text-xs">--no-import</code> or a failed queue — Preview then Import.
         </CardDescription>
       </CardHeader>

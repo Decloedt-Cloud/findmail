@@ -113,38 +113,28 @@ Exports use the columns `channel_name`, `channel_id`, `channel_url`, `country`, 
 
 ### Hourly ICP seed (server cron)
 
-On the findmail host (real `DATABASE_URL`, `INVIDIOUS_INSTANCE`, Redis + worker running), generate a CSV of PUBLIC 5k–1M channels that are not already in the catalog, then **queue an import automatically** (duplicate strategy SKIP). When the import job finishes, the staged CSV is deleted.
+On the findmail host (`DATABASE_URL`, `INVIDIOUS_INSTANCE`, Redis + **worker** running), the cron/CLI **queues a `BUILD_ICP_CSV` processing job**. The worker searches PUBLIC 5k–1M channels, writes the staged CSV, then queues `IMPORT_CHANNELS` (SKIP duplicates). Cancel the build from **Processing jobs**. When the import finishes, the staged CSV is deleted.
 
-On Docker Compose (production), run **inside the web container** so `DATABASE_URL` reaches `postgres:5432` and files land on the shared `findmail-data` volume:
+On Docker Compose, run the enqueue command inside `web` (same env/DB as the app). The **worker** container must share the Invidious Docker network (`invidious_default`) so lookups reach `http://invidious:3000`.
 
 ```bash
 cd /var/www/findmail
 docker compose exec -T web npm run csv:icp-import -- --source invidious
 ```
 
-Default Invidious pacing is **500ms** between calls (self-hosted). Public instances: add `--gap 1500` or set `ICP_INVIDIOUS_GAP_MS=1500`.
+Default Invidious pacing is **500ms** (self-hosted). Public instances: `--gap 1500` or `ICP_INVIDIOUS_GAP_MS=1500`.
 
-Hourly crontab (skips the tick if the previous run is still holding the lock):
+Hourly crontab (flock only avoids overlapping *enqueue* calls; a second call is a no-op while a build is already QUEUED/RUNNING):
 
 ```cron
 0 * * * * cd /var/www/findmail && /usr/bin/flock -n /tmp/findmail-icp-csv.lock docker compose exec -T web npm run csv:icp-import -- --source invidious >> /var/log/findmail-icp-csv.log 2>&1
 ```
 
-Pass `--no-import` to only write the staged file (visible under **Import CSV → On the server**) without queueing. Do not pass `--no-db` on the server. Without the DB the script exits instead of building a CSV full of duplicates.
+Pass `--no-import` to only stage the CSV (visible under **Import CSV → On the server**) without queueing the import.
 
-If the build finds **zero** ICP-band channels, it does **not** leave a header-only CSV (that broke Preview). Check `/var/log/findmail-icp-csv.log` for `No ICP-band rows` — usually Invidious rate limits, or every candidate was already in the catalog / out of the 5k–1M band.
+While the build runs: **Processing jobs** (Cancel + progress) and **On the server** (live progress card). After a successful auto-import the CSV is removed; a follow-up **Import channels** job appears.
 
-While the build runs, **Import CSV → On the server** shows live progress (search → enrich → queue). The UI polls every 2s. After a successful auto-import the CSV is removed and a Processing job appears; a short “import queued” summary stays on the card for up to an hour.
-
-If a manual run prints `Another ICP CSV build is already running` but nothing shows under **On the server** / Processing jobs, a leftover lock is blocking starts. The script clears dead-PID locks automatically; to force unlock:
-
-```bash
-docker compose exec -T web rm -f /app/data/staged-imports/.icp-import.lock /app/data/staged-imports/.icp-import.progress.json
-# or on the volume path used by your compose file, e.g.:
-# rm -f /var/www/findmail/data/staged-imports/.icp-import.lock
-```
-
-Then check the cron log (`/var/log/findmail-icp-csv.log`) and that the worker container is up (`docker compose ps`).
+If nothing starts: check the worker (`docker compose logs worker`), Redis, and `/var/log/findmail-icp-csv.log`. Apply the Prisma migration that adds `BUILD_ICP_CSV` before the first run.
 
 ## Data retention and backups
 
