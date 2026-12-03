@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
+import { ICP_MAX_SUBSCRIBERS, ICP_MIN_SUBSCRIBERS } from "@/lib/icp/audience";
 
 const UNUSABLE_EMAIL = ["INVALID", "NOT_FOUND"] as const;
 
@@ -22,6 +23,18 @@ export const USABLE_CONTACT: Prisma.CreatorWhereInput = {
     { AND: [{ twitterUrl: { not: null } }, { NOT: { twitterUrl: "" } }] },
     { AND: [{ tiktokUrl: { not: null } }, { NOT: { tiktokUrl: "" } }] },
   ],
+};
+
+/**
+ * Creators the ICP catalog can propose: public 5k–1M audience, channel ICP,
+ * and a reachable contact (email or social). Same bar as catalog reuse.
+ */
+export const MATCHABLE_FOR_ICP: Prisma.CreatorWhereInput = {
+  hidden: false,
+  subscriberVisibility: "PUBLIC",
+  subscriberCount: { gte: ICP_MIN_SUBSCRIBERS, lte: ICP_MAX_SUBSCRIBERS },
+  channelIcp: { not: Prisma.DbNull },
+  AND: [USABLE_CONTACT],
 };
 
 export function hasPublicContact(row: {

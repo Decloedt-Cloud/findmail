@@ -3,6 +3,7 @@ import path from "node:path";
 import readline from "node:readline";
 import { randomBytes } from "node:crypto";
 import { prisma } from "@/lib/db";
+import { invalidateCompanyLeadListCache } from "@/lib/company-leads/list";
 import { normalizeCompanyLeadRow, type NormalizedCompanyLead } from "@/lib/company-leads/normalize";
 import { parseCsvLine, zipCsvRow } from "@/lib/company-leads/parse-csv";
 import { pushSample, type PayloadSample } from "@/lib/jobs/item-outcome";
@@ -129,4 +130,5 @@ export async function runCompanyImport(jobId: string) {
       payload: { ...payload, samples },
     },
   });
+  invalidateCompanyLeadListCache();
 }

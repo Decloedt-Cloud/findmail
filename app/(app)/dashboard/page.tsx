@@ -26,7 +26,8 @@ type Overview = {
 
 const CARDS = [
   ["totalCreators", "Creators discovered"],
-  ["uniqueEmails", "Unique public emails"],
+  ["creatorsMatchable", "Matchable for ICP"],
+  ["creatorsNotMatchable", "Not matchable for ICP"],
   ["creatorsWithEmail", "Creators with an email"],
   ["emailsUnverified", "Emails not yet verified"],
   ["emailsVerified", "Verified (bounce / provider)"],

@@ -1,4 +1,6 @@
+import { MATCHABLE_FOR_ICP } from "@/lib/creators/contact";
 import { prisma } from "@/lib/db";
+import { ttlGet, ttlSet } from "@/lib/ttl-cache";
 
 type CountRow = { count: number };
 type DayRow = { day: Date; count: number };
@@ -13,15 +15,26 @@ type RangeRow = {
   from_1m: number;
 };
 
+const OVERVIEW_CACHE_KEY = "analytics:overview";
+const OVERVIEW_TTL_MS = 60_000;
+
 function num(value: unknown) {
   return Number(value ?? 0);
 }
 
 export async function analyticsOverview() {
+  const cached = ttlGet<Awaited<ReturnType<typeof loadAnalyticsOverview>>>(OVERVIEW_CACHE_KEY);
+  if (cached) return cached;
+  const overview = await loadAnalyticsOverview();
+  ttlSet(OVERVIEW_CACHE_KEY, overview, OVERVIEW_TTL_MS);
+  return overview;
+}
+
+async function loadAnalyticsOverview() {
   const since = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
   const [
     totalCreators,
-    uniqueEmailRows,
+    creatorsMatchable,
     creatorsWithEmail,
     unverified,
     verified,
@@ -39,12 +52,7 @@ export async function analyticsOverview() {
     companiesByState,
   ] = await Promise.all([
     prisma.creator.count({ where: { hidden: false } }),
-    prisma.$queryRaw<CountRow[]>`
-      SELECT COUNT(DISTINCT e."normalizedEmail")::int AS count
-      FROM "EmailContact" e
-      INNER JOIN "Creator" c ON c.id = e."creatorId"
-      WHERE c.hidden = false
-    `,
+    prisma.creator.count({ where: MATCHABLE_FOR_ICP }),
     prisma.creator.count({ where: { hidden: false, emails: { some: {} } } }),
     prisma.emailContact.count({
       where: {
@@ -110,7 +118,8 @@ export async function analyticsOverview() {
   return {
     cards: {
       totalCreators,
-      uniqueEmails: num(uniqueEmailRows[0]?.count),
+      creatorsMatchable,
+      creatorsNotMatchable: Math.max(0, totalCreators - creatorsMatchable),
       creatorsWithEmail,
       emailsUnverified: unverified,
       emailsVerified: verified,

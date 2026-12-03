@@ -541,6 +541,7 @@ model CompanyLead {
   @@index([sicName])
   @@index([mailingState])
   @@index([businessName])
+  @@index([businessName, id])
   @@index([importBatchId])
   @@map("company_leads")
 }
