@@ -4,6 +4,7 @@ import path from "node:path";
 import { NextResponse } from "next/server";
 import { ApiError, enforceRateLimit, jsonError, readJson, requireUser } from "@/lib/api";
 import { parseCsv, suggestMapping } from "@/lib/csv";
+import { getIcpBuildProgressForUi } from "@/lib/imports/icp-build-progress";
 import { listStagedImports, resolveStagedImport } from "@/lib/imports/staged";
 import { ensureDataDirs, paths } from "@/lib/paths";
 import { z } from "zod";
@@ -24,8 +25,11 @@ function decodeCsv(bytes: Buffer): string {
 export async function GET() {
   try {
     await requireUser();
-    const files = await listStagedImports();
-    return NextResponse.json({ files });
+    const [files, build] = await Promise.all([
+      listStagedImports(),
+      Promise.resolve(getIcpBuildProgressForUi()),
+    ]);
+    return NextResponse.json({ files, build });
   } catch (error) {
     return jsonError(error);
   }

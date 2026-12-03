@@ -23,11 +23,19 @@
  * every 25 kept rows so a late crash still leaves a usable file.
  */
 import "../lib/load-env";
-import { existsSync, mkdirSync, statSync, unlinkSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "fs";
 import path from "path";
 import { toCsv } from "../lib/csv";
 import { DISCOVERY_DOMAINS } from "../lib/discovery-catalog";
 import { ICP_MAX_SUBSCRIBERS, ICP_MIN_SUBSCRIBERS } from "../lib/icp/audience";
+import {
+  ICP_BUILD_LOCK_PATH,
+  ICP_BUILD_STALE_LOCK_MS,
+  patchIcpBuildProgress,
+  readIcpBuildProgress,
+  writeIcpBuildProgress,
+  type IcpBuildProgress,
+} from "../lib/imports/icp-build-progress";
 import { paths } from "../lib/paths";
 import {
   createYouTubeClient,
@@ -38,9 +46,8 @@ import {
 import { createInvidiousClient, invidiousInstance } from "../lib/youtube/invidious";
 
 const DEFAULT_OUT = path.join(paths.stagedImports, "icp-import.csv");
-const LOCK_PATH = path.join(paths.stagedImports, ".icp-import.lock");
-/** Drop a lock left by a crashed process after this age. */
-const STALE_LOCK_MS = 6 * 60 * 60 * 1000;
+const LOCK_PATH = ICP_BUILD_LOCK_PATH;
+const STALE_LOCK_MS = ICP_BUILD_STALE_LOCK_MS;
 
 /** One YouTube search phrase per taxonomy path (`lib/discovery-catalog.ts`). */
 const TAXONOMY_QUERIES = DISCOVERY_DOMAINS.map((domain) => domain.query);
@@ -133,42 +140,91 @@ function writeCsv(outPath: string, rows: unknown[][]) {
   );
 }
 
+function lockHolderAlive(lockPath: string): boolean {
+  try {
+    const firstLine = readFileSync(lockPath, "utf8").split(/\r?\n/)[0]?.trim() ?? "";
+    const pid = Number(firstLine);
+    if (!Number.isInteger(pid) || pid <= 0) return true;
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    const code = error && typeof error === "object" && "code" in error ? (error as { code: unknown }).code : null;
+    // ESRCH = no such process → stale. EPERM = alive but not ours → treat as held.
+    return code !== "ESRCH";
+  }
+}
+
 /** Process-local lock so two builds (cron + manual, or missing flock) do not race. */
-function acquireBuildLock(): (() => void) | null {
+function acquireBuildLock(): { release: () => void } | { blocked: string } {
   mkdirSync(paths.stagedImports, { recursive: true });
   if (existsSync(LOCK_PATH)) {
     try {
       const age = Date.now() - statSync(LOCK_PATH).mtimeMs;
-      if (age < STALE_LOCK_MS) return null;
+      const alive = lockHolderAlive(LOCK_PATH);
+      if (age < STALE_LOCK_MS && alive) {
+        const ageMin = Math.round(age / 60_000);
+        return {
+          blocked:
+            `Lock held at ${LOCK_PATH} (~${ageMin} min old, process still alive). ` +
+            `Wait for it to finish, or remove the file if you are sure nothing is building.`,
+        };
+      }
       unlinkSync(LOCK_PATH);
+      if (!alive) {
+        console.warn(`Removed stale ICP CSV lock (dead PID): ${LOCK_PATH}`);
+      } else {
+        console.warn(`Removed stale ICP CSV lock (>${STALE_LOCK_MS / 3_600_000}h): ${LOCK_PATH}`);
+      }
     } catch {
-      return null;
+      return { blocked: `Could not inspect lock at ${LOCK_PATH}.` };
     }
   }
   try {
     writeFileSync(LOCK_PATH, `${process.pid}\n${new Date().toISOString()}\n`, { flag: "wx" });
   } catch {
-    return null;
+    return {
+      blocked:
+        `Could not create lock at ${LOCK_PATH} (another build started at the same time). Retry in a moment.`,
+    };
   }
-  return () => {
-    try {
-      unlinkSync(LOCK_PATH);
-    } catch {
-      // already gone
-    }
+  return {
+    release: () => {
+      try {
+        unlinkSync(LOCK_PATH);
+      } catch {
+        // already gone
+      }
+    },
   };
 }
 
 async function main() {
-  const releaseLock = acquireBuildLock();
-  if (!releaseLock) {
-    console.error("Another ICP CSV build is already running. Exiting.");
+  const lock = acquireBuildLock();
+  if ("blocked" in lock) {
+    console.error(`Another ICP CSV build is already running. ${lock.blocked}`);
     process.exitCode = 0;
     return;
   }
+  const releaseLock = lock.release;
 
   try {
     await runBuild();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Build CSV failed.";
+    const existing = readIcpBuildProgress();
+    writeIcpBuildProgress({
+      status: "failed",
+      phase: "done",
+      source: existing?.source ?? "unknown",
+      startedAt: existing?.startedAt ?? new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      message,
+      search: existing?.search,
+      enrich: existing?.enrich,
+      rowCount: existing?.rowCount,
+    });
+    console.error(message);
+    process.exitCode = 1;
   } finally {
     releaseLock();
   }
@@ -186,6 +242,16 @@ async function runBuild() {
   const { client, label, invidious } = resolveClient();
   const gapMs = invidious ? INVIDIOUS_GAP_MS : YOUTUBE_GAP_MS;
 
+  let progress: IcpBuildProgress = {
+    status: "running",
+    phase: "starting",
+    source: label,
+    startedAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    message: "Starting ICP CSV build…",
+  };
+  writeIcpBuildProgress(progress);
+
   console.log(`Source: ${label}`);
   console.log(
     useTaxonomy
@@ -199,8 +265,15 @@ async function runBuild() {
     }
   }
 
+  progress = patchIcpBuildProgress(progress, {
+    phase: "search",
+    message: "Searching channels…",
+    search: { queriesDone: 0, queriesTotal: searchQueries.length, candidates: 0 },
+  });
+
   const candidateIds = new Set<string>();
-  for (const query of searchQueries) {
+  for (let qi = 0; qi < searchQueries.length; qi += 1) {
+    const query = searchQueries[qi]!;
     let pageToken: string | undefined;
     for (let page = 0; page < pages; page += 1) {
       try {
@@ -228,6 +301,15 @@ async function runBuild() {
       if (!pageToken) break;
     }
     console.log(`search "${query}" → ${candidateIds.size} unique candidates so far`);
+    progress = patchIcpBuildProgress(progress, {
+      phase: "search",
+      message: `Searching… ${qi + 1}/${searchQueries.length}`,
+      search: {
+        queriesDone: qi + 1,
+        queriesTotal: searchQueries.length,
+        candidates: candidateIds.size,
+      },
+    });
   }
 
   const ids = [...candidateIds];
@@ -252,6 +334,19 @@ async function runBuild() {
       : "Progress line every ~2s (no TTY — e.g. docker -T / cron). Drop -T for a live updating line.",
   );
 
+  progress = patchIcpBuildProgress(progress, {
+    phase: "enrich",
+    message: `Enriching ${ids.length} candidates…`,
+    enrich: {
+      done: 0,
+      total: ids.length,
+      inCsv: 0,
+      outOfBand: 0,
+      errors: 0,
+      pct: ids.length === 0 ? 100 : 0,
+    },
+  });
+
   const formatProgress = (done: number) => {
     const pct = ids.length === 0 ? 100 : Math.min(100, Math.round((done / ids.length) * 100));
     const elapsedMs = Date.now() - enrichStarted;
@@ -266,6 +361,22 @@ async function runBuild() {
     return `enrich ${done}/${ids.length} (${pct}%) · in CSV: ${rows.length} · out of band: ${outOfBand} · errors: ${failed} · ${eta}`;
   };
 
+  const publishUiProgress = (done: number) => {
+    const pct = ids.length === 0 ? 100 : Math.min(100, Math.round((done / ids.length) * 100));
+    progress = patchIcpBuildProgress(progress, {
+      phase: "enrich",
+      message: formatProgress(done),
+      enrich: {
+        done,
+        total: ids.length,
+        inCsv: rows.length,
+        outOfBand,
+        errors: failed,
+        pct,
+      },
+    });
+  };
+
   const logProgress = (done: number, force = false) => {
     const now = Date.now();
     const line = formatProgress(done);
@@ -276,11 +387,16 @@ async function runBuild() {
         process.stdout.write("\n");
         progressDirty = false;
       }
+      if (force || now - lastProgressLogMs >= PROGRESS_LOG_MS || done >= ids.length) {
+        lastProgressLogMs = now;
+        publishUiProgress(done);
+      }
       return;
     }
     if (!force && now - lastProgressLogMs < PROGRESS_LOG_MS && done < ids.length) return;
     lastProgressLogMs = now;
     console.log(line);
+    publishUiProgress(done);
   };
 
   /** Warn without smashing the live progress line. */
@@ -348,12 +464,30 @@ async function runBuild() {
     } catch {
       // ignore
     }
-    console.log(
-      `No ICP-band rows (out of band: ${outOfBand}, lookup errors: ${failed}) — removed empty staged CSV if present.`,
-    );
+    const emptyMsg = `No ICP-band rows (out of band: ${outOfBand}, lookup errors: ${failed}) — removed empty staged CSV if present.`;
+    console.log(emptyMsg);
+    patchIcpBuildProgress(progress, {
+      status: "empty",
+      phase: "done",
+      message: emptyMsg,
+      rowCount: 0,
+      enrich: {
+        done: ids.length,
+        total: ids.length,
+        inCsv: 0,
+        outOfBand,
+        errors: failed,
+        pct: 100,
+      },
+    });
     return;
   }
 
+  progress = patchIcpBuildProgress(progress, {
+    phase: "write",
+    message: `Writing ${rows.length} channels to CSV…`,
+    rowCount: rows.length,
+  });
   writeCsv(outPath, rows);
   console.log(
     `Wrote ${rows.length} ICP-band channels to CSV (out of band: ${outOfBand}, lookup errors: ${failed}) → ${outPath}`,
@@ -361,8 +495,20 @@ async function runBuild() {
 
   if (hasFlag("--no-import")) {
     console.log("Skipped auto-import (--no-import). Open Import CSV to preview the staged file.");
+    patchIcpBuildProgress(progress, {
+      status: "ready",
+      phase: "done",
+      message: `Wrote ${rows.length} rows — import skipped (--no-import). Preview under On the server.`,
+      rowCount: rows.length,
+    });
     return;
   }
+
+  progress = patchIcpBuildProgress(progress, {
+    phase: "queue",
+    message: `Queueing import of ${rows.length} rows…`,
+    rowCount: rows.length,
+  });
 
   const { queueStagedImport } = await import("../lib/imports/queue-staged");
   const { prisma } = await import("../lib/db");
@@ -370,17 +516,30 @@ async function runBuild() {
     const queued = await queueStagedImport(path.basename(outPath));
     if (!queued) {
       console.log("Staged CSV was empty after write — nothing to import.");
+      patchIcpBuildProgress(progress, {
+        status: "empty",
+        phase: "done",
+        message: "Staged CSV was empty after write — nothing to import.",
+        rowCount: 0,
+      });
       return;
     }
     console.log(
       `Queued import of ${queued.rowCount} rows → job ${queued.processingJobId} (CSV deleted when import finishes)`,
     );
+    patchIcpBuildProgress(progress, {
+      status: "queued",
+      phase: "done",
+      message: `Queued import of ${queued.rowCount} rows`,
+      rowCount: queued.rowCount,
+      queued: {
+        rowCount: queued.rowCount,
+        processingJobId: queued.processingJobId,
+      },
+    });
   } finally {
     await prisma.$disconnect().catch(() => undefined);
   }
 }
 
-main().catch((error: unknown) => {
-  console.error(error instanceof Error ? error.message : "Build CSV failed.");
-  process.exitCode = 1;
-});
+main();

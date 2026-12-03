@@ -132,6 +132,18 @@ Pass `--no-import` to only write the staged file (visible under **Import CSV →
 
 If the build finds **zero** ICP-band channels, it does **not** leave a header-only CSV (that broke Preview). Check `/var/log/findmail-icp-csv.log` for `No ICP-band rows` — usually Invidious rate limits, or every candidate was already in the catalog / out of the 5k–1M band.
 
+While the build runs, **Import CSV → On the server** shows live progress (search → enrich → queue). The UI polls every 2s. After a successful auto-import the CSV is removed and a Processing job appears; a short “import queued” summary stays on the card for up to an hour.
+
+If a manual run prints `Another ICP CSV build is already running` but nothing shows under **On the server** / Processing jobs, a leftover lock is blocking starts. The script clears dead-PID locks automatically; to force unlock:
+
+```bash
+docker compose exec -T web rm -f /app/data/staged-imports/.icp-import.lock /app/data/staged-imports/.icp-import.progress.json
+# or on the volume path used by your compose file, e.g.:
+# rm -f /var/www/findmail/data/staged-imports/.icp-import.lock
+```
+
+Then check the cron log (`/var/log/findmail-icp-csv.log`) and that the worker container is up (`docker compose ps`).
+
 ## Data retention and backups
 
 Administrators set export and creator retention under Settings. Creator retention of 0 keeps records until a person deletes them. The worker removes expired export files.
