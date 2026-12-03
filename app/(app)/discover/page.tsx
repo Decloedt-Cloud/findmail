@@ -14,13 +14,13 @@ import { formatAgo, formatNumber } from "@/lib/utils";
 import { estimateSearchQuota } from "@/lib/youtube/estimate";
 import type { CreatorRow } from "@/lib/types";
 
-const RESULT_COUNTS = [10, 25, 50, 100];
+const RESULT_COUNTS = [25, 50, 100, 200, 300];
 
 type SearchJob = { id: string; processingJobId: string | null; name: string; status: string; emailCount: number; creatorCount: number; createdAt: string };
 
 export default function DiscoverPage() {
   const [domainId, setDomainId] = useState("");
-  const [maxResults, setMaxResults] = useState(10);
+  const [maxResults, setMaxResults] = useState(50);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [country, setCountry] = useState("");
   const [minSubscribers, setMinSubscribers] = useState(String(MIN_CREATOR_SUBSCRIBERS));

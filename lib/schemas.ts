@@ -12,7 +12,7 @@ export const discoverySchema = z
     language: z.string().trim().min(2).max(12).optional(),
     minSubscribers: z.number().int().min(MIN_CREATOR_SUBSCRIBERS).max(MAX_CREATOR_SUBSCRIBERS).default(MIN_CREATOR_SUBSCRIBERS),
     maxSubscribers: z.number().int().min(MIN_CREATOR_SUBSCRIBERS).max(MAX_CREATOR_SUBSCRIBERS).optional(),
-    maxResults: z.number().int().min(1).max(200),
+    maxResults: z.number().int().min(1).max(300),
     requirePublicEmail: z.boolean().optional().default(false),
     recencyDays: z.number().int().min(1).max(3650).optional(),
   })
