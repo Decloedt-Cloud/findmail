@@ -37,6 +37,7 @@ async function main() {
 
   let updated = 0;
   let skipped = 0;
+  let unresolved = 0;
   let stopped = false;
   for (let index = 0; index < creators.length && !stopped; index += BATCH) {
     const batch = creators.slice(index, index + BATCH);
@@ -90,19 +91,28 @@ async function main() {
         .map((id) => details.get(id))
         .filter((video): video is YouTubeVideoDetails => Boolean(video));
       const activity = await selectRecentPublicVideosWithFormat(videos, aspectReader(client));
+      const longForm = activity.publishesLongForm ?? null;
+      const shorts = activity.publishesShorts ?? null;
+      // Nothing measurable: leave the row unmeasured rather than claim "neither".
+      // It is counted so a channel that never resolves is visible, not silently
+      // retried on every run.
+      if (longForm == null && shorts == null) {
+        unresolved += 1;
+        continue;
+      }
       await prisma.creator.update({
         where: { id: creator.id },
-        data: {
-          publishesLongForm: activity.publishesLongForm === true,
-          publishesShorts: activity.publishesShorts === true,
-        },
+        data: { publishesLongForm: longForm, publishesShorts: shorts },
       });
       updated += 1;
     }
     console.log(`progress ${Math.min(index + BATCH, creators.length)}/${creators.length}`);
   }
   if (stopped) console.log("stopped: YouTube quota reached. Run the script again to continue.");
-  console.log(`done: ${updated} updated, ${skipped} skipped`);
+  console.log(`done: ${updated} updated, ${skipped} skipped, ${unresolved} without a measurable duration`);
+  if (unresolved > 0) {
+    console.log("those rows stay NULL and are retried on the next run; raise UPLOADS or inspect the channel if the count does not drop");
+  }
 }
 
 main()

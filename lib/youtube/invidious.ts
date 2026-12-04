@@ -152,7 +152,10 @@ export class InvidiousClient {
         asRecord(body).error,
         `Invidious request failed (${response.status})`,
       );
-      const retryable = response.status === 429 || response.status >= 500;
+      // 429 is a burst and 503 a restarting instance: both clear by themselves.
+      // A 500 on a channel browse is YouTube refusing that page — replaying it
+      // costs 155s across the waits and returns the same 500, so it is final.
+      const retryable = response.status === 429 || response.status === 503;
       if (retryable && attempt < this.rateLimitWaitsMs.length) {
         logger.warn("invidious request limited", { status: response.status, attempt: attempt + 1 });
         await new Promise((resolve) => setTimeout(resolve, this.rateLimitWaitsMs[attempt]));
@@ -293,6 +296,8 @@ function mapSearchHit(row: unknown, type: "channel" | "video", publishedAfter?: 
     videoTitle: type === "video" ? text(record.title) : undefined,
     description: text(record.description),
     publishedAt: publishedAt ?? undefined,
+    // Channel hits carry `subCount`; the caller can filter without a browse.
+    subscriberCount: type === "channel" ? count(record.subCount) : null,
   };
 }
 

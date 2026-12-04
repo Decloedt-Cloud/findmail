@@ -182,7 +182,12 @@ export async function runBuildIcpCsv(jobId: string) {
       search: { queriesDone: 0, queriesTotal: searchQueries.length, candidates: 0 },
     });
 
-    const candidateIds = new Set<string>();
+    /**
+     * Channel id → subscribers as the search reported them (null when unknown).
+     * Invidious fills it in, so an out-of-band channel is dropped before the
+     * per-channel browse it would otherwise pay for.
+     */
+    const candidates = new Map<string, number | null>();
     for (let qi = 0; qi < searchQueries.length; qi += 1) {
       await throwIfCancelled(jobId);
       const query = searchQueries[qi]!;
@@ -200,7 +205,9 @@ export async function runBuildIcpCsv(jobId: string) {
           });
           for (const item of result.items) {
             if (existing.has(item.channelId)) continue;
-            candidateIds.add(item.channelId);
+            const known = candidates.get(item.channelId);
+            // Keep a count already learned; a later query may omit it.
+            if (known == null) candidates.set(item.channelId, item.subscriberCount ?? null);
           }
           pageToken = result.nextPageToken;
         } catch (error) {
@@ -222,7 +229,7 @@ export async function runBuildIcpCsv(jobId: string) {
         search: {
           queriesDone: qi + 1,
           queriesTotal: searchQueries.length,
-          candidates: candidateIds.size,
+          candidates: candidates.size,
         },
       });
       // Search phase: progress 0–40%
@@ -239,7 +246,7 @@ export async function runBuildIcpCsv(jobId: string) {
     }
 
     await throwIfCancelled(jobId);
-    const ids = [...candidateIds];
+    const ids = [...candidates.keys()];
     const rows: unknown[][] = [];
     const seen = new Set<string>();
     let failed = 0;
@@ -322,6 +329,22 @@ export async function runBuildIcpCsv(jobId: string) {
       const id = ids[i]!;
       const batch = invidious ? [id] : ids.slice(i, i + 50);
       if (!invidious && i % 50 !== 0) continue;
+
+      // The search already reported this channel outside the band: drop it now
+      // instead of paying a browse for a row the subscriber check would discard.
+      // Only Invidious reports the count, and there each id is its own batch —
+      // so skipping a row can never drop a batch-mate with it.
+      if (invidious) {
+        const knownSubscribers = candidates.get(id);
+        if (
+          knownSubscribers != null &&
+          !matchesSubscriberRange("PUBLIC", knownSubscribers, ICP_MIN_SUBSCRIBERS, ICP_MAX_SUBSCRIBERS)
+        ) {
+          outOfBand += 1;
+          await publish(Math.min(i + batch.length, ids.length));
+          continue;
+        }
+      }
 
       let channels: YouTubeChannel[] = [];
       try {

@@ -103,6 +103,40 @@ describe("invidious catalog", () => {
     expect(calls).toBe(2);
   });
 
+  it("reports the subscriber count on a channel search hit", async () => {
+    const client = createInvidiousClient(
+      "https://invidious.example",
+      jsonFetch({
+        "/api/v1/search": [
+          { type: "channel", author: "Ada", authorId: "UCada", subCount: 12_000 },
+          { type: "channel", author: "Hidden", authorId: "UChidden" },
+        ],
+      }),
+      [],
+      { readCountry: false },
+    );
+    const page = await client.search({ query: "cars", type: "channel", maxResults: 10 });
+    expect(page.items[0]?.subscriberCount).toBe(12_000);
+    // A channel that hides its count stays null, so the caller cannot filter it out.
+    expect(page.items[1]?.subscriberCount).toBeNull();
+  });
+
+  it("does not replay a channel browse that answered 500", async () => {
+    let calls = 0;
+    const client = createInvidiousClient(
+      "https://invidious.example",
+      async () => {
+        calls += 1;
+        return { ok: false, status: 500, json: async () => ({ error: "Youtube API returned status code 500" }) };
+      },
+      [0, 0, 0],
+      { readCountry: false },
+    );
+    await expect(client.listChannels(["UCgone"])).rejects.toMatchObject({ status: 500 });
+    // A 500 is a refusal of that page, not a burst: one attempt, not four.
+    expect(calls).toBe(1);
+  });
+
   it("resolves a handle and a video to a channel", async () => {
     const client = createInvidiousClient(
       "https://invidious.example",

@@ -10,6 +10,12 @@ export type YouTubeSearchItem = {
   videoTitle?: string;
   description: string;
   publishedAt?: string;
+  /**
+   * Subscribers, when the search itself reports them (Invidious does; the Data
+   * API search does not). Lets a caller drop an out-of-band channel before
+   * paying a separate channel read for a row it would discard.
+   */
+  subscriberCount?: number | null;
 };
 
 export type YouTubeSearchPage = {
