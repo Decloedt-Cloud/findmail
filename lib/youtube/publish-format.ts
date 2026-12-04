@@ -61,7 +61,9 @@ export function aspectReader(client: { readAspect?: AspectReader } | null | unde
  * `selectRecentPublicVideos` plus the frame check, on the retained videos only.
  *
  * The average, the retention and the activity date are unchanged: this adds one
- * thumbnail read per retained video (at most ten), never a read per upload.
+ * thumbnail read for a retained video **only when the duration leaves the
+ * question open** — a 20-minute upload is long form whatever its frame, so it is
+ * never probed. Never more than ten reads, and almost always fewer.
  * Without a reader — or when every probe misses — the duration-only verdict
  * stands exactly as before.
  */
@@ -74,11 +76,19 @@ export async function selectRecentPublicVideosWithFormat(
   if (!readAspect || activity.retained.length === 0) return activity;
 
   const durationById = new Map(videos.map((video) => [video.id, durationSeconds(video.duration)]));
-  const aspects = await mapLimit(activity.retained, ASPECT_CONCURRENCY, (video) =>
+  // Above the ceiling the frame cannot change the verdict: skip those reads.
+  const candidates = activity.retained.filter((video) => {
+    const seconds = durationById.get(video.id) ?? null;
+    return seconds == null || seconds <= SHORTS_MAX_SECONDS;
+  });
+  const aspects = await mapLimit(candidates, ASPECT_CONCURRENCY, (video) =>
     readAspect(video.id).catch(() => null),
   );
+  const probed = new Map(candidates.map((video, index) => [video.id, aspects[index] ?? null]));
   const formats = activity.retained
-    .map((video, index) => classifyPublishFormat(durationById.get(video.id) ?? null, aspects[index] ?? null))
+    .map((video) =>
+      classifyPublishFormat(durationById.get(video.id) ?? null, probed.get(video.id) ?? null),
+    )
     .filter((format): format is PublishFormat => format != null);
   if (formats.length === 0) return activity;
 

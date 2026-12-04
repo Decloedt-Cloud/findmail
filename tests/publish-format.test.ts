@@ -172,6 +172,30 @@ describe("selectRecentPublicVideosWithFormat", () => {
     expect(readAspect).toHaveBeenCalledTimes(10);
   });
 
+  it("skips the frame read when the duration already settles the format", async () => {
+    const uploads = [
+      video({ id: "long1", duration: "PT20M", viewCount: 100 }),
+      video({ id: "long2", duration: "PT4M", viewCount: 200 }),
+      video({ id: "short1", duration: "PT1M", viewCount: 300 }),
+    ];
+    const readAspect = vi.fn(async () => "vertical" as const);
+    const result = await selectRecentPublicVideosWithFormat(uploads, readAspect);
+
+    // Only the one-minute video needs its frame; the two others are long form already.
+    expect(readAspect).toHaveBeenCalledTimes(1);
+    expect(readAspect).toHaveBeenCalledWith("short1");
+    expect(result.publishesShorts).toBe(true);
+    expect(result.publishesLongForm).toBe(true);
+
+    // A sample made only of long uploads costs no thumbnail read at all.
+    const allLong = vi.fn(async () => "vertical" as const);
+    await selectRecentPublicVideosWithFormat(
+      [video({ id: "l1", duration: "PT30M" }), video({ id: "l2", duration: "PT8M" })],
+      allLong,
+    );
+    expect(allLong).not.toHaveBeenCalled();
+  });
+
   it("keeps the average, the sample and the date untouched", async () => {
     const uploads = [
       video({ id: "a", publishedAt: "2026-01-01T00:00:00Z", duration: "PT1M", viewCount: 100 }),
