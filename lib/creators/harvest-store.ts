@@ -13,6 +13,13 @@ import type { CatalogClient, YouTubeChannel } from "@/lib/youtube/client";
 import type { DiscoveredChannel } from "@/lib/youtube/discovery";
 
 /**
+ * Comment reads spent per harvested channel. Every read is one Invidious
+ * request, and a slice stores up to forty channels: four keeps the language
+ * signal without turning a 12-minute run into a comment crawl.
+ */
+const HARVEST_COMMENT_VIDEOS = 4;
+
+/**
  * Store one harvested channel straight into the catalog.
  *
  * The ICP harvest used to write a CSV and queue an import that re-read it. This
@@ -101,7 +108,9 @@ export async function storeHarvestedChannel(
   }
 
   try {
-    await fillMissingMatchCriteria(client, saved.creator.id, discovered.id, null);
+    await fillMissingMatchCriteria(client, saved.creator.id, discovered.id, null, {
+      commentVideos: HARVEST_COMMENT_VIDEOS,
+    });
   } catch (error) {
     // Language and view stats can wait for matching; the channel itself is stored.
     logger.warn("harvest match criteria skipped", {

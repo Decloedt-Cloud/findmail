@@ -157,7 +157,7 @@ export async function readSpokenLanguage(
   client: CatalogClient,
   youtubeChannelId: string,
   stop?: Stop,
-  options?: { comments?: boolean; uploadSample?: number },
+  options?: { comments?: boolean; uploadSample?: number; commentVideos?: number },
 ): Promise<SpokenLanguageRead> {
   const empty = {
     language: null,
@@ -188,10 +188,13 @@ export async function readSpokenLanguage(
     posts.push({ id: "", title: "", description: channel.description, creatorComments: [], about: true });
   }
   if (options?.comments !== false) {
+    /* Every comment read is one request, so the cap belongs to the caller: the
+       harvest keeps it at a handful, an import can afford the full sample. */
+    const commentVideos = Math.max(1, options?.commentVideos ?? CREATOR_COMMENT_VIDEOS);
     let fetched = 0;
     for (const post of posts) {
       if (stop) await stop();
-      if (!post.id || fetched >= CREATOR_COMMENT_VIDEOS) break;
+      if (!post.id || fetched >= commentVideos) break;
       post.creatorComments = await client.listCommentTexts(post.id);
       fetched += 1;
     }

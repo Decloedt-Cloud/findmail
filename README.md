@@ -116,7 +116,7 @@ Exports use the columns `channel_name`, `channel_id`, `channel_url`, `country`, 
 The worker never stops filling the ICP catalog. Every **10 minutes** it queues one `HARVEST_ICP_CHANNELS` job, which:
 
 1. takes the **taxonomy slice that waited longest** (one domain × one country out of ~100 domains and 14 markets, so every pair is visited before any is repeated),
-2. searches that slice through **Invidious** — the YouTube Data API quota is never spent,
+2. searches that slice **by video** through **Invidious** — the YouTube Data API quota is never spent — with the market's own wording first (`lib/youtube/market-aliases.ts`: `mode` in DE, `moda` in IT, `finanças pessoais` in PT…), and keeps the **authoring channels** of the hits, so the candidates are creators who publish about the topic rather than shops named "… Streetwear",
 3. keeps PUBLIC 5k–1M channels **placed in that market** — the About country first, then the places the channel names in its description and upload titles (`resolveHarvestCountry`, the same two evidences `matchesSearchCountry` uses),
 4. crawls each one for a **public contact** (email or social profile),
 5. writes it **straight to PostgreSQL** — channel, ICP, domain, contact, embedding, language/view criteria.
@@ -127,9 +127,13 @@ Bounds, so the instance is never hammered:
 
 - **40 channels per run**, **3 search pages per run**, **12-minute run cap** — the next tick takes another slice.
 - **600 ms** between Invidious calls (`HARVEST_GAP_MS`), the same crawl pacing as Discover.
+- Every drop is logged with its reason (`subscriber-band`, `declared-country`, `no-contact`, `auto-topic`) and the run records the funnel: `2 kept · 24 browsed · 9 outside 5k–1M · 3 wrong country · 8 no contact · 2 already in the catalog`.
 - On **429 / 503** the run stops, records a **20-minute cooldown**, and the next runs stay queued-free until it passes.
 - The harvest **yields** while a Discover search or an ICP match is running: a person's job goes first.
 - The run is cancelable from **Processing jobs**; the slice is retried next cycle because a cancelled run does not count as read.
+- **Market wording** comes from `lib/youtube/market-aliases.ts`: each listed market carries its `relevanceLanguage` and the local translation of the taxonomy query. Discover uses the same table, so the two paths search the same way. A market that is not listed falls back to the English phrase; adding one is a data edit, not a code change.
+- **Comments are read through Invidious too.** `listCommentTexts` calls `/api/v1/comments/<videoId>` and keeps only what the **creator** wrote (matched on `authorId`, never the audience's), the same signal the Data API path uses. It costs one request per video, so the harvest caps it at **4 videos per channel** while a single import can afford the full 30. An instance with comments disabled answers 404/500 and the read simply falls back to titles and descriptions; a 429/503 still stops the slice.
+- **Country is still read from declarations, descriptions and titles**, never comments: a creator's own replies rarely name their country, so they buy nothing there and would contradict the "4 requests" budget.
 
 Progress shows in **Processing jobs**, on the **Dashboard** card, and under **Import CSV → On the server**.
 

@@ -1,3 +1,5 @@
+import { marketSearch } from "@/lib/youtube/market-aliases";
+
 const STOP_WORDS = new Set([
   "et", "and", "de", "the", "des", "du", "la", "le", "les", "un", "une",
   "of", "for", "a", "an", "ou", "or", "en", "au", "aux", "d", "l", "y",
@@ -29,42 +31,6 @@ const QUERY_ALIASES: Record<string, string[]> = {
   sustainability: ["environment"],
 };
 
-const FR_QUERY_ALIASES: Record<string, string[]> = {
-  business: ["entrepreneur", "entreprise", "entrepreneuriat"],
-  entrepreneur: ["entreprise", "entrepreneuriat"],
-  entreprise: ["entrepreneur", "entrepreneuriat"],
-  tech: ["technologie"],
-  technology: ["technologie"],
-  food: ["cuisine", "recette"],
-  cooking: ["cuisine", "recette"],
-  beauty: ["beauté", "maquillage"],
-  makeup: ["beauté", "maquillage"],
-  fitness: ["musculation"],
-  workout: ["musculation"],
-  fintech: ["néobanque", "banque en ligne"],
-  fashion: ["mode"],
-  skincare: ["beauté"],
-  software: ["logiciel"],
-  wellness: ["santé"],
-  "home decor": ["décoration"],
-  travel: ["voyage"],
-  finance: ["bourse"],
-  education: ["éducation"],
-  entertainment: ["divertissement"],
-  gaming: ["jeu vidéo"],
-  cars: ["voiture"],
-  pets: ["animaux"],
-  parenting: ["parentalité"],
-  ecommerce: ["boutique en ligne"],
-  nonprofit: ["bénévolat"],
-  "real estate": ["immobilier"],
-  crypto: ["cryptomonnaie"],
-  photography: ["photographie"],
-  music: ["musique"],
-  diy: ["bricolage"],
-  sustainability: ["écologie"],
-};
-
 export function matchTerms(keyword: string) {
   const trimmed = keyword.trim();
   if (!trimmed) return [];
@@ -77,12 +43,12 @@ export function matchTerms(keyword: string) {
 
 export function searchQueries(keyword: string, country: string) {
   const queries = [...matchTerms(keyword)];
-  const french = country.toUpperCase() === "FR";
+  /* Local wording first: a slice in Italy should not spend its search calls on
+     an English phrase YouTube answers with US/UK channels. */
+  const market = marketSearch(country);
   for (const base of [...queries]) {
-    const aliases = [
-      ...(QUERY_ALIASES[base.toLowerCase()] ?? []),
-      ...(french ? FR_QUERY_ALIASES[base.toLowerCase()] ?? [] : []),
-    ];
+    const key = base.toLowerCase();
+    const aliases = [...(QUERY_ALIASES[key] ?? []), ...(market?.aliases[key] ?? [])];
     for (const alias of aliases) {
       if (!queries.some((query) => query.toLowerCase() === alias.toLowerCase())) queries.push(alias);
     }
@@ -92,4 +58,27 @@ export function searchQueries(keyword: string, country: string) {
 
 export function reuseLimit(maxResults: number) {
   return Math.floor(Math.max(0, maxResults) / 2);
+}
+
+/**
+ * The calls a slice should spend, in order: the market's own wording first (the
+ * English phrase answers with US/UK channels), then the English phrase, then the
+ * English aliases. Deduplicated case-insensitively.
+ */
+export function searchTerms(keyword: string, country: string): string[] {
+  const ordered: string[] = [];
+  const push = (value: string) => {
+    const term = value.trim();
+    if (!term) return;
+    if (ordered.some((seen) => seen.toLowerCase() === term.toLowerCase())) return;
+    ordered.push(term);
+  };
+  for (const term of marketSearch(country)?.aliases[keyword.trim().toLowerCase()] ?? []) push(term);
+  for (const term of searchQueries(keyword, country)) push(term);
+  return ordered;
+}
+
+/** relevanceLanguage the market publishes in, when the taxonomy knows it. */
+export function searchLanguage(country: string | null | undefined): string | undefined {
+  return marketSearch(country)?.language;
 }

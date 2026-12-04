@@ -11,7 +11,7 @@ import {
 } from "@/lib/youtube/client";
 import { logger } from "@/lib/logger";
 import { audienceSearchPasses } from "@/lib/youtube/audience";
-import { matchTerms, searchQueries } from "@/lib/youtube/terms";
+import { matchTerms, searchLanguage, searchQueries } from "@/lib/youtube/terms";
 import { AVERAGE_VIEWS_METHOD, fitViewCount } from "@/lib/youtube/metrics";
 import { aspectReader, selectRecentPublicVideosWithFormat } from "@/lib/youtube/publish-format";
 import { MAX_CREATOR_SUBSCRIBERS } from "@/lib/constants";
@@ -302,7 +302,7 @@ export async function discoverYouTubeChannels(
                 type: pass.type,
                 order: pass.order,
                 regionCode: country || undefined,
-                relevanceLanguage: query.language || (country === "FR" ? "fr" : undefined),
+                relevanceLanguage: query.language || searchLanguage(country),
                 publishedAfter: pass.type === "video" ? publishedAfter : undefined,
                 pageToken,
                 maxResults: 50,

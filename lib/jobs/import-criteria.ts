@@ -65,12 +65,17 @@ export function matchCriteriaPatch(spoken: SpokenLanguageRead, languageDue: bool
 /**
  * Reads a channel once when language, views, format, or recent videos are missing.
  * A channel whose language is already current is read without comments.
+ *
+ * `commentVideos` caps how many videos are asked for the creator's own comments.
+ * Every comment read is one request, so a bulk path (the ICP harvest, forty
+ * channels per run) passes a small number; a person's import keeps the default.
  */
 export async function fillMissingMatchCriteria(
   client: CatalogClient,
   creatorId: string,
   youtubeChannelId: string,
   stored: StoredMatchCriteria | null,
+  options?: { commentVideos?: number },
 ) {
   if (!needsMatchRead(stored)) return;
   const languageDue = stored == null || stored.languageCheckedAt == null || stored.languageReadVersion < LANGUAGE_READ_VERSION;
@@ -78,7 +83,11 @@ export async function fillMissingMatchCriteria(
     client,
     youtubeChannelId,
     undefined,
-    languageDue ? undefined : { comments: false, uploadSample: STATS_SAMPLE },
+    languageDue
+      ? options?.commentVideos != null
+        ? { commentVideos: options.commentVideos }
+        : undefined
+      : { comments: false, uploadSample: STATS_SAMPLE },
   );
   const data = matchCriteriaPatch(spoken, languageDue);
   if (!data) return;

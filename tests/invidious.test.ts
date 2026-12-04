@@ -137,6 +137,63 @@ describe("invidious catalog", () => {
     expect(calls).toBe(1);
   });
 
+  it("keeps only the comments the creator wrote, and skips an unmapped video", async () => {
+    const requested: string[] = [];
+    const client = createInvidiousClient(
+      "https://invidious.example",
+      async (url) => {
+        const path = decodeURIComponent(new URL(url).pathname);
+        requested.push(path);
+        if (path === "/api/v1/channels/UCada/videos") {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ videos: [{ videoId: "vid1", title: "A public video", published: 1_700_000_000 }] }),
+          };
+        }
+        if (path === "/api/v1/comments/vid1") {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              comments: [
+                { author: "Viewer", authorId: "UCviewer", content: "Great video, hello from Paris" },
+                { author: "Ada", authorId: "UCada", content: "Merci beaucoup, à bientôt !" },
+                { author: "Ada", authorId: "UCada", content: "   " },
+              ],
+            }),
+          };
+        }
+        return { ok: false, status: 404, json: async () => ({ error: "missing" }) };
+      },
+      [0],
+      { readCountry: false },
+    );
+    await client.listUploads("iv:UCada", 5);
+    expect(await client.listCommentTexts("vid1")).toEqual(["Merci beaucoup, à bientôt !"]);
+    /* A video the client never saw has no author to compare against: no request. */
+    const before = requested.length;
+    expect(await client.listCommentTexts("unknown")).toEqual([]);
+    expect(requested.length).toBe(before);
+  });
+
+  it("treats a disabled comment section as a missing signal, not a failure", async () => {
+    const client = createInvidiousClient(
+      "https://invidious.example",
+      async (url) => {
+        const path = decodeURIComponent(new URL(url).pathname);
+        if (path === "/api/v1/channels/UCada/videos") {
+          return { ok: true, status: 200, json: async () => ({ videos: [{ videoId: "vid1", title: "A public video" }] }) };
+        }
+        return { ok: false, status: 500, json: async () => ({ error: "Comments are disabled" }) };
+      },
+      [0],
+      { readCountry: false },
+    );
+    await client.listUploads("iv:UCada", 5);
+    expect(await client.listCommentTexts("vid1")).toEqual([]);
+  });
+
   it("resolves a handle and a video to a channel", async () => {
     const client = createInvidiousClient(
       "https://invidious.example",

@@ -30,6 +30,10 @@ function text(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
+function rows(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : [];
+}
+
 /** Invidious sometimes returns an HTML troubleshooting blurb in `error`. */
 function plainApiMessage(value: unknown, fallback: string) {
   const raw = text(value);
@@ -110,6 +114,11 @@ export class InvidiousClient {
    */
   readonly omitsDeclaredCountry = true;
   private readonly videos = new Map<string, YouTubeVideoDetails>();
+  /**
+   * Which channel each video belongs to. A comment read needs it to keep only
+   * what the creator wrote; the video row itself carries no author id.
+   */
+  private readonly videoChannel = new Map<string, string>();
 
   constructor(
     private readonly origin: string,
@@ -220,7 +229,10 @@ export class InvidiousClient {
       const body = await this.get(`/api/v1/channels/${encodeURIComponent(id)}`);
       const channel = mapChannel(body);
       if (channel) channels.push(await this.withCountry(channel));
-      for (const video of videoRows(asRecord(body).latestVideos)) this.videos.set(video.id, video);
+      for (const video of videoRows(asRecord(body).latestVideos)) {
+        this.videos.set(video.id, video);
+        this.videoChannel.set(video.id, id);
+      }
     }
     return channels;
   }
@@ -232,7 +244,10 @@ export class InvidiousClient {
       sort_by: "newest",
     });
     const videos = videoRows(asRecord(body).videos ?? body).slice(0, maxResults);
-    for (const video of videos) this.videos.set(video.id, video);
+    for (const video of videos) {
+      this.videos.set(video.id, video);
+      this.videoChannel.set(video.id, channelId);
+    }
     return videos.map((video) => ({
       videoId: video.id,
       title: video.title,
@@ -258,16 +273,44 @@ export class InvidiousClient {
     if (!id) return null;
     try {
       const body = await this.get(`/api/v1/videos/${encodeURIComponent(id)}`);
-      return text(asRecord(body).authorId) || null;
+      const authorId = text(asRecord(body).authorId) || null;
+      if (authorId) this.videoChannel.set(id, authorId);
+      return authorId;
     } catch (error) {
       if (error instanceof YouTubeApiError && error.status === 404) return null;
       throw error;
     }
   }
 
-  /** Creator comments are not on this API. Language is read from titles and descriptions. */
-  async listCommentTexts(_videoId: string, _maxResults = 20): Promise<string[]> {
-    return [];
+  /**
+   * What the creator wrote under one of its videos. Invidious returns the whole
+   * thread, so the author id is what separates the creator's own replies from
+   * the audience's. One request per video, and only for a video already seen.
+   */
+  async listCommentTexts(videoId: string, maxResults = 20): Promise<string[]> {
+    const id = videoId.trim();
+    const channelId = this.videoChannel.get(id);
+    if (!id || !channelId) return [];
+    const limit = Math.min(20, Math.max(1, maxResults));
+    let body: unknown;
+    try {
+      body = await this.get(`/api/v1/comments/${encodeURIComponent(id)}`);
+    } catch (error) {
+      /* A public instance without comments answers 404 or 500. That is a missing
+         signal, not a failed read: language still comes from titles, descriptions
+         and About. A rate limit is rethrown so the caller can cool down. */
+      if (error instanceof YouTubeApiError && (error.status === 429 || error.status === 503)) throw error;
+      return [];
+    }
+    const texts: string[] = [];
+    for (const row of rows(asRecord(body).comments)) {
+      const comment = asRecord(row);
+      if (text(comment.authorId) !== channelId) continue;
+      const content = text(comment.content).trim();
+      if (content) texts.push(content);
+      if (texts.length >= limit) break;
+    }
+    return texts;
   }
 
   async listVideos(ids: string[]) {
@@ -282,6 +325,8 @@ export class InvidiousClient {
       const video = mapVideo(body);
       if (!video) continue;
       this.videos.set(video.id, video);
+      const authorId = text(asRecord(body).authorId);
+      if (authorId) this.videoChannel.set(video.id, authorId);
       videos.push(video);
     }
     return videos;

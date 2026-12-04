@@ -4,6 +4,7 @@ import { resolveHarvestCountry } from "@/lib/creators/harvest-country";
 import { hasUsableContact, probeContact } from "@/lib/creators/contact-probe";
 import { prisma } from "@/lib/db";
 import { ICP_MAX_SUBSCRIBERS, ICP_MIN_SUBSCRIBERS } from "@/lib/icp/audience";
+import { publishedAfterIso } from "@/lib/icp/queries";
 import { JobCancelled, isCancelled, markRunning, throwIfCancelled } from "@/lib/jobs/progress";
 import { enqueueProcessingJob } from "@/lib/jobs/queue";
 import { selectHarvestTarget, type HarvestHistoryEntry } from "@/lib/jobs/harvest-slice";
@@ -17,6 +18,8 @@ import {
   type YouTubeChannel,
 } from "@/lib/youtube/client";
 import { isAutoTopicChannel } from "@/lib/youtube/discovery";
+import { audienceSearchPasses } from "@/lib/youtube/audience";
+import { searchLanguage, searchTerms } from "@/lib/youtube/terms";
 import { createInvidiousClient, invidiousInstance } from "@/lib/youtube/invidious";
 
 /**
@@ -306,23 +309,42 @@ export async function runHarvestIcp(jobId: string) {
     /* A few rejected counts, so the log says *how far* off the band was instead
        of only how many were rejected. */
     const rejectedCounts: number[] = [];
-    let pageToken: string | undefined;
-    for (let page = 0; page < payload.pages; page += 1) {
+    let videosSeen = 0;
+    /* Same two decisions Discover makes, so the two paths surface the same kind
+       of channel: which pass suits a 5k–1M audience, and which local aliases the
+       market searches with (`mode` in FR). A channel-name search would match
+       shops called "… Streetwear" with 46 subscribers. */
+    const passes = audienceSearchPasses(ICP_MIN_SUBSCRIBERS, ICP_MAX_SUBSCRIBERS);
+    const terms = searchTerms(domain.query, country);
+    const language = searchLanguage(country);
+    const publishedAfter = publishedAfterIso();
+    const pageTokens = new Map<string, string | undefined>();
+    const searches: Array<{ term: string; pass: (typeof passes)[number] }> = [];
+    for (let call = 0; call < payload.pages; call += 1) {
+      const pass = passes[call % passes.length]!;
+      const term = terms[Math.floor(call / passes.length) % terms.length]!;
+      searches.push({ term, pass });
+    }
+
+    for (const search of searches) {
       await throwIfCancelled(jobId);
+      const key = `${search.term}|${search.pass.type}|${search.pass.order ?? "relevance"}`;
       let result;
       try {
         result = await client.search({
-          query: domain.query,
-          type: "channel",
+          query: search.term,
+          type: search.pass.type,
+          order: search.pass.order,
           regionCode: country,
+          relevanceLanguage: language,
+          publishedAfter: search.pass.type === "video" ? publishedAfter : undefined,
           maxResults: 50,
-          pageToken,
-          order: "relevance",
+          pageToken: pageTokens.get(key),
         });
       } catch (error) {
         if (isRetryable(error)) {
           rateLimited = true;
-          logger.warn("harvest search rate limited", { jobId, page: page + 1 });
+          logger.warn("harvest search rate limited", { jobId, term: search.term, type: search.pass.type });
           break;
         }
         throw error;
@@ -330,13 +352,14 @@ export async function runHarvestIcp(jobId: string) {
 
       for (const item of result.items) {
         if (!item.channelId) continue;
+        videosSeen += 1;
         if (candidates.has(item.channelId)) continue;
         if (existing.has(item.channelId)) {
           live.duplicates += 1;
           continue;
         }
-        /* Invidious reports the count on the hit: drop an out-of-band channel
-           before paying its About-page browse. */
+        /* A channel hit carries its count; a video hit does not, so the band is
+           checked after the browse below. */
         const known = item.subscriberCount ?? null;
         if (
           known != null &&
@@ -355,8 +378,8 @@ export async function runHarvestIcp(jobId: string) {
       await publish(true);
 
       if (rateLimited) break;
-      pageToken = result.nextPageToken;
-      if (!pageToken || candidates.size >= HARVEST_MAX_CANDIDATES) break;
+      pageTokens.set(key, result.nextPageToken);
+      if (candidates.size >= HARVEST_MAX_CANDIDATES) break;
       await sleep(HARVEST_GAP_MS);
     }
 
@@ -365,10 +388,13 @@ export async function runHarvestIcp(jobId: string) {
       jobId,
       query: domain.query,
       country,
-      inBand: ids.length,
-      outOfBand: live.outOfBand,
+      terms,
+      passes,
+      language,
+      videosSeen,
+      uniqueChannels: ids.length,
+      droppedOnHit: live.outOfBand,
       alreadyStored: live.duplicates,
-      /* Here when the band is empty: tells an out-of-band wall from a bad query. */
       sampleRejectedSubscribers: rejectedCounts,
     });
     const startedAt = Date.now();
