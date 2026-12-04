@@ -14,6 +14,8 @@ export type HarvestLive = {
   missingCountry: number;
   noContact: number;
   errors: number;
+  /** Kept with a country read from its texts, because About had none. */
+  countryFromContent: number;
 };
 
 function count(value: unknown): number {
@@ -39,5 +41,13 @@ export function readHarvestLive(raw: unknown): HarvestLive | null {
     missingCountry: count(live.missingCountry),
     noContact: count(live.noContact),
     errors: count(live.errors),
+    countryFromContent: count(live.countryFromContent),
   };
+}
+
+/** The funnel the run wrote when it finished: `3 kept · 41 browsed · …`. */
+export function readHarvestSummary(raw: unknown): string | null {
+  if (!raw || typeof raw !== "object") return null;
+  const summary = (raw as { summary?: unknown }).summary;
+  return typeof summary === "string" && summary.trim() ? summary : null;
 }

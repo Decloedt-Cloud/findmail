@@ -8,7 +8,7 @@ import {
   type YouTubeSearchPage,
   type YouTubeVideoDetails,
 } from "@/lib/youtube/client";
-import { readDeclaredCountry } from "@/lib/youtube/declared-country";
+import { readDeclaredCountryDetailed } from "@/lib/youtube/declared-country";
 import { aspectProbeEnabled } from "@/lib/youtube/publish-format";
 import { readVideoAspect, type VideoAspect } from "@/lib/youtube/video-aspect";
 
@@ -122,9 +122,23 @@ export class InvidiousClient {
 
   private async withCountry(channel: YouTubeChannel): Promise<YouTubeChannel> {
     if (!this.readCountry) return channel;
-    channel.country = await readDeclaredCountry(channel.id, this.fetchImpl, {
+    const result = await readDeclaredCountryDetailed(channel.id, this.fetchImpl, {
       invidiousOrigin: this.origin,
     });
+    channel.country = result.country;
+    /* A null country drops the channel downstream. Say why here, once: the
+       callers only see the empty value, not a consent wall or a 429. */
+    if (!result.country) {
+      logger.info("declared country unreadable", {
+        channelId: channel.id,
+        printedLabel: result.label,
+        attempts: result.attempts.map((attempt) => ({
+          source: attempt.source,
+          status: attempt.status,
+          error: attempt.error ?? null,
+        })),
+      });
+    }
     return channel;
   }
 

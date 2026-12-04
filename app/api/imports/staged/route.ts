@@ -5,7 +5,7 @@ import { NextResponse } from "next/server";
 import { ApiError, enforceRateLimit, jsonError, readJson, requireUser } from "@/lib/api";
 import { parseCsv, suggestMapping } from "@/lib/csv";
 import { prisma } from "@/lib/db";
-import { readHarvestLive } from "@/lib/jobs/harvest-live";
+import { readHarvestLive, readHarvestSummary } from "@/lib/jobs/harvest-live";
 import { isHarvestPaused } from "@/lib/jobs/harvest-icp";
 import { listStagedImports, resolveStagedImport } from "@/lib/imports/staged";
 import { ensureDataDirs, paths } from "@/lib/paths";
@@ -44,7 +44,7 @@ async function lastHarvest() {
     kept: job.successCount,
     duplicates: job.duplicatesPrevented,
     errors: job.failureCount,
-    message: job.errorSummary,
+    message: job.errorSummary ?? readHarvestSummary(job.payload),
     startedAt: job.startedAt?.toISOString() ?? null,
     completedAt: job.completedAt?.toISOString() ?? null,
     live: readHarvestLive(job.payload),

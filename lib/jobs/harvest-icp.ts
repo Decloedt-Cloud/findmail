@@ -1,5 +1,6 @@
 import { DISCOVERY_DOMAINS } from "@/lib/discovery-catalog";
 import { channelUrlOf, storeHarvestedChannel } from "@/lib/creators/harvest-store";
+import { resolveHarvestCountry } from "@/lib/creators/harvest-country";
 import { hasUsableContact, probeContact } from "@/lib/creators/contact-probe";
 import { prisma } from "@/lib/db";
 import { ICP_MAX_SUBSCRIBERS, ICP_MIN_SUBSCRIBERS } from "@/lib/icp/audience";
@@ -257,6 +258,7 @@ export async function runHarvestIcp(jobId: string) {
     missingCountry: 0,
     noContact: 0,
     errors: 0,
+    countryFromContent: 0,
   };
   let lastWrite = 0;
   let rateLimited = false;
@@ -301,6 +303,9 @@ export async function runHarvestIcp(jobId: string) {
 
     /** One pass over the search pages; the count guards the channel budget. */
     const candidates = new Map<string, number | null>();
+    /* A few rejected counts, so the log says *how far* off the band was instead
+       of only how many were rejected. */
+    const rejectedCounts: number[] = [];
     let pageToken: string | undefined;
     for (let page = 0; page < payload.pages; page += 1) {
       await throwIfCancelled(jobId);
@@ -338,6 +343,7 @@ export async function runHarvestIcp(jobId: string) {
           !matchesSubscriberRange("PUBLIC", known, ICP_MIN_SUBSCRIBERS, ICP_MAX_SUBSCRIBERS)
         ) {
           live.outOfBand += 1;
+          if (rejectedCounts.length < 10) rejectedCounts.push(known);
           continue;
         }
         candidates.set(item.channelId, known);
@@ -355,6 +361,16 @@ export async function runHarvestIcp(jobId: string) {
     }
 
     const ids = [...candidates.keys()];
+    logger.info("harvest search filtered", {
+      jobId,
+      query: domain.query,
+      country,
+      inBand: ids.length,
+      outOfBand: live.outOfBand,
+      alreadyStored: live.duplicates,
+      /* Here when the band is empty: tells an out-of-band wall from a bad query. */
+      sampleRejectedSubscribers: rejectedCounts,
+    });
     const startedAt = Date.now();
     let budgetExhausted = false;
 
@@ -393,12 +409,19 @@ export async function runHarvestIcp(jobId: string) {
       if (!channel || isAutoTopicChannel(channel.title)) {
         live.outOfBand += 1;
         live.checked += 1;
+        logger.info("harvest candidate dropped", {
+          jobId,
+          channelId: id,
+          reason: channel ? "auto-topic" : "no-channel",
+          title: channel?.title ?? null,
+        });
         await publish();
         continue;
       }
 
-      /* Same bar as Discover: PUBLIC count inside the band, declared country
-         required, and the country must be the one this slice searched. */
+      /* Same bar as Discover: PUBLIC count inside the band, then the market.
+         About first; when it is unreadable or empty, the channel's own texts
+         place it (`resolveHarvestCountry`), exactly like `matchesSearchCountry`. */
       if (
         !matchesSubscriberRange(
           channel.subscriberVisibility,
@@ -409,14 +432,46 @@ export async function runHarvestIcp(jobId: string) {
       ) {
         live.outOfBand += 1;
         live.checked += 1;
+        logger.info("harvest candidate dropped", {
+          jobId,
+          channelId: channel.id,
+          reason: "subscriber-band",
+          title: channel.title,
+          subscribers: channel.subscriberCount,
+          visibility: channel.subscriberVisibility,
+        });
         await publish();
         continue;
       }
+      /* Same bar as Discover: PUBLIC count inside the band, then the market.
+         About first; when it is unreadable or empty, the channel's own texts
+         place it (`resolveHarvestCountry`), exactly like `matchesSearchCountry`. */
       if (!matchesDeclaredCountry(channel.country, [country])) {
-        live.missingCountry += 1;
-        live.checked += 1;
-        await publish();
-        continue;
+        const verdict = await resolveHarvestCountry(client, channel, country);
+        if (!verdict.ok) {
+          live.missingCountry += 1;
+          live.checked += 1;
+          logger.info("harvest candidate dropped", {
+            jobId,
+            channelId: channel.id,
+            reason: "declared-country",
+            title: channel.title,
+            declared: verdict.declared,
+            expected: country,
+            inferredFromContent: verdict.inferred,
+          });
+          await publish();
+          continue;
+        }
+        live.countryFromContent += 1;
+        logger.info("harvest country read from content", {
+          jobId,
+          channelId: channel.id,
+          title: channel.title,
+          declared: verdict.declared,
+          inferred: verdict.inferred,
+          expected: country,
+        });
       }
 
       /* Contact first: nothing is written for a channel we cannot reach. */
@@ -437,6 +492,12 @@ export async function runHarvestIcp(jobId: string) {
       if (!outcome || !hasUsableContact(outcome)) {
         live.noContact += 1;
         live.checked += 1;
+        logger.info("harvest candidate dropped", {
+          jobId,
+          channelId: channel.id,
+          reason: "no-contact",
+          title: channel.title,
+        });
         await publish();
         continue;
       }
@@ -464,11 +525,18 @@ export async function runHarvestIcp(jobId: string) {
     await publish(true);
 
     const cooldownUntil = rateLimited ? await startHarvestCooldown() : null;
+    /* The counters, in one line: `0 kept` alone leaves a person unable to tell a
+       thin query from an unreachable About page. */
+    const funnel =
+      `${live.kept} kept · ${live.checked} browsed · ` +
+      `${live.outOfBand} outside 5k–1M · ${live.missingCountry} wrong country · ` +
+      `${live.noContact} no contact · ${live.duplicates} already in the catalog` +
+      (live.countryFromContent > 0 ? ` · ${live.countryFromContent} country read from content` : "");
     const message = rateLimited
       ? `Invidious asked us to slow down — next slice after ${new Date(cooldownUntil!).toISOString()}.`
       : budgetExhausted
         ? `Run budget reached with ${ids.length - live.checked} candidate(s) left for a later slice.`
-        : `${live.kept} channel(s) kept from ${domain.label} · ${country}.`;
+        : `${domain.label} · ${country} — ${funnel}.`;
 
     await prisma.processingJob.update({
       where: { id: jobId },
@@ -482,7 +550,9 @@ export async function runHarvestIcp(jobId: string) {
         duplicatesPrevented: live.duplicates,
         errorSummary: rateLimited ? message.slice(0, 800) : null,
         completedAt: new Date(),
-        payload: { ...payload, live },
+        /* The counters belong to a run that finished clean too, so they live in
+           the payload as well as in the rate-limit summary. */
+        payload: { ...payload, live, summary: message.slice(0, 500) },
       },
     });
     logger.info("harvest completed", {

@@ -117,7 +117,7 @@ The worker never stops filling the ICP catalog. Every **10 minutes** it queues o
 
 1. takes the **taxonomy slice that waited longest** (one domain × one country out of ~100 domains and 14 markets, so every pair is visited before any is repeated),
 2. searches that slice through **Invidious** — the YouTube Data API quota is never spent,
-3. keeps PUBLIC 5k–1M channels **with a declared About country matching that market** (same bar as Discover),
+3. keeps PUBLIC 5k–1M channels **placed in that market** — the About country first, then the places the channel names in its description and upload titles (`resolveHarvestCountry`, the same two evidences `matchesSearchCountry` uses),
 4. crawls each one for a **public contact** (email or social profile),
 5. writes it **straight to PostgreSQL** — channel, ICP, domain, contact, embedding, language/view criteria.
 
