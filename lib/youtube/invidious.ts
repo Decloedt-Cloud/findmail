@@ -18,7 +18,6 @@ import { readVideoAspect, type VideoAspect } from "@/lib/youtube/video-aspect";
  * About tab and stays empty when that read fails or the channel has none.
  */
 
-const PAGE_SIZE = 20;
 /** One hung instance must not leave the match worker RUNNING. */
 export const INVIDIOUS_REQUEST_TIMEOUT_MS = 15_000;
 
@@ -219,7 +218,10 @@ export class InvidiousClient {
     }
     return {
       items,
-      nextPageToken: rows.length >= PAGE_SIZE ? String(page + 1) : undefined,
+      /* Any row means the query may have another page. A thin page is exactly the
+         case that needs one: withholding the token made a small market repeat its
+         first page on every call instead of reaching fresh channels. */
+      nextPageToken: rows.length > 0 ? String(page + 1) : undefined,
     };
   }
 

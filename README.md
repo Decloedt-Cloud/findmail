@@ -125,7 +125,9 @@ There is no CSV and no second import job. The channel is written only once its c
 
 Bounds, so the instance is never hammered:
 
-- **40 channels per run**, **3 search pages per run**, **12-minute run cap** — the next tick takes another slice.
+- **40 channels per run**, **20 search calls per run** (hard ceiling 40), **12-minute run cap** — the next tick takes another slice. Calls go **depth first**: two consecutive pages of one query before changing query, because page 1 of six queries repeats the same top channels. A page that comes back with fewer than 5 rows widens that term to a worldwide search (a small market starves a niche query when it is pinned to its region) and the country filter still decides.
+- **Three consecutive calls that add no new channel end the search.** That is what makes a large page budget safe: a slice that has exhausted its market leaves after ~4s instead of reading the rest of the budget. The log prints `calls` (spent), `plannedCalls` and `dryStop`.
+- **How many candidates a slice yields** is decided by the search, not by the 40-channel budget: one Invidious page is 20 *videos* but only a handful of distinct creators (SE: 13 rows for 3 calls, 6 channels; PT: 12 channels). Twenty calls is what makes the budget reachable — three never could.
 - **600 ms** between Invidious calls (`HARVEST_GAP_MS`), the same crawl pacing as Discover.
 - Every drop is logged with its reason (`subscriber-band`, `declared-country`, `no-contact`, `auto-topic`) and the run records the funnel: `2 kept · 24 browsed · 9 outside 5k–1M · 3 wrong country · 8 no contact · 2 already in the catalog`.
 - On **429 / 503** the run stops, records a **20-minute cooldown**, and the next runs stay queued-free until it passes.

@@ -19,6 +19,7 @@ import {
 } from "@/lib/youtube/client";
 import { isAutoTopicChannel } from "@/lib/youtube/discovery";
 import { harvestSearchPasses } from "@/lib/youtube/audience";
+import { harvestSearchPlan } from "@/lib/jobs/harvest-search-plan";
 import { searchLanguage, searchTerms } from "@/lib/youtube/terms";
 import { createInvidiousClient, invidiousInstance } from "@/lib/youtube/invidious";
 
@@ -38,8 +39,34 @@ import { createInvidiousClient, invidiousInstance } from "@/lib/youtube/invidiou
  */
 
 export const HARVEST_CRON = "*/10 * * * *";
-/** Search pages read per run (Invidious returns 20 channels per page). */
-export const HARVEST_PAGES_PER_RUN = 3;
+/**
+ * Search calls per run. One call is one page of results (Invidious returns 20
+ * video rows), and a page holds only a handful of *distinct channels* — the same
+ * creator usually publishes several of the twenty. Three calls therefore yielded
+ * six candidates in SE and twelve in PT: the 40-channel budget was never the
+ * limit, the search was.
+ *
+ * A call costs ~1.3s including the pace gap (3.9s for three calls in the SE run),
+ * so twenty calls is half a minute — against a 12-minute run cap and a 10-minute
+ * tick. The budget is generous on purpose: `HARVEST_DRY_CALLS` stops a slice that
+ * has run out of channels long before the number is reached.
+ */
+export const HARVEST_PAGES_PER_RUN = 20;
+/** Hard ceiling for a hand-written payload. */
+export const HARVEST_MAX_PAGES = 40;
+/**
+ * Consecutive calls that add no new channel before the slice stops searching.
+ * This is what makes a large page budget safe: a small market answers the same
+ * handful of channels page after page, and the run leaves instead of reading
+ * twenty pages of it.
+ */
+export const HARVEST_DRY_CALLS = 3;
+/**
+ * A page this thin means the query is being starved by the region, not answered:
+ * SE returned 13 rows over three calls. Past that point the term is searched
+ * worldwide and the country filter — which runs either way — decides.
+ */
+export const HARVEST_STARVED_PAGE_ITEMS = 5;
 /** Channels browsed and crawled in one run. */
 export const HARVEST_MAX_CANDIDATES = 40;
 /** A run stops itself here; the next tick picks another slice. */
@@ -99,7 +126,7 @@ function readPayload(raw: unknown): HarvestPayload | null {
     harvest: true,
     domainId: row.domainId,
     country: row.country,
-    pages: Math.max(1, Math.min(5, Number(row.pages) || HARVEST_PAGES_PER_RUN)),
+    pages: Math.max(1, Math.min(HARVEST_MAX_PAGES, Number(row.pages) || HARVEST_PAGES_PER_RUN)),
   };
 }
 
@@ -318,24 +345,28 @@ export async function runHarvestIcp(jobId: string) {
     const terms = searchTerms(domain.query, country);
     const language = searchLanguage(country);
     const publishedAfter = publishedAfterIso();
+    const searches = harvestSearchPlan(terms, passes, payload.pages);
+    /* Terms whose regional search answered with almost nothing. */
+    const starved = new Set<string>();
     const pageTokens = new Map<string, string | undefined>();
-    const searches: Array<{ term: string; pass: (typeof passes)[number] }> = [];
-    for (let call = 0; call < payload.pages; call += 1) {
-      const pass = passes[call % passes.length]!;
-      const term = terms[Math.floor(call / passes.length) % terms.length]!;
-      searches.push({ term, pass });
-    }
+    /* A market that keeps answering with channels we already have is finished:
+       stop instead of reading the rest of the budget. */
+    let dryCalls = 0;
+    let callsUsed = 0;
+    let dryStop = false;
 
     for (const search of searches) {
       await throwIfCancelled(jobId);
       const key = `${search.term}|${search.pass.type}|${search.pass.order ?? "relevance"}`;
+      const regionCode = starved.has(search.term) ? undefined : country;
       let result;
       try {
+        callsUsed += 1;
         result = await client.search({
           query: search.term,
           type: search.pass.type,
           order: search.pass.order,
-          regionCode: country,
+          regionCode,
           relevanceLanguage: language,
           publishedAfter: search.pass.type === "video" ? publishedAfter : undefined,
           maxResults: 50,
@@ -349,7 +380,18 @@ export async function runHarvestIcp(jobId: string) {
         }
         throw error;
       }
+      if (result.items.length < HARVEST_STARVED_PAGE_ITEMS) {
+        /* Widening means a different result set, so its page 1 is not the page
+           token already handed out by the regional search. */
+        if (!starved.has(search.term)) {
+          starved.add(search.term);
+          for (const tokenKey of [...pageTokens.keys()]) {
+            if (tokenKey.startsWith(`${search.term}|`)) pageTokens.delete(tokenKey);
+          }
+        }
+      }
 
+      const beforeCall = candidates.size;
       for (const item of result.items) {
         if (!item.channelId) continue;
         videosSeen += 1;
@@ -372,6 +414,7 @@ export async function runHarvestIcp(jobId: string) {
         candidates.set(item.channelId, known);
         if (candidates.size >= HARVEST_MAX_CANDIDATES) break;
       }
+      dryCalls = candidates.size > beforeCall ? 0 : dryCalls + 1;
 
       live.total = candidates.size;
       live.phase = "enrich";
@@ -380,6 +423,10 @@ export async function runHarvestIcp(jobId: string) {
       if (rateLimited) break;
       pageTokens.set(key, result.nextPageToken);
       if (candidates.size >= HARVEST_MAX_CANDIDATES) break;
+      if (dryCalls >= HARVEST_DRY_CALLS) {
+        dryStop = true;
+        break;
+      }
       await sleep(HARVEST_GAP_MS);
     }
 
@@ -391,6 +438,10 @@ export async function runHarvestIcp(jobId: string) {
       terms,
       passes,
       language,
+      calls: callsUsed,
+      plannedCalls: searches.length,
+      dryStop,
+      regionWidened: [...starved],
       videosSeen,
       uniqueChannels: ids.length,
       droppedOnHit: live.outOfBand,
