@@ -34,3 +34,18 @@ export function audienceSearchPasses(min?: number | null, max?: number | null): 
   if (focus === "large") return [{ type: "video", order: "viewCount" }, { type: "channel" }];
   return [{ type: "channel" }, { type: "video" }];
 }
+
+/**
+ * Passes for the ICP harvest. Always video, never `type: "channel"`.
+ *
+ * `audienceSearchPasses` answers a person's search, where a wide band ("broad")
+ * starts with a channel lookup. The harvest is a bulk crawler with a fixed
+ * 5k–1M band, which is exactly that wide case — and a channel search matches the
+ * words in a channel's *name*, so it returns shops and labels called
+ * "… Streetwear" with a few hundred subscribers. They fill the candidate list
+ * and the country filter then rejects them all. A video search matches what the
+ * channel publishes, which is the creator we are looking for.
+ */
+export function harvestSearchPasses(): AudienceSearchPass[] {
+  return [{ type: "video", order: "date" }, { type: "video" }];
+}

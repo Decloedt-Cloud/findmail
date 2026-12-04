@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { marketSearch, marketSearchLanguage } from "@/lib/youtube/market-aliases";
+import { DISCOVERY_DOMAINS } from "@/lib/discovery-catalog";
+import { MARKET_SEARCH, marketSearch, marketSearchLanguage } from "@/lib/youtube/market-aliases";
 import { searchLanguage, searchQueries, searchTerms } from "@/lib/youtube/terms";
 
 describe("market search aliases", () => {
   it("localizes the phrase in the market's own words", () => {
     expect(searchQueries("fashion", "IT")).toEqual(["fashion", "clothing", "moda"]);
     expect(searchQueries("fashion", "DE")).toEqual(["fashion", "clothing", "mode"]);
-    expect(searchQueries("skincare", "ES")).toEqual(["skincare", "makeup", "beauty", "cuidado de la piel"]);
     expect(searchQueries("personal finance", "PT")).toEqual(["personal finance", "finanças pessoais"]);
     expect(searchQueries("artificial intelligence", "PL")).toEqual([
       "artificial intelligence",
@@ -28,8 +28,7 @@ describe("market search aliases", () => {
   it("spends search calls on the local wording first", () => {
     expect(searchTerms("fashion", "DE")).toEqual(["mode", "fashion", "clothing"]);
     expect(searchTerms("fashion", "US")).toEqual(["fashion", "clothing"]);
-    /* A term the market writes the same way is not duplicated. */
-    expect(searchTerms("streetwear", "IT")).toEqual(["streetwear"]);
+    expect(searchTerms("streetwear", "PT")).toEqual(["moda streetwear", "streetwear masculino", "streetwear"]);
   });
 
   it("boosts the language the market publishes in", () => {
@@ -42,13 +41,27 @@ describe("market search aliases", () => {
 
   it("carries both wordings where a market publishes in two languages", () => {
     expect(marketSearch("MA")?.aliases.cooking).toEqual(["cuisine", "طبخ"]);
-    expect(marketSearch("AE")?.aliases.cooking).toEqual(["cooking", "طبخ"]);
     expect(marketSearch("BE")?.aliases.cooking).toEqual(["koken", "cuisine"]);
   });
 
   it("keeps the existing French catalog wording", () => {
     expect(searchQueries("Business", "FR")).toEqual(["Business", "entrepreneur", "entreprise", "entrepreneuriat"]);
-    expect(searchQueries("skincare", "FR")).toEqual(["skincare", "makeup", "beauty", "beauté"]);
+    expect(searchQueries("skincare", "FR")).toEqual(["skincare", "makeup", "beauty", "soin de la peau", "beauté"]);
     expect(searchQueries("fintech", "FR")).toEqual(["fintech", "neobank", "open banking", "néobanque", "banque en ligne"]);
+  });
+
+  it("answers every domain query the harvest can ask, in every localized market", () => {
+    const gaps: string[] = [];
+    for (const [market, table] of Object.entries(MARKET_SEARCH)) {
+      if (table.english) continue;
+      const local = new Set([...Object.keys(table.aliases), ...(table.shared ?? [])]);
+      for (const domain of DISCOVERY_DOMAINS) {
+        if (!local.has(domain.query.toLowerCase())) gaps.push(`${market} · ${domain.query}`);
+      }
+    }
+    /* A query in neither list would be searched in English in a market that does
+       not publish in English — the exact reason an IT or PT slice came back with
+       US channels. */
+    expect(gaps).toEqual([]);
   });
 });

@@ -12,7 +12,7 @@ import {
   paginateSearch,
   parseYouTubeReference,
 } from "@/lib/youtube/client";
-import { audienceFocus, audienceSearchPasses } from "@/lib/youtube/audience";
+import { audienceFocus, audienceSearchPasses, harvestSearchPasses } from "@/lib/youtube/audience";
 import { discoverYouTubeChannels, topicTier } from "@/lib/youtube/discovery";
 import { matchTerms, reuseLimit, searchQueries } from "@/lib/youtube/terms";
 
@@ -576,7 +576,7 @@ describe("youtube credentials and quota", () => {
     expect(searchQueries("education", "US")).toEqual(["education"]);
     expect(searchQueries("lifestyle", "US")).toEqual(["lifestyle"]);
     expect(searchQueries("parenting", "US")).toEqual(["parenting"]);
-    expect(searchQueries("skincare", "FR")).toEqual(["skincare", "makeup", "beauty", "beauté"]);
+    expect(searchQueries("skincare", "FR")).toEqual(["skincare", "makeup", "beauty", "soin de la peau", "beauté"]);
     expect(audienceFocus(5000, 20000)).toBe("small");
     expect(audienceFocus(20000, 100000)).toBe("mid");
     expect(audienceFocus(500000, null)).toBe("large");
@@ -584,6 +584,9 @@ describe("youtube credentials and quota", () => {
     expect(audienceSearchPasses(5000, 20000)).toEqual([{ type: "video", order: "date" }, { type: "video" }]);
     expect(audienceSearchPasses(500000, null)[0]).toEqual({ type: "video", order: "viewCount" });
     expect(audienceSearchPasses(5000, null)).toEqual([{ type: "channel" }, { type: "video" }]);
+    /* The harvest band is that same wide case, and a channel search only matches
+       a channel's name: it must never start with one. */
+    expect(harvestSearchPasses()).toEqual([{ type: "video", order: "date" }, { type: "video" }]);
     expect(topicTier({ title: "Finance Hebdo", handle: null, description: "", keywords: ["Business et finance"] })).toBe("strong");
     expect(reuseLimit(10)).toBe(5);
     expect(reuseLimit(25)).toBe(12);

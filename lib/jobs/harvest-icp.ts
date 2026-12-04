@@ -18,7 +18,7 @@ import {
   type YouTubeChannel,
 } from "@/lib/youtube/client";
 import { isAutoTopicChannel } from "@/lib/youtube/discovery";
-import { audienceSearchPasses } from "@/lib/youtube/audience";
+import { harvestSearchPasses } from "@/lib/youtube/audience";
 import { searchLanguage, searchTerms } from "@/lib/youtube/terms";
 import { createInvidiousClient, invidiousInstance } from "@/lib/youtube/invidious";
 
@@ -314,7 +314,7 @@ export async function runHarvestIcp(jobId: string) {
        of channel: which pass suits a 5k–1M audience, and which local aliases the
        market searches with (`mode` in FR). A channel-name search would match
        shops called "… Streetwear" with 46 subscribers. */
-    const passes = audienceSearchPasses(ICP_MIN_SUBSCRIBERS, ICP_MAX_SUBSCRIBERS);
+    const passes = harvestSearchPasses();
     const terms = searchTerms(domain.query, country);
     const language = searchLanguage(country);
     const publishedAfter = publishedAfterIso();

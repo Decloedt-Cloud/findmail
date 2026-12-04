@@ -1,4 +1,4 @@
-import { marketSearch } from "@/lib/youtube/market-aliases";
+import { marketKeywords, marketSearch } from "@/lib/youtube/market-aliases";
 
 const STOP_WORDS = new Set([
   "et", "and", "de", "the", "des", "du", "la", "le", "les", "un", "une",
@@ -48,7 +48,11 @@ export function searchQueries(keyword: string, country: string) {
   const market = marketSearch(country);
   for (const base of [...queries]) {
     const key = base.toLowerCase();
-    const aliases = [...(QUERY_ALIASES[key] ?? []), ...(market?.aliases[key] ?? [])];
+    const aliases = [
+      ...(QUERY_ALIASES[key] ?? []),
+      ...(market?.aliases[key] ?? []),
+      ...marketKeywords(country, key),
+    ];
     for (const alias of aliases) {
       if (!queries.some((query) => query.toLowerCase() === alias.toLowerCase())) queries.push(alias);
     }
@@ -73,7 +77,9 @@ export function searchTerms(keyword: string, country: string): string[] {
     if (ordered.some((seen) => seen.toLowerCase() === term.toLowerCase())) return;
     ordered.push(term);
   };
-  for (const term of marketSearch(country)?.aliases[keyword.trim().toLowerCase()] ?? []) push(term);
+  const key = keyword.trim().toLowerCase();
+  for (const term of marketSearch(country)?.aliases[key] ?? []) push(term);
+  for (const term of marketKeywords(country, key)) push(term);
   for (const term of searchQueries(keyword, country)) push(term);
   return ordered;
 }
