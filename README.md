@@ -111,32 +111,41 @@ Imports accept `channel_id`, `channel_name`, `channel_url`, `video_url`, `countr
 
 Exports use the columns `channel_name`, `channel_id`, `channel_url`, `country`, `niche`, `subscriber_count`, `official_website`, `business_email`, `email_status`, `email_source_url`, and `email_discovered_at`. Values that start with `=`, `+`, `-`, `@`, or a tab are prefixed so spreadsheet apps do not treat them as formulas.
 
-### Hourly ICP seed (server cron)
+### Continuous ICP harvest (worker, no CSV)
 
-On the findmail host (`DATABASE_URL`, `INVIDIOUS_INSTANCE`, Redis + **worker** running), the cron/CLI **queues a `BUILD_ICP_CSV` processing job**. The worker searches PUBLIC 5k–1M channels **with a declared About-panel country** (same rule as Discover), crawls each one for a **public contact** (email or social profile), and writes the staged CSV with that contact in its `email` / `website_url` / `instagram_url` / `twitter_url` / `tiktok_url` columns. A channel with no contact is not written at all — the import would delete it. Then it queues `IMPORT_CHANNELS` (SKIP duplicates). Cancel the build from **Processing jobs**. When the import finishes, the staged CSV is deleted.
+The worker never stops filling the ICP catalog. Every **10 minutes** it queues one `HARVEST_ICP_CHANNELS` job, which:
 
-Because the crawl happens at build time, the build is the slow phase (it visits each channel's site once) while the import stays fast (it stores the contact the CSV already carries). `ICP_REQUIRE_CONTACT=0`, or `--no-contact`, writes every ICP-band row and leaves contact discovery to the import.
+1. takes the **taxonomy slice that waited longest** (one domain × one country out of ~100 domains and 14 markets, so every pair is visited before any is repeated),
+2. searches that slice through **Invidious** — the YouTube Data API quota is never spent,
+3. keeps PUBLIC 5k–1M channels **with a declared About country matching that market** (same bar as Discover),
+4. crawls each one for a **public contact** (email or social profile),
+5. writes it **straight to PostgreSQL** — channel, ICP, domain, contact, embedding, language/view criteria.
 
-On Docker Compose, run the enqueue command inside `web` (same env/DB as the app). The **worker** container must share the Invidious Docker network (`invidious_default`) so lookups reach `http://invidious:3000`.
+There is no CSV and no second import job. The channel is written only once its contact is known, so nothing is created and then deleted for having no address. A slice never stored twice: the catalog is checked before the crawl.
+
+Bounds, so the instance is never hammered:
+
+- **40 channels per run**, **3 search pages per run**, **12-minute run cap** — the next tick takes another slice.
+- **600 ms** between Invidious calls (`HARVEST_GAP_MS`), the same crawl pacing as Discover.
+- On **429 / 503** the run stops, records a **20-minute cooldown**, and the next runs stay queued-free until it passes.
+- The harvest **yields** while a Discover search or an ICP match is running: a person's job goes first.
+- The run is cancelable from **Processing jobs**; the slice is retried next cycle because a cancelled run does not count as read.
+
+Progress shows in **Processing jobs**, on the **Dashboard** card, and under **Import CSV → On the server**.
+
+An administrator can **pause, resume, or start a run now** from the **Dashboard → ICP harvest** card. Pause is a row in `AppSetting` (`harvestIcp.paused`), so it survives a worker restart; a run in flight is cancelled within seconds instead of finishing its slice. Resuming queues a slice immediately rather than waiting for the next tick.
+
+Start a run immediately after a deploy with:
 
 ```bash
-cd /var/www/findmail
-docker compose exec -T web npm run csv:icp-import -- --source invidious
+docker compose exec -T web npm run harvest:icp
 ```
 
-Default Invidious pacing is **500ms** (self-hosted). Public instances: `--gap 1500` or `ICP_INVIDIOUS_GAP_MS=1500`.
+On Docker Compose the **worker** container must share the Invidious Docker network (`invidious_default`) so lookups reach `http://invidious:3000`. A public instance may ask for a longer pause: raise the gap in `lib/jobs/harvest-icp.ts` or point `INVIDIOUS_INSTANCE` at your own.
 
-Hourly crontab (flock only avoids overlapping *enqueue* calls; a second call is a no-op while a build is already QUEUED/RUNNING):
+If nothing starts: check the worker (`docker compose logs worker`), Redis, and that `INVIDIOUS_INSTANCE` is set. Apply the Prisma migration that adds `HARVEST_ICP_CHANNELS` before the first run (`npx prisma migrate deploy`).
 
-```cron
-0 * * * * cd /var/www/findmail && /usr/bin/flock -n /tmp/findmail-icp-csv.lock docker compose exec -T web npm run csv:icp-import -- --source invidious >> /var/log/findmail-icp-csv.log 2>&1
-```
-
-Pass `--no-import` to only stage the CSV (visible under **Import CSV → On the server**) without queueing the import.
-
-While the build runs: **Processing jobs** (Cancel + progress) and **On the server** (live progress card). After a successful auto-import the CSV is removed; a follow-up **Import channels** job appears.
-
-If nothing starts: check the worker (`docker compose logs worker`), Redis, and `/var/log/findmail-icp-csv.log`. Apply the Prisma migration that adds `BUILD_ICP_CSV` before the first run.
+`ICP_REQUIRE_CONTACT` is gone: a channel without a contact is never stored, in any mode.
 
 ## Data retention and backups
 

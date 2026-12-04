@@ -25,7 +25,7 @@
     "db:bounce-verify": "tsx scripts/bounce-verify.ts",
     "db:check-indexes": "tsx scripts/check-company-lead-indexes.ts",
     "import:company-leads": "tsx scripts/import-company-leads-csv.ts",
-    "csv:icp-import": "tsx scripts/build-icp-import-csv.ts",
+    "harvest:icp": "tsx scripts/harvest-icp.ts",
 
     "db:backfill-company-columns": "tsx scripts/backfill-company-lead-columns.ts"
   },

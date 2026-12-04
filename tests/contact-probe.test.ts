@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { EmailCandidate } from "@/lib/email/discovery";
-import { EMPTY_CONTACT, hasUsableContact, usableEmailOf } from "@/lib/creators/contact-probe";
+import { hasUsableContact, storableEmails, usableEmailOf } from "@/lib/creators/contact-probe";
 
 function candidate(emailAddress: string): EmailCandidate {
   const normalized = emailAddress.trim().toLowerCase();
@@ -18,26 +18,47 @@ function candidate(emailAddress: string): EmailCandidate {
   };
 }
 
+function outcome(
+  emails: EmailCandidate[],
+  socials: { instagram: string | null; twitter: string | null; tiktok: string | null } = {
+    instagram: null,
+    twitter: null,
+    tiktok: null,
+  },
+) {
+  return { emails, socials };
+}
+
 describe("hasUsableContact", () => {
   it("needs one address or one social profile", () => {
-    expect(hasUsableContact(EMPTY_CONTACT)).toBe(false);
     expect(hasUsableContact(null)).toBe(false);
-    expect(hasUsableContact({ ...EMPTY_CONTACT, email: "hello@ada.fr" })).toBe(true);
-    expect(hasUsableContact({ ...EMPTY_CONTACT, instagram: "https://instagram.com/ada" })).toBe(true);
-    expect(hasUsableContact({ ...EMPTY_CONTACT, twitter: "https://twitter.com/ada" })).toBe(true);
-    expect(hasUsableContact({ ...EMPTY_CONTACT, tiktok: "https://tiktok.com/@ada" })).toBe(true);
+    expect(hasUsableContact(outcome([]))).toBe(false);
+    expect(hasUsableContact(outcome([candidate("hello@ada.fr")]))).toBe(true);
+    expect(hasUsableContact(outcome([], { instagram: "https://instagram.com/ada", twitter: null, tiktok: null }))).toBe(true);
+    expect(hasUsableContact(outcome([], { instagram: null, twitter: "https://twitter.com/ada", tiktok: null }))).toBe(true);
+    expect(hasUsableContact(outcome([], { instagram: null, twitter: null, tiktok: "https://tiktok.com/@ada" }))).toBe(true);
+  });
+
+  it("does not count a placeholder address as reachable", () => {
+    expect(hasUsableContact(outcome([candidate("example@example.com")]))).toBe(false);
+    expect(hasUsableContact(outcome([candidate("noreply")]))).toBe(false);
   });
 });
 
 describe("usableEmailOf", () => {
-  it("skips addresses the import would refuse", () => {
-    // The build must hold the row to the same bar as the import, or a channel
-    // called reachable here is deleted there.
+  it("skips addresses the store would refuse", () => {
     expect(usableEmailOf([candidate("noreply"), candidate("example@example.com")])).toBeNull();
     expect(usableEmailOf([])).toBeNull();
   });
 
   it("returns the first address that would be stored", () => {
     expect(usableEmailOf([candidate("noreply"), candidate("Hello@Ada.fr")])).toBe("hello@ada.fr");
+  });
+});
+
+describe("storableEmails", () => {
+  it("drops placeholders before they reach the database", () => {
+    const kept = storableEmails([candidate("noreply"), candidate("Hello@Ada.fr")]);
+    expect(kept.map((email) => email.normalizedEmail)).toEqual(["hello@ada.fr"]);
   });
 });

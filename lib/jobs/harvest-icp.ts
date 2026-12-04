@@ -1,0 +1,527 @@
+import { DISCOVERY_DOMAINS } from "@/lib/discovery-catalog";
+import { channelUrlOf, storeHarvestedChannel } from "@/lib/creators/harvest-store";
+import { hasUsableContact, probeContact } from "@/lib/creators/contact-probe";
+import { prisma } from "@/lib/db";
+import { ICP_MAX_SUBSCRIBERS, ICP_MIN_SUBSCRIBERS } from "@/lib/icp/audience";
+import { JobCancelled, isCancelled, markRunning, throwIfCancelled } from "@/lib/jobs/progress";
+import { enqueueProcessingJob } from "@/lib/jobs/queue";
+import { selectHarvestTarget, type HarvestHistoryEntry } from "@/lib/jobs/harvest-slice";
+import { logger } from "@/lib/logger";
+import type { HarvestLive } from "@/lib/jobs/harvest-live";
+import type { EmailDiscoveryOutcome } from "@/lib/email/discovery";
+import {
+  YouTubeApiError,
+  matchesDeclaredCountry,
+  matchesSubscriberRange,
+  type YouTubeChannel,
+} from "@/lib/youtube/client";
+import { isAutoTopicChannel } from "@/lib/youtube/discovery";
+import { createInvidiousClient, invidiousInstance } from "@/lib/youtube/invidious";
+
+/**
+ * Continuous ICP harvest: search one taxonomy slice, keep the channels that fit
+ * the catalog, write them straight to PostgreSQL.
+ *
+ * No CSV. The previous pipeline wrote a staged file and queued an import that
+ * re-read it; the import then deleted the channels without a contact. Here the
+ * contact is crawled before anything is written, so a channel is stored once —
+ * complete — or not at all.
+ *
+ * The catalog is read through Invidious, so the YouTube Data API quota is never
+ * spent. What bounds the run is the instance, not a quota: one search page, a
+ * gap between calls, a channel budget, and a stop as soon as the instance asks
+ * us to slow down (429 / 503).
+ */
+
+export const HARVEST_CRON = "*/10 * * * *";
+/** Search pages read per run (Invidious returns 20 channels per page). */
+export const HARVEST_PAGES_PER_RUN = 3;
+/** Channels browsed and crawled in one run. */
+export const HARVEST_MAX_CANDIDATES = 40;
+/** A run stops itself here; the next tick picks another slice. */
+export const HARVEST_MAX_RUN_MS = 12 * 60 * 1000;
+/** Pause between two Invidious calls (self-hosted instance). */
+export const HARVEST_GAP_MS = 600;
+/** After a 429 / 503, stay quiet this long before the next slice. */
+export const HARVEST_COOLDOWN_MS = 20 * 60 * 1000;
+
+/**
+ * Markets the sweep visits. Large YouTube markets, ordered like the search
+ * region list in `lib/icp/audience.ts`, so a run starts where inventory is
+ * most useful. Every pair is visited before any pair is repeated.
+ */
+export const HARVEST_COUNTRIES = [
+  "FR",
+  "DE",
+  "GB",
+  "ES",
+  "IT",
+  "NL",
+  "BE",
+  "PT",
+  "PL",
+  "SE",
+  "US",
+  "CA",
+  "MA",
+  "AE",
+] as const;
+
+const COOLDOWN_KEY = "harvestIcp.cooldownUntil";
+/** Set by the operator from the dashboard. `"true"` stops the scheduler. */
+const PAUSED_KEY = "harvestIcp.paused";
+const PROGRESS_WRITE_MS = 2_000;
+
+export type HarvestPayload = {
+  harvest: true;
+  domainId: string;
+  country: string;
+  pages: number;
+  live?: HarvestLive;
+};
+
+export type { HarvestLive };
+
+function sleep(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function readPayload(raw: unknown): HarvestPayload | null {
+  if (!raw || typeof raw !== "object") return null;
+  const row = raw as Partial<HarvestPayload>;
+  if (row.harvest !== true) return null;
+  if (typeof row.domainId !== "string" || typeof row.country !== "string") return null;
+  return {
+    harvest: true,
+    domainId: row.domainId,
+    country: row.country,
+    pages: Math.max(1, Math.min(5, Number(row.pages) || HARVEST_PAGES_PER_RUN)),
+  };
+}
+
+function isRetryable(error: unknown) {
+  return error instanceof YouTubeApiError && error.code === "RETRYABLE";
+}
+
+export async function harvestCooldownUntil(): Promise<number> {
+  const setting = await prisma.appSetting.findUnique({ where: { key: COOLDOWN_KEY } });
+  const until = Date.parse(setting?.value ?? "");
+  return Number.isFinite(until) ? until : 0;
+}
+
+/** True when the operator paused the sweep from the dashboard. */
+export async function isHarvestPaused(): Promise<boolean> {
+  const setting = await prisma.appSetting.findUnique({ where: { key: PAUSED_KEY } });
+  return setting?.value === "true";
+}
+
+export async function setHarvestPaused(paused: boolean): Promise<boolean> {
+  const value = paused ? "true" : "false";
+  await prisma.appSetting.upsert({
+    where: { key: PAUSED_KEY },
+    create: { key: PAUSED_KEY, value },
+    update: { value },
+  });
+  logger.info("harvest pause changed", { paused });
+  return paused;
+}
+
+async function startHarvestCooldown(now = new Date()) {
+  const until = new Date(now.getTime() + HARVEST_COOLDOWN_MS).toISOString();
+  await prisma.appSetting.upsert({
+    where: { key: COOLDOWN_KEY },
+    create: { key: COOLDOWN_KEY, value: until },
+    update: { value: until },
+  });
+  logger.warn("harvest cooling down", { until, reason: "invidious rate limit" });
+  return until;
+}
+
+/** Past slices, newest first. Only runs that reached the end count as read. */
+async function harvestHistory(): Promise<HarvestHistoryEntry[]> {
+  const jobs = await prisma.processingJob.findMany({
+    where: {
+      type: "HARVEST_ICP_CHANNELS",
+      status: { in: ["COMPLETED", "PARTIALLY_COMPLETED"] },
+    },
+    orderBy: { createdAt: "desc" },
+    take: 2000,
+    select: { payload: true, createdAt: true },
+  });
+  return jobs.flatMap((job) => {
+    const payload = readPayload(job.payload);
+    if (!payload) return [];
+    return [{ domainId: payload.domainId, country: payload.country, at: job.createdAt.getTime() }];
+  });
+}
+
+export async function nextHarvestTarget() {
+  return selectHarvestTarget({
+    domains: DISCOVERY_DOMAINS,
+    countries: HARVEST_COUNTRIES,
+    history: await harvestHistory(),
+  });
+}
+
+/**
+ * Why the sweep cannot take a slice right now, in a line a person can read.
+ * Both the scheduler and the dashboard button go through this, so the reason a
+ * run was not queued is never a guess.
+ */
+export async function harvestBlockedReason(now = new Date()): Promise<string | null> {
+  if (!invidiousInstance(process.env.INVIDIOUS_INSTANCE)) {
+    return "Invidious is not configured. Set INVIDIOUS_INSTANCE on the server and restart the worker.";
+  }
+  if (await isHarvestPaused()) return "The harvest is paused.";
+  const cooldown = await harvestCooldownUntil();
+  if (cooldown > now.getTime()) {
+    return `Cooling down after a rate limit until ${new Date(cooldown).toISOString()}.`;
+  }
+
+  const running = await prisma.processingJob.findFirst({
+    where: { type: "HARVEST_ICP_CHANNELS", status: { in: ["QUEUED", "RUNNING"] } },
+    select: { id: true },
+  });
+  if (running) return "A harvest run is already queued or running.";
+
+  /* A person's search and an ICP match come first; the sweep waits one tick. */
+  const busy = await prisma.processingJob.findFirst({
+    where: {
+      type: { in: ["DISCOVER_CREATORS", "MATCH_ICP_CHANNELS"] },
+      status: { in: ["QUEUED", "RUNNING"] },
+    },
+    select: { id: true },
+  });
+  if (busy) return "A Discover or ICP match job is running; the harvest waits for it.";
+  return null;
+}
+
+/**
+ * Queue the next slice when the worker is free. Returns null when the harvest
+ * cannot run now: no Invidious instance, a run in flight, a user search or an
+ * ICP match in the way, or a cooldown after a rate limit.
+ */
+export async function ensureHarvestIcpJob(now = new Date()): Promise<string | null> {
+  if (await harvestBlockedReason(now)) return null;
+
+  const target = await nextHarvestTarget();
+  if (!target) return null;
+
+  const job = await prisma.processingJob.create({
+    data: {
+      type: "HARVEST_ICP_CHANNELS",
+      name: `Harvest · ${target.domain.label} · ${target.country}`,
+      payload: {
+        harvest: true,
+        domainId: target.domain.id,
+        country: target.country,
+        pages: HARVEST_PAGES_PER_RUN,
+      } satisfies HarvestPayload,
+      totalRecords: HARVEST_MAX_CANDIDATES,
+    },
+  });
+  await enqueueProcessingJob(job.id);
+  logger.info("harvest queued", {
+    processingJobId: job.id,
+    domain: target.domain.id,
+    country: target.country,
+  });
+  return job.id;
+}
+
+export async function runHarvestIcp(jobId: string) {
+  const job = await prisma.processingJob.findUnique({ where: { id: jobId } });
+  if (!job) throw new Error("Harvest job is missing");
+  if (!(await markRunning(jobId))) return;
+
+  const payload = readPayload(job.payload);
+  if (!payload) throw new Error("Harvest payload is missing its slice");
+
+  const origin = invidiousInstance(process.env.INVIDIOUS_INSTANCE);
+  if (!origin) {
+    throw new Error(
+      "INVIDIOUS_INSTANCE is missing. The continuous harvest reads the catalog through Invidious; set it in .env and restart the worker.",
+    );
+  }
+  const client = createInvidiousClient(origin, fetch);
+  const domain = DISCOVERY_DOMAINS.find((entry) => entry.id === payload.domainId) ?? DISCOVERY_DOMAINS[0]!;
+  const country = payload.country;
+
+  const live: HarvestLive = {
+    phase: "search",
+    checked: 0,
+    total: 0,
+    kept: 0,
+    duplicates: 0,
+    outOfBand: 0,
+    missingCountry: 0,
+    noContact: 0,
+    errors: 0,
+  };
+  let lastWrite = 0;
+  let rateLimited = false;
+
+  const publish = async (force = false) => {
+    const now = Date.now();
+    if (!force && now - lastWrite < PROGRESS_WRITE_MS) return;
+    lastWrite = now;
+    const total = Math.max(live.total, 1);
+    const progress =
+      live.phase === "search"
+        ? Math.min(15, Math.round((live.total / HARVEST_MAX_CANDIDATES) * 15))
+        : Math.min(99, 15 + Math.round((live.checked / total) * 84));
+    await prisma.processingJob.update({
+      where: { id: jobId },
+      data: {
+        processedRecords: live.checked,
+        totalRecords: total,
+        progress,
+        successCount: live.kept,
+        failureCount: live.errors,
+        duplicatesPrevented: live.duplicates,
+        payload: { ...payload, live },
+      },
+    });
+  };
+
+  logger.info("harvest started", {
+    jobId,
+    domain: domain.id,
+    country,
+    pages: payload.pages,
+    source: `invidious:${origin}`,
+  });
+
+  try {
+    const existing = new Set(
+      (await prisma.creator.findMany({ select: { youtubeChannelId: true } })).map(
+        (row) => row.youtubeChannelId,
+      ),
+    );
+
+    /** One pass over the search pages; the count guards the channel budget. */
+    const candidates = new Map<string, number | null>();
+    let pageToken: string | undefined;
+    for (let page = 0; page < payload.pages; page += 1) {
+      await throwIfCancelled(jobId);
+      let result;
+      try {
+        result = await client.search({
+          query: domain.query,
+          type: "channel",
+          regionCode: country,
+          maxResults: 50,
+          pageToken,
+          order: "relevance",
+        });
+      } catch (error) {
+        if (isRetryable(error)) {
+          rateLimited = true;
+          logger.warn("harvest search rate limited", { jobId, page: page + 1 });
+          break;
+        }
+        throw error;
+      }
+
+      for (const item of result.items) {
+        if (!item.channelId) continue;
+        if (candidates.has(item.channelId)) continue;
+        if (existing.has(item.channelId)) {
+          live.duplicates += 1;
+          continue;
+        }
+        /* Invidious reports the count on the hit: drop an out-of-band channel
+           before paying its About-page browse. */
+        const known = item.subscriberCount ?? null;
+        if (
+          known != null &&
+          !matchesSubscriberRange("PUBLIC", known, ICP_MIN_SUBSCRIBERS, ICP_MAX_SUBSCRIBERS)
+        ) {
+          live.outOfBand += 1;
+          continue;
+        }
+        candidates.set(item.channelId, known);
+        if (candidates.size >= HARVEST_MAX_CANDIDATES) break;
+      }
+
+      live.total = candidates.size;
+      live.phase = "enrich";
+      await publish(true);
+
+      if (rateLimited) break;
+      pageToken = result.nextPageToken;
+      if (!pageToken || candidates.size >= HARVEST_MAX_CANDIDATES) break;
+      await sleep(HARVEST_GAP_MS);
+    }
+
+    const ids = [...candidates.keys()];
+    const startedAt = Date.now();
+    let budgetExhausted = false;
+
+    for (let index = 0; index < ids.length; index += 1) {
+      if (Date.now() - startedAt > HARVEST_MAX_RUN_MS) {
+        budgetExhausted = true;
+        break;
+      }
+      await throwIfCancelled(jobId);
+      const id = ids[index]!;
+
+      let channel: YouTubeChannel | null = null;
+      try {
+        const [found] = await client.listChannels([id]);
+        channel = found ?? null;
+      } catch (error) {
+        if (isRetryable(error)) {
+          rateLimited = true;
+          logger.warn("harvest channel browse rate limited", { jobId, channelId: id });
+          break;
+        }
+        live.errors += 1;
+        logger.warn("harvest channel browse failed", {
+          jobId,
+          channelId: id,
+          message: error instanceof Error ? error.message.slice(0, 300) : "unknown",
+        });
+        live.checked += 1;
+        await publish();
+        continue;
+      }
+
+      /* Invidious has no quota, but an unpaced loop gets this instance 429ed. */
+      await sleep(HARVEST_GAP_MS);
+
+      if (!channel || isAutoTopicChannel(channel.title)) {
+        live.outOfBand += 1;
+        live.checked += 1;
+        await publish();
+        continue;
+      }
+
+      /* Same bar as Discover: PUBLIC count inside the band, declared country
+         required, and the country must be the one this slice searched. */
+      if (
+        !matchesSubscriberRange(
+          channel.subscriberVisibility,
+          channel.subscriberCount,
+          ICP_MIN_SUBSCRIBERS,
+          ICP_MAX_SUBSCRIBERS,
+        )
+      ) {
+        live.outOfBand += 1;
+        live.checked += 1;
+        await publish();
+        continue;
+      }
+      if (!matchesDeclaredCountry(channel.country, [country])) {
+        live.missingCountry += 1;
+        live.checked += 1;
+        await publish();
+        continue;
+      }
+
+      /* Contact first: nothing is written for a channel we cannot reach. */
+      let outcome: EmailDiscoveryOutcome | null = null;
+      try {
+        outcome = await probeContact({
+          description: channel.description || null,
+          channelUrl: channelUrlOf(channel),
+        });
+      } catch (error) {
+        logger.warn("harvest contact probe failed", {
+          jobId,
+          channelId: channel.id,
+          message: error instanceof Error ? error.message.slice(0, 300) : "unknown",
+        });
+      }
+
+      if (!outcome || !hasUsableContact(outcome)) {
+        live.noContact += 1;
+        live.checked += 1;
+        await publish();
+        continue;
+      }
+
+      try {
+        const stored = await storeHarvestedChannel(
+          { channel, outcome, region: country, keyword: domain.query },
+          client,
+        );
+        if (stored.dropped || !stored.creatorId) live.noContact += 1;
+        else live.kept += 1;
+      } catch (error) {
+        live.errors += 1;
+        logger.warn("harvest store failed", {
+          jobId,
+          channelId: channel.id,
+          message: error instanceof Error ? error.message.slice(0, 300) : "unknown",
+        });
+      }
+      live.checked += 1;
+      await publish();
+    }
+
+    live.phase = "done";
+    await publish(true);
+
+    const cooldownUntil = rateLimited ? await startHarvestCooldown() : null;
+    const message = rateLimited
+      ? `Invidious asked us to slow down — next slice after ${new Date(cooldownUntil!).toISOString()}.`
+      : budgetExhausted
+        ? `Run budget reached with ${ids.length - live.checked} candidate(s) left for a later slice.`
+        : `${live.kept} channel(s) kept from ${domain.label} · ${country}.`;
+
+    await prisma.processingJob.update({
+      where: { id: jobId },
+      data: {
+        status: rateLimited ? "PARTIALLY_COMPLETED" : "COMPLETED",
+        progress: 100,
+        processedRecords: live.checked,
+        totalRecords: Math.max(live.total, 1),
+        successCount: live.kept,
+        failureCount: live.errors,
+        duplicatesPrevented: live.duplicates,
+        errorSummary: rateLimited ? message.slice(0, 800) : null,
+        completedAt: new Date(),
+        payload: { ...payload, live },
+      },
+    });
+    logger.info("harvest completed", {
+      jobId,
+      domain: domain.id,
+      country,
+      kept: live.kept,
+      checked: live.checked,
+      noContact: live.noContact,
+      outOfBand: live.outOfBand,
+      missingCountry: live.missingCountry,
+      errors: live.errors,
+      rateLimited,
+    });
+  } catch (error) {
+    if (error instanceof JobCancelled || (await isCancelled(jobId))) {
+      /* Cancelling from Processing jobs leaves no summary; pausing from the
+         dashboard does. Keep the one that is already there. */
+      const current = await prisma.processingJob.findUnique({
+        where: { id: jobId },
+        select: { errorSummary: true },
+      });
+      await prisma.processingJob.updateMany({
+        where: { id: jobId, status: { in: ["QUEUED", "RUNNING", "CANCELLED"] } },
+        data: {
+          status: "CANCELLED",
+          completedAt: new Date(),
+          errorSummary: current?.errorSummary ?? "Cancelled",
+        },
+      });
+      logger.info("harvest cancelled", { jobId });
+      return;
+    }
+    const message = error instanceof Error ? error.message : "ICP harvest failed.";
+    logger.error("harvest failed", { jobId, message });
+    await prisma.processingJob.update({
+      where: { id: jobId },
+      data: { status: "FAILED", errorSummary: message.slice(0, 800), completedAt: new Date() },
+    });
+    throw error;
+  }
+}

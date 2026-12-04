@@ -3,6 +3,7 @@ import { Worker } from "bullmq";
 import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
 import { ensureFillPoolJob, FILL_CRON } from "@/lib/jobs/fill-pool";
+import { ensureHarvestIcpJob, HARVEST_CRON } from "@/lib/jobs/harvest-icp";
 import { ensurePruneInactiveJob } from "@/lib/jobs/prune-inactive";
 import { failIcpMatchForJob } from "@/lib/icp/fail";
 import { runProcessingJob } from "@/lib/jobs/runner";
@@ -27,6 +28,10 @@ const worker = new Worker(
       await ensureFillPoolJob();
       return;
     }
+    if (job.name === "schedule-harvest-icp") {
+      await ensureHarvestIcpJob();
+      return;
+    }
     await runProcessingJob(String(job.data.processingJobId));
   },
   { connection, concurrency, lockDuration: 10 * 60 * 1000 },
@@ -40,6 +45,10 @@ worker.on("failed", async (job, error) => {
   }
   if (job.name === "schedule-fill-pool") {
     logger.error("creator pool was not queued", { message: error.message });
+    return;
+  }
+  if (job.name === "schedule-harvest-icp") {
+    logger.error("ICP harvest was not queued", { message: error.message });
     return;
   }
   const maxAttempts = job.opts.attempts ?? 1;
@@ -86,8 +95,16 @@ async function start() {
       { pattern: FILL_CRON },
       { name: "schedule-fill-pool", data: {} },
     );
+    await queue.upsertJobScheduler(
+      "harvest-icp-channels",
+      { pattern: HARVEST_CRON },
+      { name: "schedule-harvest-icp", data: {} },
+    );
     await ensurePruneInactiveJob().catch((error) => {
       logger.error("inactive channel sweep was not queued", { message: error instanceof Error ? error.message : "unknown" });
+    });
+    await ensureHarvestIcpJob().catch((error) => {
+      logger.error("ICP harvest was not queued", { message: error instanceof Error ? error.message : "unknown" });
     });
   }
   logger.info("worker started", { concurrency });

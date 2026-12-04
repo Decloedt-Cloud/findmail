@@ -31,6 +31,14 @@ export type WebsiteDiscovery = {
   hubs: string[];
 };
 
+/** Everything one public crawl of a channel leaves behind. */
+export type EmailDiscoveryOutcome = {
+  website: WebsiteDiscovery;
+  emails: EmailCandidate[];
+  socials: SocialProfiles;
+  notes: string[];
+};
+
 export class EmailDiscoveryService {
   constructor(
     private readonly options: {
@@ -56,7 +64,7 @@ export class EmailDiscoveryService {
     description: string | null;
     channelUrl: string;
     existingWebsite?: string | null;
-  }): Promise<{ website: WebsiteDiscovery; emails: EmailCandidate[]; socials: SocialProfiles; notes: string[] }> {
+  }): Promise<EmailDiscoveryOutcome> {
     const notes: string[] = [];
     const website = this.websiteFromMetadata(input.description ?? "", input.existingWebsite);
     const emails: EmailCandidate[] = [];

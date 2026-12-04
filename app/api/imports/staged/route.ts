@@ -4,7 +4,9 @@ import path from "node:path";
 import { NextResponse } from "next/server";
 import { ApiError, enforceRateLimit, jsonError, readJson, requireUser } from "@/lib/api";
 import { parseCsv, suggestMapping } from "@/lib/csv";
-import { getIcpBuildProgressForUi } from "@/lib/imports/icp-build-progress";
+import { prisma } from "@/lib/db";
+import { readHarvestLive } from "@/lib/jobs/harvest-live";
+import { isHarvestPaused } from "@/lib/jobs/harvest-icp";
 import { listStagedImports, resolveStagedImport } from "@/lib/imports/staged";
 import { ensureDataDirs, paths } from "@/lib/paths";
 import { z } from "zod";
@@ -22,14 +24,42 @@ function decodeCsv(bytes: Buffer): string {
   }
 }
 
+/**
+ * The last harvest run, as the Import page shows it. Read from PostgreSQL, not
+ * from a progress file: the worker and the web process do not share a disk.
+ */
+async function lastHarvest() {
+  const job = await prisma.processingJob.findFirst({
+    where: { type: "HARVEST_ICP_CHANNELS" },
+    orderBy: { createdAt: "desc" },
+  });
+  if (!job) return null;
+  return {
+    id: job.id,
+    name: job.name,
+    status: job.status,
+    progress: job.progress,
+    checked: job.processedRecords,
+    total: job.totalRecords,
+    kept: job.successCount,
+    duplicates: job.duplicatesPrevented,
+    errors: job.failureCount,
+    message: job.errorSummary,
+    startedAt: job.startedAt?.toISOString() ?? null,
+    completedAt: job.completedAt?.toISOString() ?? null,
+    live: readHarvestLive(job.payload),
+  };
+}
+
 export async function GET() {
   try {
     await requireUser();
-    const [files, build] = await Promise.all([
+    const [files, harvest, paused] = await Promise.all([
       listStagedImports(),
-      Promise.resolve(getIcpBuildProgressForUi()),
+      lastHarvest(),
+      isHarvestPaused(),
     ]);
-    return NextResponse.json({ files, build });
+    return NextResponse.json({ files, harvest, paused });
   } catch (error) {
     return jsonError(error);
   }
@@ -57,7 +87,7 @@ export async function POST(request: Request) {
       await unlink(stagedPath).catch(() => undefined);
       throw new ApiError(
         400,
-        "That staged CSV had no data rows (header only). We removed it — wait for the next cron, or re-run the ICP CSV build.",
+        "That staged CSV had no data rows (header only). We removed it — upload a file with at least one channel.",
       );
     }
     const headers = table[0] ?? [];

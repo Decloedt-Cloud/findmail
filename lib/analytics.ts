@@ -1,5 +1,6 @@
 import { MATCHABLE_FOR_ICP } from "@/lib/creators/contact";
 import { prisma } from "@/lib/db";
+import { BACKGROUND_JOB_TYPES } from "@/lib/jobs/presentation";
 import { ttlGet, ttlSet } from "@/lib/ttl-cache";
 
 type CountRow = { count: number };
@@ -95,7 +96,11 @@ async function loadAnalyticsOverview() {
       SELECT "discoverySource"::text AS label, COUNT(*)::int AS count
       FROM "Creator" WHERE hidden = false GROUP BY 1 ORDER BY count DESC
     `,
-    prisma.processingJob.findMany({ orderBy: { createdAt: "desc" }, take: 6 }),
+    prisma.processingJob.findMany({
+      where: { type: { notIn: [...BACKGROUND_JOB_TYPES] } },
+      orderBy: { createdAt: "desc" },
+      take: 6,
+    }),
     prisma.creator.findMany({
       where: { hidden: false },
       orderBy: { discoveredAt: "desc" },

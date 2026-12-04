@@ -2,7 +2,7 @@ import { unlink } from "node:fs/promises";
 import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
 import { runMatchIcpChannels } from "@/lib/icp/run";
-import { runBuildIcpCsv } from "@/lib/jobs/build-icp-csv";
+import { runHarvestIcp } from "@/lib/jobs/harvest-icp";
 import { runDiscoverCreators, runEmailDiscovery } from "@/lib/jobs/discover";
 import { runExport } from "@/lib/jobs/export";
 import { runImport } from "@/lib/jobs/import";
@@ -68,7 +68,20 @@ export async function runProcessingJob(processingJobId: string) {
       await runPruneInactiveChannels(processingJobId);
       return;
     case "BUILD_ICP_CSV":
-      await runBuildIcpCsv(processingJobId);
+      /* Retired: the staged CSV is gone. A row left queued at deploy time is
+         closed here instead of failing as an unknown type. */
+      await prisma.processingJob.update({
+        where: { id: processingJobId },
+        data: {
+          status: "COMPLETED",
+          progress: 100,
+          completedAt: new Date(),
+          errorSummary: "Retired — replaced by the continuous ICP harvest.",
+        },
+      });
+      return;
+    case "HARVEST_ICP_CHANNELS":
+      await runHarvestIcp(processingJobId);
       return;
     default:
       throw new Error(`Unknown job type: ${job.type}`);
