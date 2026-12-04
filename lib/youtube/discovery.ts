@@ -12,7 +12,8 @@ import {
 import { logger } from "@/lib/logger";
 import { audienceSearchPasses } from "@/lib/youtube/audience";
 import { matchTerms, searchQueries } from "@/lib/youtube/terms";
-import { AVERAGE_VIEWS_METHOD, fitViewCount, selectRecentPublicVideos } from "@/lib/youtube/metrics";
+import { AVERAGE_VIEWS_METHOD, fitViewCount } from "@/lib/youtube/metrics";
+import { aspectReader, selectRecentPublicVideosWithFormat } from "@/lib/youtube/publish-format";
 import { MAX_CREATOR_SUBSCRIBERS } from "@/lib/constants";
 import { ALIAS_PAGES_PER_QUERY, EMPTY_PAGE_LIMIT, MAX_PAGES_PER_QUERY } from "@/lib/youtube/estimate";
 import { qualifiesForStorage } from "@/lib/youtube/qualify";
@@ -503,7 +504,7 @@ async function enrichActivity(
     const uploadDetails = (playlistVideos.get(channel.id) ?? [])
       .map((id) => details.get(id))
       .filter((video): video is YouTubeVideoDetails => Boolean(video));
-    const activity = selectRecentPublicVideos(uploadDetails);
+    const activity = await selectRecentPublicVideosWithFormat(uploadDetails, aspectReader(client));
     channel.averageViews = activity.averageViews;
     channel.recentTitles = activity.retained.map((video) => video.title);
     channel.lastActiveAt = activity.lastActiveAt;

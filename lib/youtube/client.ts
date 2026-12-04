@@ -1,4 +1,6 @@
 import { storedCountriesCover } from "@/lib/youtube/content-country";
+import { aspectProbeEnabled } from "@/lib/youtube/publish-format";
+import { readVideoAspect, type VideoAspect } from "@/lib/youtube/video-aspect";
 
 export type YouTubeSearchItem = {
   kind: "channel" | "video";
@@ -45,6 +47,8 @@ export type YouTubeFetch = (url: string, init?: {
   json: () => Promise<unknown>;
   /** Present on the real `fetch` Response; used for About-page HTML. */
   text?: () => Promise<string>;
+  /** Present on the real `fetch` Response; used for thumbnail aspect probes. */
+  arrayBuffer?: () => Promise<ArrayBuffer>;
 }>;
 
 export class YouTubeApiError extends Error {
@@ -178,6 +182,11 @@ export type CatalogClient = {
   listCommentTexts: YouTubeClient["listCommentTexts"];
   channelForHandle: YouTubeClient["channelForHandle"];
   channelIdForVideo: YouTubeClient["channelIdForVideo"];
+  /**
+   * The video's real frame shape, from its thumbnail. Read only for the retained
+   * sample — Shorts need it, and the Data API exposes no aspect ratio.
+   */
+  readAspect?: (videoId: string) => Promise<VideoAspect | null>;
 };
 
 export class YouTubeClient {
@@ -422,6 +431,19 @@ export class YouTubeClient {
     const first = Array.isArray(body.items) ? asRecord(body.items[0]) : null;
     const snippet = asRecord(first?.snippet);
     return typeof snippet.channelId === "string" ? snippet.channelId : null;
+  }
+
+  /**
+   * The video's frame shape, from the thumbnail CDN.
+   *
+   * Deliberately not `this.fetchImpl`: that one is paced for the catalog (up to
+   * 3 s between calls), which would turn ten frame reads into half a minute.
+   * `i.ytimg.com` is a static CDN with no player rate limit. Off in tests, so no
+   * suite ever touches the network.
+   */
+  async readAspect(videoId: string): Promise<VideoAspect | null> {
+    if (!aspectProbeEnabled()) return null;
+    return readVideoAspect(videoId, fetch);
   }
 }
 

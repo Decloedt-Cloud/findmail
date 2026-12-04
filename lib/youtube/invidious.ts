@@ -9,6 +9,8 @@ import {
   type YouTubeVideoDetails,
 } from "@/lib/youtube/client";
 import { readDeclaredCountry } from "@/lib/youtube/declared-country";
+import { aspectProbeEnabled } from "@/lib/youtube/publish-format";
+import { readVideoAspect, type VideoAspect } from "@/lib/youtube/video-aspect";
 
 /**
  * Catalog reads through one Invidious instance. Search and channel pages do not
@@ -266,6 +268,12 @@ export class InvidiousClient {
       videos.push(video);
     }
     return videos;
+  }
+
+  /** Thumbnail CDN read, outside the instance — the frame is all Invidious lacks. */
+  async readAspect(videoId: string): Promise<VideoAspect | null> {
+    if (!aspectProbeEnabled()) return null;
+    return readVideoAspect(videoId, fetch);
   }
 }
 

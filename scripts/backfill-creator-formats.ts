@@ -1,7 +1,7 @@
 import "../lib/load-env";
 import { prisma } from "../lib/db";
 import { createYouTubeClient, YouTubeApiError, type YouTubeVideoDetails } from "../lib/youtube/client";
-import { selectRecentPublicVideos } from "../lib/youtube/metrics";
+import { aspectReader, selectRecentPublicVideosWithFormat } from "../lib/youtube/publish-format";
 
 // Usage: npx tsx scripts/backfill-creator-formats.ts
 //        npx tsx scripts/backfill-creator-formats.ts --limit=200
@@ -89,7 +89,7 @@ async function main() {
       const videos = ids
         .map((id) => details.get(id))
         .filter((video): video is YouTubeVideoDetails => Boolean(video));
-      const activity = selectRecentPublicVideos(videos);
+      const activity = await selectRecentPublicVideosWithFormat(videos, aspectReader(client));
       await prisma.creator.update({
         where: { id: creator.id },
         data: {

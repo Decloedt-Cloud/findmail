@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { YouTubeClient } from "@/lib/youtube/client";
 import { extractPublicContacts } from "@/lib/youtube/contacts";
 import { discoverYouTubeChannels, isAutoTopicChannel, searchRelevance, topicTier } from "@/lib/youtube/discovery";
-import { AVERAGE_VIEWS_METHOD, selectRecentPublicVideos } from "@/lib/youtube/metrics";
+import { AVERAGE_VIEWS_METHOD, SHORTS_MAX_SECONDS, selectRecentPublicVideos } from "@/lib/youtube/metrics";
 import type { YouTubeVideoDetails } from "@/lib/youtube/client";
 
 function video(partial: Partial<YouTubeVideoDetails> & Pick<YouTubeVideoDetails, "id">): YouTubeVideoDetails {
@@ -77,7 +77,52 @@ describe("average views selection", () => {
       retained: [],
       averageViews: null,
       lastActiveAt: null,
+      // No retained video means no duration was measured, so neither format is known.
+      publishesLongForm: null,
+      publishesShorts: null,
     });
+  });
+
+  it("reads the published format from the video durations", () => {
+    const shortOnly = selectRecentPublicVideos([
+      video({ id: "s1", duration: "PT45S" }),
+      video({ id: "s2", duration: "PT2M" }),
+    ]);
+    expect(shortOnly.publishesShorts).toBe(true);
+    expect(shortOnly.publishesLongForm).toBe(false);
+
+    const longOnly = selectRecentPublicVideos([video({ id: "l1", duration: "PT3M1S" })]);
+    expect(longOnly.publishesLongForm).toBe(true);
+    expect(longOnly.publishesShorts).toBe(false);
+
+    const mixed = selectRecentPublicVideos([
+      video({ id: "s1", duration: "PT30S" }),
+      video({ id: "l1", duration: "PT12M3S" }),
+    ]);
+    expect(mixed.publishesLongForm).toBe(true);
+    expect(mixed.publishesShorts).toBe(true);
+
+    // A live stream or a video without a duration leaves both unknown.
+    const noDuration = selectRecentPublicVideos([video({ id: "x" })]);
+    expect(noDuration.publishesLongForm).toBeNull();
+    expect(noDuration.publishesShorts).toBeNull();
+  });
+
+  it("puts the Shorts boundary at YouTube's three minutes", () => {
+    expect(SHORTS_MAX_SECONDS).toBe(180);
+
+    // Exactly 3:00 is still a Short; one second longer is not.
+    const atCeiling = selectRecentPublicVideos([video({ id: "a", duration: "PT3M" })]);
+    expect(atCeiling.publishesShorts).toBe(true);
+    expect(atCeiling.publishesLongForm).toBe(false);
+
+    const pastCeiling = selectRecentPublicVideos([video({ id: "b", duration: "PT3M1S" })]);
+    expect(pastCeiling.publishesShorts).toBe(false);
+    expect(pastCeiling.publishesLongForm).toBe(true);
+
+    // The old one-minute rule would have called these long-form.
+    const twoMinutes = selectRecentPublicVideos([video({ id: "c", duration: "PT2M59S" })]);
+    expect(twoMinutes.publishesShorts).toBe(true);
   });
 });
 

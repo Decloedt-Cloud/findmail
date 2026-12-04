@@ -23,7 +23,7 @@ import { upsertMatchedChannel } from "@/lib/icp/store";
 import { YouTubeApiError, createYouTubeClient, matchesSubscriberRange, type CatalogClient, type YouTubeChannel, type YouTubeVideoDetails } from "@/lib/youtube/client";
 import { readCatalogSource } from "@/lib/youtube/catalog-source";
 import { createInvidiousClient, invidiousInstance } from "@/lib/youtube/invidious";
-import { selectRecentPublicVideos } from "@/lib/youtube/metrics";
+import { aspectReader, selectRecentPublicVideosWithFormat } from "@/lib/youtube/publish-format";
 import { contentCountryList, readContentCountries, storedCountriesCover } from "@/lib/youtube/content-country";
 import { channelLanguageRead, isSpecificLanguageChoice, storedLanguageCovers } from "@/lib/youtube/spoken-language";
 import { icpSearchPausedUntil, youtubeQuotaDayStart } from "@/lib/youtube/quota-day";
@@ -903,7 +903,7 @@ async function findAudienceChannels(
     const videos = (uploadIds.get(entry.channel.id) ?? [])
       .map((id) => details.get(id))
       .filter((video): video is YouTubeVideoDetails => Boolean(video));
-    const activity = selectRecentPublicVideos(videos);
+    const activity = await selectRecentPublicVideosWithFormat(videos, aspectReader(searchClient));
     const videoById = new Map(videos.map((video) => [video.id, video]));
     entry.recentPublicVideos = activity.retained.flatMap((retained) => {
       const video = videoById.get(retained.id);

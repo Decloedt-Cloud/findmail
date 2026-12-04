@@ -3,7 +3,7 @@ import { YouTubeApiError, type CatalogClient } from "@/lib/youtube/client";
 import { contentCountryList, readContentCountries, storedCountriesCover } from "@/lib/youtube/content-country";
 import { ICP_MAX_SUBSCRIBERS, ICP_MIN_SUBSCRIBERS } from "@/lib/icp/audience";
 import { languageReuseFilter, statedCountryClauses } from "@/lib/icp/reuse";
-import { selectRecentPublicVideos } from "@/lib/youtube/metrics";
+import { aspectReader, selectRecentPublicVideosWithFormat } from "@/lib/youtube/publish-format";
 import { channelLanguageRead, isSpecificLanguageChoice, LANGUAGE_READ_VERSION, storedLanguageCovers } from "@/lib/youtube/spoken-language";
 import { JobCancelled } from "@/lib/jobs/progress";
 import type { RecentPublicVideoEvidence } from "@/lib/icp/domain-types";
@@ -198,7 +198,7 @@ export async function readSpokenLanguage(
   }
   const read = channelLanguageRead(posts);
   const countries = readContentCountries(posts);
-  const activity = selectRecentPublicVideos(details);
+  const activity = await selectRecentPublicVideosWithFormat(details, aspectReader(client));
   const detailById = new Map(details.map((video) => [video.id, video]));
   const recentPublicVideos = activity.retained.flatMap((retained) => {
     const video = detailById.get(retained.id);

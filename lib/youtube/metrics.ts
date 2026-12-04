@@ -2,6 +2,16 @@ import type { YouTubeVideoDetails } from "@/lib/youtube/client";
 
 export const AVERAGE_VIEWS_LIMIT = 10;
 
+/**
+ * The Shorts ceiling. YouTube raised it from 1 minute to 3 minutes in October
+ * 2024, so a video longer than this is never a Short.
+ *
+ * Duration is only half of YouTube's rule: a Short must also be square or
+ * vertical. The Data API exposes no aspect ratio, so a landscape video under
+ * three minutes is still counted as a Short here.
+ */
+export const SHORTS_MAX_SECONDS = 180;
+
 export const AVERAGE_VIEWS_METHOD =
   "Arithmetic mean of viewCount from videos.list, rounded to the nearest integer, using the 10 newest videos that playlistItems.list returned from the channel uploads playlist and that videos.list still lists as public with a numeric viewCount. Upcoming premieres are excluded. lastActiveAt is the publishedAt of the newest video in that retained set. A missing value stays null.";
 
@@ -12,7 +22,7 @@ export type RetainedVideo = {
   viewCount: number;
 };
 
-/** PT45S is a Short. PT1M5S is a long video. A missing duration is not a format. */
+/** PT2M is a Short. PT3M1S is a long video. A missing duration is not a format. */
 export function durationSeconds(iso: string | null | undefined): number | null {
   if (!iso) return null;
   const match = /^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/.exec(iso);
@@ -39,8 +49,8 @@ export function selectRecentPublicVideos(videos: YouTubeVideoDetails[], limit = 
   const measured = recent
     .map((video) => durationSeconds(video.duration))
     .filter((seconds): seconds is number => seconds != null);
-  const publishesShorts = measured.length ? measured.some((seconds) => seconds <= 60) : null;
-  const publishesLongForm = measured.length ? measured.some((seconds) => seconds > 60) : null;
+  const publishesShorts = measured.length ? measured.some((seconds) => seconds <= SHORTS_MAX_SECONDS) : null;
+  const publishesLongForm = measured.length ? measured.some((seconds) => seconds > SHORTS_MAX_SECONDS) : null;
   if (retained.length === 0) {
     return {
       retained,
