@@ -92,7 +92,7 @@ function IcpBuildPanel({ build }: { build: IcpBuildProgress }) {
             {build.phase === "search" && build.search
               ? `Queries ${formatNumber(build.search.queriesDone)}/${formatNumber(build.search.queriesTotal)} · ${formatNumber(build.search.candidates)} candidates`
               : build.enrich
-                ? `${formatNumber(build.enrich.done)}/${formatNumber(build.enrich.total)} enriched · ${formatNumber(build.enrich.inCsv)} in CSV · ${formatNumber(build.enrich.outOfBand)} out of band · ${formatNumber(build.enrich.errors)} errors`
+                ? `${formatNumber(build.enrich.done)}/${formatNumber(build.enrich.total)} enriched · ${formatNumber(build.enrich.inCsv)} in CSV · ${formatNumber(build.enrich.outOfBand)} out of band · ${formatNumber(build.enrich.missingCountry ?? 0)} no country · ${formatNumber(build.enrich.errors)} errors`
                 : build.source}
           </p>
         </div>

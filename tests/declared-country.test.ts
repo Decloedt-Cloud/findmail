@@ -51,6 +51,34 @@ describe("declared country", () => {
     expect(countryCodeFromName("Not a country")).toBeNull();
   });
 
+  it("never picks a retired code that ICU still aliases to a live country", () => {
+    // DD, BU, CS, VD, RH, NH, YD, AN all resolve to a live country's label in
+    // ICU. Taking the alphabetically first code picked the retired one.
+    expect(countryCodeFromName("Germany")).toBe("DE");
+    expect(countryCodeFromName("Vietnam")).toBe("VN");
+    expect(countryCodeFromName("Serbia")).toBe("RS");
+    expect(countryCodeFromName("Myanmar (Burma)")).toBe("MM");
+    expect(countryCodeFromName("Zimbabwe")).toBe("ZW");
+    expect(countryCodeFromName("Vanuatu")).toBe("VU");
+    expect(countryCodeFromName("Yemen")).toBe("YE");
+    expect(countryCodeFromName("Curaçao")).toBe("CW");
+    // A retired code typed as a bare label is not a country.
+    expect(countryCodeFromName("DD")).toBeNull();
+  });
+
+  it("reads YouTube spellings that differ from the ICU label", () => {
+    expect(countryCodeFromName("Myanmar")).toBe("MM");
+    expect(countryCodeFromName("Hong Kong")).toBe("HK");
+    expect(countryCodeFromName("Congo - Brazzaville")).toBe("CG");
+    expect(countryCodeFromName("Congo - Kinshasa")).toBe("CD");
+    expect(countryCodeFromName("Timor-Leste")).toBe("TL");
+    expect(countryCodeFromName("Türkiye")).toBe("TR");
+    expect(countryCodeFromName("Czech Republic")).toBe("CZ");
+    expect(countryCodeFromName("Côte d'Ivoire")).toBe("CI");
+    expect(countryCodeFromName("Bosnia & Herzegovina")).toBe("BA");
+    expect(countryCodeFromName("Guinea-Bissau")).toBe("GW");
+  });
+
   it("reads the country only from the About renderer", () => {
     expect(declaredCountryFromBrowse({
       contents: {

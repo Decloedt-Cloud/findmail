@@ -17,6 +17,7 @@ export type IcpBuildProgress = {
     total: number;
     inCsv: number;
     outOfBand: number;
+    missingCountry: number;
     errors: number;
     pct: number;
   };

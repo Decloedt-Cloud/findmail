@@ -60,8 +60,9 @@ function resolveClient(source: BuildIcpCsvPayload["source"]): {
     if (!origin) {
       throw new Error("INVIDIOUS_INSTANCE is missing or invalid. Set it in .env.");
     }
+    // readCountry defaults on — same rule as Discover: no About country → not kept.
     return {
-      client: createInvidiousClient(origin, fetch, undefined, { readCountry: false }),
+      client: createInvidiousClient(origin, fetch),
       label: `invidious:${origin}`,
       invidious: true,
     };
@@ -243,6 +244,7 @@ export async function runBuildIcpCsv(jobId: string) {
     const seen = new Set<string>();
     let failed = 0;
     let outOfBand = 0;
+    let missingCountry = 0;
     let lastFlush = 0;
     let lastProgressMs = 0;
     const enrichStarted = Date.now();
@@ -255,6 +257,7 @@ export async function runBuildIcpCsv(jobId: string) {
         total: ids.length,
         inCsv: 0,
         outOfBand: 0,
+        missingCountry: 0,
         errors: 0,
         pct: ids.length === 0 ? 100 : 0,
       },
@@ -286,7 +289,9 @@ export async function runBuildIcpCsv(jobId: string) {
           : etaMs < 60_000
             ? `~${Math.max(1, Math.round(etaMs / 1000))}s left`
             : `~${(etaMs / 60_000).toFixed(1)}m left`;
-      const message = `enrich ${done}/${ids.length} (${enrichPct}%) · in CSV: ${rows.length} · out of band: ${outOfBand} · errors: ${failed} · ${eta}`;
+      const message =
+        `enrich ${done}/${ids.length} (${enrichPct}%) · in CSV: ${rows.length}` +
+        ` · out of band: ${outOfBand} · no country: ${missingCountry} · errors: ${failed} · ${eta}`;
       ui = patchIcpBuildProgress(ui, {
         phase: "enrich",
         message,
@@ -295,6 +300,7 @@ export async function runBuildIcpCsv(jobId: string) {
           total: ids.length,
           inCsv: rows.length,
           outOfBand,
+          missingCountry,
           errors: failed,
           pct: enrichPct,
         },
@@ -348,6 +354,11 @@ export async function runBuildIcpCsv(jobId: string) {
           outOfBand += 1;
           continue;
         }
+        // Same as Discover: declared About-panel country required — empty is dropped.
+        if (!channel.country?.trim()) {
+          missingCountry += 1;
+          continue;
+        }
         seen.add(channel.id);
         rows.push(channelRow(channel));
       }
@@ -369,7 +380,8 @@ export async function runBuildIcpCsv(jobId: string) {
       } catch {
         // ignore
       }
-      const emptyMsg = `No ICP-band rows (out of band: ${outOfBand}, lookup errors: ${failed}).`;
+      const emptyMsg =
+        `No ICP-band rows (out of band: ${outOfBand}, no country: ${missingCountry}, lookup errors: ${failed}).`;
       patchIcpBuildProgress(ui, {
         status: "empty",
         phase: "done",
@@ -380,6 +392,7 @@ export async function runBuildIcpCsv(jobId: string) {
           total: ids.length,
           inCsv: 0,
           outOfBand,
+          missingCountry,
           errors: failed,
           pct: 100,
         },
@@ -397,7 +410,7 @@ export async function runBuildIcpCsv(jobId: string) {
           completedAt: new Date(),
         },
       });
-      logger.info("icp csv build empty", { jobId, outOfBand, failed });
+      logger.info("icp csv build empty", { jobId, outOfBand, missingCountry, failed });
       return;
     }
 

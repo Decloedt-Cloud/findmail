@@ -113,7 +113,7 @@ Exports use the columns `channel_name`, `channel_id`, `channel_url`, `country`, 
 
 ### Hourly ICP seed (server cron)
 
-On the findmail host (`DATABASE_URL`, `INVIDIOUS_INSTANCE`, Redis + **worker** running), the cron/CLI **queues a `BUILD_ICP_CSV` processing job**. The worker searches PUBLIC 5k–1M channels, writes the staged CSV, then queues `IMPORT_CHANNELS` (SKIP duplicates). Cancel the build from **Processing jobs**. When the import finishes, the staged CSV is deleted.
+On the findmail host (`DATABASE_URL`, `INVIDIOUS_INSTANCE`, Redis + **worker** running), the cron/CLI **queues a `BUILD_ICP_CSV` processing job**. The worker searches PUBLIC 5k–1M channels **with a declared About-panel country** (same rule as Discover), writes the staged CSV, then queues `IMPORT_CHANNELS` (SKIP duplicates). Cancel the build from **Processing jobs**. When the import finishes, the staged CSV is deleted.
 
 On Docker Compose, run the enqueue command inside `web` (same env/DB as the app). The **worker** container must share the Invidious Docker network (`invidious_default`) so lookups reach `http://invidious:3000`.
 

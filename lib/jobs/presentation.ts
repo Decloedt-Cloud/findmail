@@ -69,7 +69,7 @@ const HELP: Record<string, string> = {
   PRUNE_INACTIVE_CHANNELS:
     "This sweep refreshes activity from the YouTube uploads feed. Feed-unavailable channels are counted as skipped and kept — it does not delete creators. Open record details for examples.",
   BUILD_ICP_CSV:
-    "Searches the taxonomy via Invidious (or YouTube), keeps PUBLIC 5k–1M channels not already in the catalog, writes a staged CSV, then queues an import. Cancel stops the build; rows already flushed stay on disk until the next run.",
+    "Searches the taxonomy via Invidious (or YouTube), keeps PUBLIC 5k–1M channels with a declared About country and not already in the catalog, writes a staged CSV, then queues an import. Cancel stops the build; rows already flushed stay on disk until the next run.",
 };
 
 export function jobTypeLabel(type: string) {

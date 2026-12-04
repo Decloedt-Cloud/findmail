@@ -9,6 +9,53 @@ import type { YouTubeFetch } from "@/lib/youtube/client";
  * catalog uses Invidious so the VPS does not hit youtube.com.
  */
 
+/**
+ * Official ISO 3166-1 alpha-2 codes, plus XK (Kosovo) which the app already
+ * stores. The label table is built from this list only.
+ *
+ * Never build it from every two-letter code `Intl` accepts: ICU still resolves
+ * retired codes to the living country's label (DD → "Germany", BU → "Myanmar",
+ * CS → "Serbia", VD → "Vietnam", RH → "Zimbabwe"…). Taking the alphabetically
+ * first code then picked the retired one — every German channel came back as
+ * "DD", and a `--region DE` run dropped each of them as out of region.
+ */
+const ISO_COUNTRY_CODES = [
+  "AD", "AE", "AF", "AG", "AI", "AL", "AM", "AO", "AQ", "AR", "AS", "AT", "AU", "AW", "AX", "AZ",
+  "BA", "BB", "BD", "BE", "BF", "BG", "BH", "BI", "BJ", "BL", "BM", "BN", "BO", "BQ", "BR", "BS",
+  "BT", "BV", "BW", "BY", "BZ",
+  "CA", "CC", "CD", "CF", "CG", "CH", "CI", "CK", "CL", "CM", "CN", "CO", "CR", "CU", "CV", "CW",
+  "CX", "CY", "CZ",
+  "DE", "DJ", "DK", "DM", "DO", "DZ",
+  "EC", "EE", "EG", "EH", "ER", "ES", "ET",
+  "FI", "FJ", "FK", "FM", "FO", "FR",
+  "GA", "GB", "GD", "GE", "GF", "GG", "GH", "GI", "GL", "GM", "GN", "GP", "GQ", "GR", "GS", "GT",
+  "GU", "GW", "GY",
+  "HK", "HM", "HN", "HR", "HT", "HU",
+  "ID", "IE", "IL", "IM", "IN", "IO", "IQ", "IR", "IS", "IT",
+  "JE", "JM", "JO", "JP",
+  "KE", "KG", "KH", "KI", "KM", "KN", "KP", "KR", "KW", "KY", "KZ",
+  "LA", "LB", "LC", "LI", "LK", "LR", "LS", "LT", "LU", "LV", "LY",
+  "MA", "MC", "MD", "ME", "MF", "MG", "MH", "MK", "ML", "MM", "MN", "MO", "MP", "MQ", "MR", "MS",
+  "MT", "MU", "MV", "MW", "MX", "MY", "MZ",
+  "NA", "NC", "NE", "NF", "NG", "NI", "NL", "NO", "NP", "NR", "NU", "NZ",
+  "OM",
+  "PA", "PE", "PF", "PG", "PH", "PK", "PL", "PM", "PN", "PR", "PS", "PT", "PW", "PY",
+  "QA",
+  "RE", "RO", "RS", "RU", "RW",
+  "SA", "SB", "SC", "SD", "SE", "SG", "SH", "SI", "SJ", "SK", "SL", "SM", "SN", "SO", "SR", "SS",
+  "ST", "SV", "SX", "SY", "SZ",
+  "TC", "TD", "TF", "TG", "TH", "TJ", "TK", "TL", "TM", "TN", "TO", "TR", "TT", "TV", "TW", "TZ",
+  "UA", "UG", "UM", "US", "UY", "UZ",
+  "VA", "VC", "VE", "VG", "VI", "VN", "VU",
+  "WF", "WS",
+  "YE", "YT",
+  "ZA", "ZM", "ZW",
+  "XK",
+] as const;
+
+const ISO_COUNTRY_CODE_SET = new Set<string>(ISO_COUNTRY_CODES);
+
+/** Names YouTube shows that differ from the ICU label of the same code. */
 const NAME_ALIASES: Record<string, string> = {
   "united states of america": "US",
   usa: "US",
@@ -22,14 +69,13 @@ const NAME_ALIASES: Record<string, string> = {
   türkiye: "TR",
   turkey: "TR",
   "czech republic": "CZ",
-  czechia: "CZ",
   "viet nam": "VN",
-  vietnam: "VN",
   "cote d'ivoire": "CI",
   "côte d'ivoire": "CI",
+  "cote d ivoire": "CI",
   "ivory coast": "CI",
-  "myanmar (burma)": "MM",
   burma: "MM",
+  myanmar: "MM",
   "north macedonia": "MK",
   macedonia: "MK",
   eswatini: "SZ",
@@ -37,6 +83,17 @@ const NAME_ALIASES: Record<string, string> = {
   "cabo verde": "CV",
   "cape verde": "CV",
   kosovo: "XK",
+  "hong kong": "HK",
+  macau: "MO",
+  "republic of the congo": "CG",
+  "congo brazzaville": "CG",
+  "democratic republic of the congo": "CD",
+  "dr congo": "CD",
+  "congo kinshasa": "CD",
+  "east timor": "TL",
+  "holy see": "VA",
+  palestine: "PS",
+  "russian federation": "RU",
 };
 
 const COUNTRY_ROW_TITLES = new Set([
@@ -52,26 +109,43 @@ const COUNTRY_ROW_TITLES = new Set([
 
 let namesToCode: Map<string, string> | null = null;
 
+/**
+ * One spelling for a label: no diacritics, no punctuation, `&` read as `and`.
+ * "Côte d'Ivoire", "Cote d Ivoire" and "cote d'ivoire" all fold to one key.
+ */
+function labelKey(label: string): string {
+  return label
+    .replace(/['’]/g, "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/&/g, " and ")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
 function regionNames(): Map<string, string> {
   if (namesToCode) return namesToCode;
   const names = new Map<string, string>();
   const display = new Intl.DisplayNames(["en"], { type: "region" });
-  const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-  for (let first = 0; first < letters.length; first += 1) {
-    for (let second = 0; second < letters.length; second += 1) {
-      const code = `${letters[first]}${letters[second]}`;
-      let name: string | undefined;
-      try {
-        name = display.of(code);
-      } catch {
-        name = undefined;
-      }
-      if (!name || name.toUpperCase() === code) continue;
-      const key = name.toLowerCase();
-      if (!names.has(key)) names.set(key, code);
+  for (const code of ISO_COUNTRY_CODES) {
+    let label: string | undefined;
+    try {
+      label = display.of(code);
+    } catch {
+      label = undefined;
+    }
+    if (!label) continue;
+    // "Myanmar (Burma)" also answers to "Myanmar"; the bare name is what people type.
+    for (const variant of [label, label.replace(/\(.*?\)/g, " ")]) {
+      const key = labelKey(variant);
+      if (key && !names.has(key)) names.set(key, code);
     }
   }
-  for (const [name, code] of Object.entries(NAME_ALIASES)) names.set(name, code);
+  for (const [name, code] of Object.entries(NAME_ALIASES)) {
+    const key = labelKey(name);
+    if (key) names.set(key, code);
+  }
   namesToCode = names;
   return names;
 }
@@ -79,8 +153,12 @@ function regionNames(): Map<string, string> {
 /** "France" and "FR" both become FR. An unknown label stays empty. */
 export function countryCodeFromName(label: string): string | null {
   const trimmed = label.trim();
-  if (/^[A-Za-z]{2}$/.test(trimmed)) return trimmed.toUpperCase();
-  return regionNames().get(trimmed.toLowerCase()) ?? null;
+  if (/^[A-Za-z]{2}$/.test(trimmed)) {
+    // A bare two-letter label must be a live code — "DD" is retired, not Germany.
+    const code = trimmed.toUpperCase();
+    return ISO_COUNTRY_CODE_SET.has(code) ? code : null;
+  }
+  return regionNames().get(labelKey(trimmed)) ?? null;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -132,6 +210,11 @@ function countryFromAboutRecord(about: Record<string, unknown>): string | null {
   );
 }
 
+/** The About-panel country as YouTube spells it, before ISO mapping. */
+export function declaredCountryLabelFromBrowse(body: unknown): string | null {
+  return findAboutCountry(body);
+}
+
 /** Pulls the About-panel country out of ytInitialData / InnerTube JSON. */
 export function declaredCountryFromBrowse(body: unknown): string | null {
   const label = findAboutCountry(body);
@@ -163,20 +246,9 @@ function findAboutCountry(node: unknown): string | null {
   return null;
 }
 
-/** Extract the JSON object after `ytInitialData =`. */
-export function extractYtInitialData(html: string): unknown | null {
-  const markers = ["var ytInitialData = ", "ytInitialData = ", 'window["ytInitialData"] = '];
-  let start = -1;
-  let markerLen = 0;
-  for (const marker of markers) {
-    const at = html.indexOf(marker);
-    if (at >= 0 && (start < 0 || at < start)) {
-      start = at;
-      markerLen = marker.length;
-    }
-  }
-  if (start < 0) return null;
-  let i = start + markerLen;
+/** The object literal that starts at `from`, balanced over nested braces and strings. */
+function parseObjectAt(html: string, from: number): unknown | null {
+  let i = from;
   while (i < html.length && /\s/.test(html[i]!)) i += 1;
   if (html[i] !== "{") return null;
   let depth = 0;
@@ -209,6 +281,32 @@ export function extractYtInitialData(html: string): unknown | null {
   return null;
 }
 
+/**
+ * Extract the JSON object after `ytInitialData =`.
+ *
+ * A page carries several assignments, and the earliest marker is not always the
+ * JSON one — the About page can print `ytInitialData = ` inside a config string
+ * first. Trying only the first offset returned null on a perfectly good page,
+ * which read as "this channel declares no country" and dropped it.
+ */
+export function extractYtInitialData(html: string): unknown | null {
+  const markers = ["var ytInitialData = ", "ytInitialData = ", 'window["ytInitialData"] = '];
+  const starts: number[] = [];
+  for (const marker of markers) {
+    let at = html.indexOf(marker);
+    while (at >= 0 && starts.length < 24) {
+      starts.push(at + marker.length);
+      at = html.indexOf(marker, at + marker.length);
+    }
+  }
+  starts.sort((a, b) => a - b);
+  for (const start of starts) {
+    const parsed = parseObjectAt(html, start);
+    if (parsed) return parsed;
+  }
+  return null;
+}
+
 const ABOUT_TIMEOUT_MS = 15_000;
 const ABOUT_RETRY_GAP_MS = 400;
 
@@ -218,6 +316,8 @@ export type DeclaredCountryAttempt = {
   ok: boolean;
   error?: string;
   country: string | null;
+  /** The label YouTube printed, kept when it maps to no code. */
+  label?: string | null;
 };
 
 function aboutUrls(channelId: string, _invidiousOrigin?: string | null): Array<{ source: string; url: string }> {
@@ -231,7 +331,7 @@ async function fetchAboutOnce(
   url: string,
   source: string,
   fetchImpl: YouTubeFetch,
-): Promise<{ country: string | null; attempt: DeclaredCountryAttempt }> {
+): Promise<{ country: string | null; label: string | null; attempt: DeclaredCountryAttempt }> {
   let response: Awaited<ReturnType<YouTubeFetch>>;
   try {
     response = await fetchImpl(url, {
@@ -248,6 +348,7 @@ async function fetchAboutOnce(
   } catch (error) {
     return {
       country: null,
+      label: null,
       attempt: {
         source,
         status: null,
@@ -261,6 +362,7 @@ async function fetchAboutOnce(
   if (!response.ok) {
     return {
       country: null,
+      label: null,
       attempt: { source, status: response.status, ok: false, country: null },
     };
   }
@@ -270,6 +372,7 @@ async function fetchAboutOnce(
   if (!data) {
     return {
       country: null,
+      label: null,
       attempt: {
         source,
         status: response.status,
@@ -284,10 +387,18 @@ async function fetchAboutOnce(
     };
   }
 
-  const country = declaredCountryFromBrowse(data);
+  const label = declaredCountryLabelFromBrowse(data);
+  const country = label ? countryCodeFromName(label) : null;
   return {
     country,
-    attempt: { source, status: response.status, ok: true, country },
+    label,
+    attempt: {
+      source,
+      status: response.status,
+      ok: true,
+      country,
+      label: label && !country ? label : null,
+    },
   };
 }
 
@@ -306,20 +417,23 @@ export async function readDeclaredCountryDetailed(
   channelId: string,
   fetchImpl: YouTubeFetch,
   options?: { invidiousOrigin?: string | null },
-): Promise<{ country: string | null; attempts: DeclaredCountryAttempt[] }> {
+): Promise<{ country: string | null; label: string | null; attempts: DeclaredCountryAttempt[] }> {
   const attempts: DeclaredCountryAttempt[] = [];
-  if (!channelId.startsWith("UC")) return { country: null, attempts };
+  if (!channelId.startsWith("UC")) return { country: null, label: null, attempts };
 
   for (const target of aboutUrls(channelId, options?.invidiousOrigin)) {
     const first = await fetchAboutOnce(target.url, target.source, fetchImpl);
     attempts.push(first.attempt);
-    if (first.country) return { country: first.country, attempts };
+    if (first.country) return { country: first.country, label: first.label, attempts };
 
     await new Promise<void>((resolve) => setTimeout(resolve, ABOUT_RETRY_GAP_MS));
     const second = await fetchAboutOnce(target.url, target.source, fetchImpl);
     attempts.push(second.attempt);
-    if (second.country) return { country: second.country, attempts };
+    if (second.country) return { country: second.country, label: second.label, attempts };
   }
 
-  return { country: null, attempts };
+  // No code came back. Keep the label when YouTube printed one, so a missing
+  // alias shows up as "Germany → ?" instead of a silent "no country".
+  const printed = attempts.find((attempt) => attempt.label)?.label ?? null;
+  return { country: null, label: printed, attempts };
 }

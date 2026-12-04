@@ -69,21 +69,29 @@ async function fillViaInvidious(
 ) {
   let filled = 0;
   let stillEmpty = 0;
+  let unmapped = 0;
   let sampleLogged = 0;
+  const unmappedLabels = new Set<string>();
 
   for (let index = 0; index < creators.length; index += 1) {
     const creator = creators[index];
-    const { country, attempts } = await readDeclaredCountryDetailed(creator.youtubeChannelId, fetchImpl, {
+    const { country, label, attempts } = await readDeclaredCountryDetailed(creator.youtubeChannelId, fetchImpl, {
       invidiousOrigin,
     });
     if (!country) {
       stillEmpty += 1;
+      if (label) {
+        unmapped += 1;
+        unmappedLabels.add(label);
+      }
       if (logVerbose && sampleLogged < 3) {
         sampleLogged += 1;
+        const detail = attempts
+          .map((a) => `${a.source}:${a.status ?? "err"}${a.error ? `/${a.error}` : ""}`)
+          .join(", ");
         console.warn(
-          `empty ${creator.youtubeChannelId} (${creator.channelName}): ${attempts
-            .map((a) => `${a.source}:${a.status ?? "err"}${a.error ? `/${a.error}` : ""}`)
-            .join(", ")}`,
+          `empty ${creator.youtubeChannelId} (${creator.channelName}): ${detail}` +
+            (label ? ` [unmapped label ${JSON.stringify(label)}]` : ""),
         );
       }
     } else {
@@ -101,7 +109,7 @@ async function fillViaInvidious(
     }
   }
 
-  return { filled, stillEmpty, missing: 0, stopped: false };
+  return { filled, stillEmpty, unmapped, unmappedLabels: [...unmappedLabels].sort(), missing: 0, stopped: false };
 }
 
 async function fillViaYouTube(
@@ -163,7 +171,14 @@ async function main() {
   if (creators.length === 0) return;
 
   const catalog = await readCatalogSource();
-  let result: { filled: number; stillEmpty: number; missing: number; stopped: boolean };
+  let result: {
+    filled: number;
+    stillEmpty: number;
+    missing: number;
+    stopped: boolean;
+    unmapped?: number;
+    unmappedLabels?: string[];
+  };
 
   if (catalog === "invidious") {
     const origin = invidiousInstance(process.env.INVIDIOUS_INSTANCE);
@@ -185,6 +200,13 @@ async function main() {
   console.log(
     `done: ${result.filled} filled, ${result.stillEmpty} still empty (no About/API country), ${result.missing} not returned${result.stopped ? ", stopped on quota" : ""}`,
   );
+  if (result.unmapped && result.unmapped > 0) {
+    console.warn(
+      `${result.unmapped} of them print a country YouTube spells differently from the ISO table: ` +
+        `${result.unmappedLabels?.slice(0, 10).join(" · ") ?? ""}`,
+    );
+    console.warn("Add each of those labels to NAME_ALIASES in lib/youtube/declared-country.ts.");
+  }
   if (result.filled === 0 && result.stillEmpty > 0) {
     console.warn("Hint: re-run with --verbose to see About-page status codes from the container.");
   }
