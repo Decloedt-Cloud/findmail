@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ImportRow } from "@/lib/csv";
-import { discardCreatorIfUnreachable } from "@/lib/creators/contact";
+import { discardCreatorIfUnreachable, creatorHasUsableEmail } from "@/lib/creators/contact";
 import { readSpokenLanguage } from "@/lib/icp/confirm-spoken";
 import { importRow } from "@/lib/jobs/import";
 import { writeChannelIcp } from "@/lib/icp/channel-icp";
@@ -23,6 +23,7 @@ vi.mock("@/lib/db", () => ({
 
 vi.mock("@/lib/creators/contact", () => ({
   discardCreatorIfUnreachable: vi.fn(),
+  creatorHasUsableEmail: vi.fn(),
   USABLE_CONTACT: {},
   hasPublicContact: vi.fn(),
 }));
@@ -86,6 +87,9 @@ const row: ImportRow = {
   subscriberCount: 95700,
   websiteUrl: null,
   email: "hello@example.com",
+  instagramUrl: null,
+  twitterUrl: null,
+  tiktokUrl: null,
 };
 
 const profile = {
@@ -141,6 +145,7 @@ beforeEach(() => {
     recentPublicVideos: [{ id: "v1", title: "Une vidéo", description: "Jeux", publishedAt: "2026-11-01T00:00:00.000Z" }],
   });
   vi.mocked(discardCreatorIfUnreachable).mockResolvedValue(false);
+  vi.mocked(creatorHasUsableEmail).mockResolvedValue(true);
   db.prisma.emailContact.findUnique.mockResolvedValue(null);
   db.prisma.emailContact.create.mockResolvedValue({});
 });

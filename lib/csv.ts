@@ -7,6 +7,9 @@ export type CsvField =
   | "subscriber_count"
   | "website_url"
   | "email"
+  | "instagram_url"
+  | "twitter_url"
+  | "tiktok_url"
   | "ignore";
 
 /** French Excel exports use ";" and some tools use tabs. Pick whichever the header line uses most. */
@@ -119,6 +122,13 @@ const HEADER_ALIASES: Record<string, CsvField> = {
   email: "email",
   business_email: "email",
   contact_email: "email",
+  instagram_url: "instagram_url",
+  instagram: "instagram_url",
+  twitter_url: "twitter_url",
+  twitter: "twitter_url",
+  x_url: "twitter_url",
+  tiktok_url: "tiktok_url",
+  tiktok: "tiktok_url",
   // French headers (accents are stripped before lookup, see normalizeHeader).
   chaine_youtube: "channel_url",
   chaine: "channel_url",
@@ -158,6 +168,9 @@ export type ImportRow = {
   subscriberCount: number | null;
   websiteUrl: string | null;
   email: string | null;
+  instagramUrl: string | null;
+  twitterUrl: string | null;
+  tiktokUrl: string | null;
 };
 
 export type ImportIssue = { rowNumber: number; message: string };
@@ -197,6 +210,9 @@ export function mapImportRows(table: string[][], mapping: Record<number, CsvFiel
       subscriberCount,
       websiteUrl: read("website_url") || null,
       email: email || null,
+      instagramUrl: read("instagram_url") || null,
+      twitterUrl: read("twitter_url") || null,
+      tiktokUrl: read("tiktok_url") || null,
     });
   });
   return { rows, errors };

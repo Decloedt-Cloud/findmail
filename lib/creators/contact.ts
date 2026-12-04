@@ -52,6 +52,24 @@ function hasChannelIcp(value: unknown) {
 }
 
 /**
+ * Whether a saved creator has an address an advertiser could write to.
+ * Same bar as `discardCreatorIfUnreachable`: INVALID / NOT_FOUND do not count.
+ */
+export async function creatorHasUsableEmail(creatorId: string): Promise<boolean> {
+  const creator = await prisma.creator.findUnique({
+    where: { id: creatorId },
+    select: {
+      emails: {
+        where: { verificationStatus: { notIn: [...UNUSABLE_EMAIL] }, emailAddress: { not: "" } },
+        select: { id: true },
+        take: 1,
+      },
+    },
+  });
+  return (creator?.emails.length ?? 0) > 0;
+}
+
+/**
  * Drop a creator when there is no usable public contact, or when channel ICP is missing.
  * INVALID / NOT_FOUND emails do not count as contact.
  */

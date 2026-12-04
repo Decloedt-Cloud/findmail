@@ -1,14 +1,12 @@
 import { readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { DuplicateStrategy } from "@prisma/client";
-import { discardCreatorIfUnreachable } from "@/lib/creators/contact";
+import { discardCreatorIfUnreachable, creatorHasUsableEmail } from "@/lib/creators/contact";
+import { contactDiscoveryService } from "@/lib/creators/contact-probe";
 import { provenanceNote } from "@/lib/creators/email";
 import { mapImportRows, parseCsv, toCsv, type CsvField, type ImportRow } from "@/lib/csv";
 import { prisma, isUniqueViolation } from "@/lib/db";
-import { fetchPublicPage, fetchPublicText } from "@/lib/email/crawl";
-import { EmailDiscoveryService } from "@/lib/email/discovery";
 import { assessEmail } from "@/lib/email/normalize";
-import { hunterProviderFromEnv } from "@/lib/email/providers";
 import { writeChannelDomain } from "@/lib/icp/channel-domain";
 import { writeChannelIcp } from "@/lib/icp/channel-icp";
 import { resolveStagedImport } from "@/lib/imports/staged";
@@ -63,7 +61,16 @@ export async function runImport(jobId: string) {
   const items = await prisma.jobItem.findMany({ where: { jobId, status: { in: ["QUEUED", "RUNNING"] } }, orderBy: { externalKey: "asc" } });
   const total = await prisma.jobItem.count({ where: { jobId } });
   let index = total - items.length;
-  let duplicates = 0;
+  /**
+   * Seeded from the rows already settled, so a resumed run keeps the counters it
+   * had instead of starting again from zero.
+   */
+  const prior = await prisma.jobItem.groupBy({ by: ["status"], where: { jobId }, _count: { _all: true } });
+  const priorCount = (status: string) => prior.find((row) => row.status === status)?._count._all ?? 0;
+  let imported = priorCount("COMPLETED");
+  let failedCount = priorCount("FAILED");
+  let duplicates = job.duplicatesPrevented;
+  let noEmail = job.noEmailCount;
   for (const item of items) {
     if (await isCancelled(jobId)) break;
     const row = (item.result as StoredRow | null)?.input;
@@ -72,6 +79,8 @@ export async function runImport(jobId: string) {
     try {
       const saved = await importRow(row, batch.duplicateStrategy);
       if (saved.duplicate) duplicates += 1;
+      if (!saved.hasEmail) noEmail += 1;
+      imported += 1;
       await prisma.jobItem.update({
         where: { id: item.id },
         data: {
@@ -89,17 +98,20 @@ export async function runImport(jobId: string) {
     } catch (error) {
       const message = error instanceof Error ? error.message : "Import row failed";
       const retryable = error instanceof YouTubeApiError && error.code === "RETRYABLE";
+      failedCount += 1;
       await prisma.jobItem.update({ where: { id: item.id }, data: { status: "FAILED", lastError: message.slice(0, 500), result: { input: row } } });
       await recordJobError(jobId, message, item.externalKey, retryable);
       if (error instanceof YouTubeApiError && error.code === "QUOTA") {
-        await refreshJobCounts(jobId, { duplicates, errorSummary: message });
+        await refreshJobCounts(jobId, { duplicates, noEmail, errorSummary: message });
         await prisma.importBatch.update({ where: { id: batch.id }, data: { status: "PARTIALLY_COMPLETED", duplicateCount: duplicates, completedAt: new Date() } });
         await cleanupImportCsv(job.payload, batch.storedFilePath);
         return;
       }
     }
     index += 1;
-    await updateProgress(jobId, index, total);
+    /* Counters travel with the progress write: one statement per row, and the job
+       page stops showing four zeros while the records list is already moving. */
+    await updateProgress(jobId, index, total, { imported, failed: failedCount, duplicates, noEmail });
   }
 
   await ensureDataDirs();
@@ -109,7 +121,7 @@ export async function runImport(jobId: string) {
     errorReportPath = path.join(paths.imports, `${batch.id}-errors.csv`);
     await writeFile(errorReportPath, toCsv(["record", "message"], failed.map((item) => [item.externalKey, item.lastError ?? ""])), "utf8");
   }
-  const status = await refreshJobCounts(jobId, { duplicates });
+  const status = await refreshJobCounts(jobId, { duplicates, noEmail });
   const success = await prisma.jobItem.count({ where: { jobId, status: "COMPLETED" } });
   await prisma.importBatch.update({
     where: { id: batch.id },
@@ -232,6 +244,17 @@ async function channelDomainFor(
   }
 }
 
+/** A social column, kept only when it is a public http(s) address — never a trap. */
+function socialUrl(value: string | null | undefined): string | null {
+  const raw = value?.trim();
+  if (!raw) return null;
+  try {
+    return assertPublicHttpUrl(raw).toString();
+  } catch {
+    return null;
+  }
+}
+
 export async function importRow(row: ImportRow, strategy: DuplicateStrategy) {
   let channelId = row.channelId;
   let resolvedName = row.channelName;
@@ -291,6 +314,13 @@ export async function importRow(row: ImportRow, strategy: DuplicateStrategy) {
   if (!channelId) throw new Error("Could not determine a YouTube channel id");
   handle = handle ?? reference.handle ?? null;
 
+  /** Contact columns the build already crawled: written as-is, so no second crawl. */
+  const supplied = {
+    instagram: socialUrl(row.instagramUrl),
+    twitter: socialUrl(row.twitterUrl),
+    tiktok: socialUrl(row.tiktokUrl),
+  };
+
   const existing = await prisma.creator.findUnique({ where: { youtubeChannelId: channelId } });
   const storedCriteria = existing ? criteriaOf(existing) : null;
   // ICP is needed for new channels, for existing channels without one, and when UPDATE refreshes them.
@@ -325,11 +355,18 @@ export async function importRow(row: ImportRow, strategy: DuplicateStrategy) {
     : null;
 
   if (existing && strategy === "SKIP") {
-    if (icp) {
+    /* A duplicate keeps what it has; the CSV only fills a column still empty. */
+    const keepSupplied = {
+      ...(supplied.instagram && !existing.instagramUrl ? { instagramUrl: supplied.instagram } : {}),
+      ...(supplied.twitter && !existing.twitterUrl ? { twitterUrl: supplied.twitter } : {}),
+      ...(supplied.tiktok && !existing.tiktokUrl ? { tiktokUrl: supplied.tiktok } : {}),
+    };
+    if (icp || Object.keys(keepSupplied).length > 0) {
       await prisma.creator.update({
         where: { id: existing.id },
         data: {
-          channelIcp: icp,
+          ...keepSupplied,
+          channelIcp: icp ?? undefined,
           ...(domain ? { channelDomain: domain } : {}),
         },
       });
@@ -371,7 +408,7 @@ export async function importRow(row: ImportRow, strategy: DuplicateStrategy) {
     if (await discardCreatorIfUnreachable(existing.id)) {
       throw new Error("No usable public contact (email or social). The channel was not kept.");
     }
-    return { creatorId: existing.id, duplicate: true };
+    return { creatorId: existing.id, duplicate: true, hasEmail: await creatorHasUsableEmail(existing.id) };
   }
 
   const website = row.websiteUrl ? assertPublicHttpUrl(row.websiteUrl).toString() : null;
@@ -388,6 +425,9 @@ export async function importRow(row: ImportRow, strategy: DuplicateStrategy) {
     officialWebsiteUrl: website,
     websiteStatus: website ? ("FOUND" as const) : ("UNKNOWN" as const),
     websiteEvidence: website ? "Website URL supplied in the imported CSV." : null,
+    ...(supplied.instagram ? { instagramUrl: supplied.instagram } : {}),
+    ...(supplied.twitter ? { twitterUrl: supplied.twitter } : {}),
+    ...(supplied.tiktok ? { tiktokUrl: supplied.tiktok } : {}),
     discoverySource: "CSV_IMPORT" as const,
     discoveredAt: new Date(),
     channelIcp: icp ?? undefined,
@@ -433,6 +473,9 @@ export async function importRow(row: ImportRow, strategy: DuplicateStrategy) {
       where: { id: existing.id },
       data: {
         ...merged,
+        ...(supplied.instagram && !existing.instagramUrl ? { instagramUrl: supplied.instagram } : {}),
+        ...(supplied.twitter && !existing.twitterUrl ? { twitterUrl: supplied.twitter } : {}),
+        ...(supplied.tiktok && !existing.tiktokUrl ? { tiktokUrl: supplied.tiktok } : {}),
         channelIcp: icp ?? undefined,
         ...(domain ? { channelDomain: domain } : {}),
       },
@@ -480,7 +523,7 @@ export async function importRow(row: ImportRow, strategy: DuplicateStrategy) {
     });
   });
   await fillMissingMatchCriteria(await youtube(), creatorId, channelId, storedCriteria);
-  return { creatorId, duplicate };
+  return { creatorId, duplicate, hasEmail: await creatorHasUsableEmail(creatorId) };
 }
 
 /** Same public crawl as Email Finder / Discover, when the CSV row had no contact. */
@@ -514,18 +557,8 @@ async function discoverContactIfMissing(creatorId: string) {
     return;
   }
 
-  const hunter = hunterProviderFromEnv({
-    provider: process.env.CONTACT_PROVIDER,
-    apiKey: process.env.CONTACT_SEARCH_API_KEY,
-  });
-  const discovery = new EmailDiscoveryService({
-    maxPages: Number(process.env.MAX_PAGES_PER_DOMAIN || 10),
-    fetchPage: fetchPublicPage,
-    fetchText: fetchPublicText,
-    licensedLookup: hunter.configured ? (domain) => hunter.findByDomain(domain) : undefined,
-  });
   try {
-    const outcome = await discovery.discover({
+    const outcome = await contactDiscoveryService().discover({
       description: creator.description,
       channelUrl: creator.channelUrl,
       existingWebsite: creator.officialWebsiteUrl,

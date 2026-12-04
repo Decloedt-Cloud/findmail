@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, unlinkSync, writeFileSync } from "fs";
 import path from "path";
 import { toCsv } from "@/lib/csv";
+import { EMPTY_CONTACT, hasUsableContact, probeContact, type ProbedContact } from "@/lib/creators/contact-probe";
 import { prisma } from "@/lib/db";
 import { DISCOVERY_DOMAINS } from "@/lib/discovery-catalog";
 import { ICP_MAX_SUBSCRIBERS, ICP_MIN_SUBSCRIBERS } from "@/lib/icp/audience";
@@ -38,6 +39,12 @@ export type BuildIcpCsvPayload = {
   includeExisting?: boolean;
   queries?: string[];
   outPath?: string;
+  /**
+   * Keep only channels with a usable public contact. Default on: the import
+   * deletes a channel that has none, so a row without one is wasted work.
+   * `ICP_REQUIRE_CONTACT=0` turns the crawl off and writes every ICP-band row.
+   */
+  requireContact?: boolean;
 };
 
 function sleep(ms: number) {
@@ -74,27 +81,49 @@ function resolveClient(source: BuildIcpCsvPayload["source"]): {
   };
 }
 
-function channelRow(channel: YouTubeChannel): unknown[] {
+function channelUrlOf(channel: YouTubeChannel): string {
   const handle = channel.customUrl?.replace(/^@/, "") || "";
-  const channelUrl = handle
+  return handle
     ? `https://www.youtube.com/@${handle}`
     : `https://www.youtube.com/channel/${channel.id}`;
+}
+
+/**
+ * A row carries the contact the build already crawled. The import writes that
+ * contact straight onto the creator, so it never pays a second crawl — and a
+ * channel that has none never reaches the CSV at all.
+ */
+function channelRow(channel: YouTubeChannel, contact: ProbedContact): unknown[] {
   return [
     channel.id,
     channel.title,
-    channelUrl,
+    channelUrlOf(channel),
     channel.country ?? "",
     channel.subscriberCount ?? "",
+    contact.email ?? "",
+    contact.websiteUrl ?? "",
+    contact.instagram ?? "",
+    contact.twitter ?? "",
+    contact.tiktok ?? "",
   ];
 }
 
+const CSV_HEADERS = [
+  "channel_id",
+  "channel_name",
+  "channel_url",
+  "country",
+  "subscriber_count",
+  "email",
+  "website_url",
+  "instagram_url",
+  "twitter_url",
+  "tiktok_url",
+];
+
 function writeCsv(outPath: string, rows: unknown[][]) {
   mkdirSync(path.dirname(outPath), { recursive: true });
-  writeFileSync(
-    outPath,
-    toCsv(["channel_id", "channel_name", "channel_url", "country", "subscriber_count"], rows),
-    "utf8",
-  );
+  writeFileSync(outPath, toCsv(CSV_HEADERS, rows), "utf8");
 }
 
 /** Queue at most one BUILD_ICP_CSV at a time (cron-safe). */
@@ -136,6 +165,11 @@ export async function runBuildIcpCsv(jobId: string) {
   const outPath = path.resolve(payload.outPath?.trim() || DEFAULT_OUT);
   const noImport = Boolean(payload.noImport);
   const includeExisting = Boolean(payload.includeExisting);
+  /**
+   * Contact is the bar the import will hold the row to anyway. Filtering here
+   * means the CSV only names channels that can actually be kept.
+   */
+  const requireContact = payload.requireContact ?? process.env.ICP_REQUIRE_CONTACT !== "0";
 
   const existing = includeExisting
     ? new Set<string>()
@@ -172,6 +206,7 @@ export async function runBuildIcpCsv(jobId: string) {
     queries: searchQueries.length,
     pages,
     gapMs,
+    requireContact,
   });
 
   try {
@@ -252,6 +287,8 @@ export async function runBuildIcpCsv(jobId: string) {
     let failed = 0;
     let outOfBand = 0;
     let missingCountry = 0;
+    let noContact = 0;
+    let contactUnknown = 0;
     let lastFlush = 0;
     let lastProgressMs = 0;
     const enrichStarted = Date.now();
@@ -265,6 +302,7 @@ export async function runBuildIcpCsv(jobId: string) {
         inCsv: 0,
         outOfBand: 0,
         missingCountry: 0,
+        noContact: 0,
         errors: 0,
         pct: ids.length === 0 ? 100 : 0,
       },
@@ -298,7 +336,7 @@ export async function runBuildIcpCsv(jobId: string) {
             : `~${(etaMs / 60_000).toFixed(1)}m left`;
       const message =
         `enrich ${done}/${ids.length} (${enrichPct}%) · in CSV: ${rows.length}` +
-        ` · out of band: ${outOfBand} · no country: ${missingCountry} · errors: ${failed} · ${eta}`;
+        ` · out of band: ${outOfBand} · no country: ${missingCountry} · no contact: ${noContact} · errors: ${failed} · ${eta}`;
       ui = patchIcpBuildProgress(ui, {
         phase: "enrich",
         message,
@@ -308,6 +346,7 @@ export async function runBuildIcpCsv(jobId: string) {
           inCsv: rows.length,
           outOfBand,
           missingCountry,
+          noContact,
           errors: failed,
           pct: enrichPct,
         },
@@ -383,7 +422,33 @@ export async function runBuildIcpCsv(jobId: string) {
           continue;
         }
         seen.add(channel.id);
-        rows.push(channelRow(channel));
+
+        /* No contact, no row: the import would delete this channel anyway. */
+        let contact: ProbedContact = EMPTY_CONTACT;
+        let probeFailed = false;
+        if (requireContact) {
+          try {
+            contact = await probeContact({
+              description: channel.description || null,
+              channelUrl: channelUrlOf(channel),
+            });
+          } catch (error) {
+            // A crawl that broke is not proof the channel is unreachable: keep it
+            // and let the import decide, rather than losing a good creator.
+            probeFailed = true;
+            logger.warn("icp csv contact probe failed", {
+              jobId,
+              channelId: channel.id,
+              message: error instanceof Error ? error.message.slice(0, 300) : String(error),
+            });
+          }
+          if (probeFailed) contactUnknown += 1;
+          else if (!hasUsableContact(contact)) {
+            noContact += 1;
+            continue;
+          }
+        }
+        rows.push(channelRow(channel, contact));
       }
 
       const done = Math.min(i + batch.length, ids.length);
@@ -404,7 +469,7 @@ export async function runBuildIcpCsv(jobId: string) {
         // ignore
       }
       const emptyMsg =
-        `No ICP-band rows (out of band: ${outOfBand}, no country: ${missingCountry}, lookup errors: ${failed}).`;
+        `No keepable rows (out of band: ${outOfBand}, no country: ${missingCountry}, no contact: ${noContact}, lookup errors: ${failed}).`;
       patchIcpBuildProgress(ui, {
         status: "empty",
         phase: "done",
@@ -416,6 +481,7 @@ export async function runBuildIcpCsv(jobId: string) {
           inCsv: 0,
           outOfBand,
           missingCountry,
+          noContact,
           errors: failed,
           pct: 100,
         },
@@ -433,7 +499,7 @@ export async function runBuildIcpCsv(jobId: string) {
           completedAt: new Date(),
         },
       });
-      logger.info("icp csv build empty", { jobId, outOfBand, missingCountry, failed });
+      logger.info("icp csv build empty", { jobId, outOfBand, missingCountry, noContact, contactUnknown, failed });
       return;
     }
 
@@ -527,6 +593,8 @@ export async function runBuildIcpCsv(jobId: string) {
     logger.info("icp csv build completed", {
       jobId,
       rows: queued.rowCount,
+      noContact,
+      contactUnknown,
       importJobId: queued.processingJobId,
     });
   } catch (error) {

@@ -78,9 +78,33 @@ export async function refreshJobCounts(jobId: string, extra?: { noEmail?: number
   return status;
 }
 
-export async function updateProgress(jobId: string, processed: number, total: number) {
+/** The four counters the job page shows beside the progress bar. */
+export type JobCounters = {
+  /** Rows saved as a creator. */
+  imported: number;
+  failed: number;
+  duplicates: number;
+  /** Saved channels with no address to write to. */
+  noEmail: number;
+};
+
+export async function updateProgress(jobId: string, processed: number, total: number, counters?: JobCounters) {
   await prisma.processingJob.update({
     where: { id: jobId },
-    data: { processedRecords: processed, totalRecords: total, progress: progressPercent(processed, total) },
+    data: {
+      processedRecords: processed,
+      totalRecords: total,
+      progress: progressPercent(processed, total),
+      /* Written in the same statement, so a live import shows its counters as it
+         goes instead of leaving every tile at zero until the run ends. */
+      ...(counters
+        ? {
+            successCount: counters.imported,
+            failureCount: counters.failed,
+            duplicatesPrevented: counters.duplicates,
+            noEmailCount: counters.noEmail,
+          }
+        : {}),
+    },
   });
 }

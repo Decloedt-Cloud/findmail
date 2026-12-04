@@ -18,6 +18,8 @@ export type IcpBuildProgress = {
     inCsv: number;
     outOfBand: number;
     missingCountry: number;
+    /** Dropped at build: no public email and no social profile to reach them. */
+    noContact?: number;
     errors: number;
     pct: number;
   };

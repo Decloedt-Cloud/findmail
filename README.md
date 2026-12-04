@@ -113,7 +113,9 @@ Exports use the columns `channel_name`, `channel_id`, `channel_url`, `country`, 
 
 ### Hourly ICP seed (server cron)
 
-On the findmail host (`DATABASE_URL`, `INVIDIOUS_INSTANCE`, Redis + **worker** running), the cron/CLI **queues a `BUILD_ICP_CSV` processing job**. The worker searches PUBLIC 5k–1M channels **with a declared About-panel country** (same rule as Discover), writes the staged CSV, then queues `IMPORT_CHANNELS` (SKIP duplicates). Cancel the build from **Processing jobs**. When the import finishes, the staged CSV is deleted.
+On the findmail host (`DATABASE_URL`, `INVIDIOUS_INSTANCE`, Redis + **worker** running), the cron/CLI **queues a `BUILD_ICP_CSV` processing job**. The worker searches PUBLIC 5k–1M channels **with a declared About-panel country** (same rule as Discover), crawls each one for a **public contact** (email or social profile), and writes the staged CSV with that contact in its `email` / `website_url` / `instagram_url` / `twitter_url` / `tiktok_url` columns. A channel with no contact is not written at all — the import would delete it. Then it queues `IMPORT_CHANNELS` (SKIP duplicates). Cancel the build from **Processing jobs**. When the import finishes, the staged CSV is deleted.
+
+Because the crawl happens at build time, the build is the slow phase (it visits each channel's site once) while the import stays fast (it stores the contact the CSV already carries). `ICP_REQUIRE_CONTACT=0`, or `--no-contact`, writes every ICP-band row and leaves contact discovery to the import.
 
 On Docker Compose, run the enqueue command inside `web` (same env/DB as the app). The **worker** container must share the Invidious Docker network (`invidious_default`) so lookups reach `http://invidious:3000`.
 

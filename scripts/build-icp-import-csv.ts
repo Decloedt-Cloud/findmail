@@ -13,6 +13,7 @@
  *
  * Options: --source auto|invidious|youtube · --gap <ms> · --pages <n> · --region XX
  *          --no-import · --include-existing · --query "phrase" (repeatable)
+ *          --no-contact (write every ICP-band row, even without a public contact)
  */
 import "../lib/load-env";
 import { ensureBuildIcpCsvJob, type BuildIcpCsvPayload } from "../lib/jobs/build-icp-csv";
@@ -54,6 +55,7 @@ async function main() {
     region: argValue("--region", "") || undefined,
     noImport: hasFlag("--no-import"),
     includeExisting: hasFlag("--include-existing"),
+    requireContact: hasFlag("--no-contact") ? false : undefined,
     queries: queries.length > 0 ? queries : undefined,
   };
 

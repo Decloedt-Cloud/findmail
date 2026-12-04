@@ -24,8 +24,24 @@ describe("csv import", () => {
     expect(mapped.rows[0]?.country).toBeNull();
   });
 
-  it("maps flexible headers and reports duplicate channel ids", () => {
-    const table = parseCsv("Channel Name,Subscribers,Email\nAda,1000,ada@brand.com\n");
+  it("reads the contact columns the ICP build writes", () => {
+    /* The build crawls each channel before writing the row, so the import can
+       store the contact without a second crawl. */
+    const table = parseCsv(
+      "channel_id,channel_name,channel_url,country,subscriber_count,email,website_url,instagram_url,twitter_url,tiktok_url\n" +
+        "UC1,Ada,https://www.youtube.com/@ada,FR,42000,hello@ada.fr,https://ada.fr,https://instagram.com/ada,https://twitter.com/ada,https://tiktok.com/@ada\n",
+    );
+    const mapped = mapImportRows(table, suggestMapping(table[0] ?? []));
+    expect(mapped.rows[0]).toMatchObject({
+      email: "hello@ada.fr",
+      websiteUrl: "https://ada.fr",
+      instagramUrl: "https://instagram.com/ada",
+      twitterUrl: "https://twitter.com/ada",
+      tiktokUrl: "https://tiktok.com/@ada",
+    });
+  });
+
+  it("maps flexible headers and reports duplicate channel ids", () => {    const table = parseCsv("Channel Name,Subscribers,Email\nAda,1000,ada@brand.com\n");
     const mapping = suggestMapping(table[0] ?? []);
     const mapped = mapImportRows(table, mapping);
     expect(mapped.rows[0]?.channelName).toBe("Ada");
