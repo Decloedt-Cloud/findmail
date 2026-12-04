@@ -143,6 +143,8 @@ Progress shows in **Processing jobs**, on the **Dashboard** card, and under **Im
 
 An administrator can **pause, resume, or start a run now** from the **Dashboard → ICP harvest** card. Pause is a row in `AppSetting` (`harvestIcp.paused`), so it survives a worker restart; a run in flight is cancelled within seconds instead of finishing its slice. Resuming queues a slice immediately rather than waiting for the next tick.
 
+A start that queues nothing now says why, beside the button — the previous version returned `200` with no run and left the card unchanged. A **rate-limit hold** (`harvestIcp.cooldownUntil`) can be lifted from the same card ("Clear the hold" → confirm), which clears the row and takes a slice at once; the clear is audited (`harvest.clear-cooldown`). A run the worker abandoned — the row stays `RUNNING` after a rebuild and BullMQ never retries it (`attempts: 1`) — is recovered instead of blocking the sweep forever: `RUNNING` past the run cap + 5 min, or `QUEUED` past 15 min, is closed as `CANCELLED` with "Recovered: the worker stopped before this run finished."
+
 Start a run immediately after a deploy with:
 
 ```bash

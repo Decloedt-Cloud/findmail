@@ -6,8 +6,9 @@ import { prisma } from "@/lib/db";
 import { ICP_MAX_SUBSCRIBERS, ICP_MIN_SUBSCRIBERS } from "@/lib/icp/audience";
 import { publishedAfterIso } from "@/lib/icp/queries";
 import { JobCancelled, isCancelled, markRunning, throwIfCancelled } from "@/lib/jobs/progress";
-import { enqueueProcessingJob } from "@/lib/jobs/queue";
+import { enqueueProcessingJob, removeQueuedBullJob } from "@/lib/jobs/queue";
 import { selectHarvestTarget, type HarvestHistoryEntry } from "@/lib/jobs/harvest-slice";
+import { isStaleHarvestRun } from "@/lib/jobs/harvest-stale";
 import { logger } from "@/lib/logger";
 import type { HarvestLive } from "@/lib/jobs/harvest-live";
 import type { EmailDiscoveryOutcome } from "@/lib/email/discovery";
@@ -140,6 +141,15 @@ export async function harvestCooldownUntil(): Promise<number> {
   return Number.isFinite(until) ? until : 0;
 }
 
+/**
+ * Lift the rate-limit cooldown. The cooldown protects the Invidious instance, so
+ * only an operator decides it is over — after checking the instance answers.
+ */
+export async function clearHarvestCooldown(): Promise<void> {
+  await prisma.appSetting.deleteMany({ where: { key: COOLDOWN_KEY } });
+  logger.info("harvest cooldown cleared");
+}
+
 /** True when the operator paused the sweep from the dashboard. */
 export async function isHarvestPaused(): Promise<boolean> {
   const setting = await prisma.appSetting.findUnique({ where: { key: PAUSED_KEY } });
@@ -195,6 +205,35 @@ export async function nextHarvestTarget() {
 }
 
 /**
+ * Close the harvest runs a killed worker left behind.
+ *
+ * Without this, one rebuild during a run wedges the sweep for good: the row stays
+ * `RUNNING`, BullMQ never retries it (`attempts: 1`), and every later tick — and
+ * the Start button — reads "already queued or running". The row is marked
+ * cancelled so the history still shows what happened.
+ */
+export async function recoverStaleHarvestRuns(now = new Date()): Promise<number> {
+  const rows = await prisma.processingJob.findMany({
+    where: { type: "HARVEST_ICP_CHANNELS", status: { in: ["QUEUED", "RUNNING"] } },
+    select: { id: true, status: true, startedAt: true, createdAt: true, bullJobId: true },
+  });
+  const stale = rows.filter((row) => isStaleHarvestRun(row, HARVEST_MAX_RUN_MS, now));
+  for (const row of stale) {
+    await prisma.processingJob.update({
+      where: { id: row.id },
+      data: {
+        status: "CANCELLED",
+        completedAt: now,
+        errorSummary: "Recovered: the worker stopped before this run finished.",
+      },
+    });
+    await removeQueuedBullJob(row.bullJobId).catch(() => undefined);
+  }
+  if (stale.length > 0) logger.warn("harvest stale runs recovered", { count: stale.length });
+  return stale.length;
+}
+
+/**
  * Why the sweep cannot take a slice right now, in a line a person can read.
  * Both the scheduler and the dashboard button go through this, so the reason a
  * run was not queued is never a guess.
@@ -233,6 +272,12 @@ export async function harvestBlockedReason(now = new Date()): Promise<string | n
  * ICP match in the way, or a cooldown after a rate limit.
  */
 export async function ensureHarvestIcpJob(now = new Date()): Promise<string | null> {
+  /* A run the worker never finished must not block the sweep forever. */
+  await recoverStaleHarvestRuns(now).catch((error) => {
+    logger.warn("harvest stale recovery skipped", {
+      message: error instanceof Error ? error.message.slice(0, 300) : "unknown",
+    });
+  });
   if (await harvestBlockedReason(now)) return null;
 
   const target = await nextHarvestTarget();

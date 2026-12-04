@@ -10,10 +10,12 @@ import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
 import { removeQueuedBullJob } from "@/lib/jobs/queue";
 import {
+  clearHarvestCooldown,
   ensureHarvestIcpJob,
   harvestBlockedReason,
   harvestCooldownUntil,
   isHarvestPaused,
+  recoverStaleHarvestRuns,
   setHarvestPaused,
 } from "@/lib/jobs/harvest-icp";
 import { invidiousInstance } from "@/lib/youtube/invidious";
@@ -105,6 +107,13 @@ async function readLastRun(): Promise<HarvestLastRun | null> {
 
 export async function harvestControlState(): Promise<HarvestControlState> {
   const available = Boolean(invidiousInstance(process.env.INVIDIOUS_INSTANCE));
+  /* Read the state through the same recovery the scheduler runs, so the card
+     stops reporting a run that no worker is executing. */
+  await recoverStaleHarvestRuns().catch((error) => {
+    logger.warn("harvest stale recovery skipped", {
+      message: error instanceof Error ? error.message.slice(0, 300) : "unknown",
+    });
+  });
   const [paused, cooldown, activeRun, lastRun] = await Promise.all([
     isHarvestPaused(),
     harvestCooldownUntil(),
@@ -165,8 +174,34 @@ export async function resumeHarvest(userId: string): Promise<HarvestControlState
     );
   }
   await setHarvestPaused(false);
-  const queuedJobId = await ensureHarvestIcpJob();
-  await audit(userId, "harvest.resume", "appSetting", undefined, { queued: Boolean(queuedJobId) });
+  /* The button must never look like it did nothing: when the sweep cannot start,
+     the reason travels back with the state and the card prints it. */
+  const blocked = await harvestBlockedReason();
+  const queuedJobId = blocked ? null : await ensureHarvestIcpJob();
+  if (blocked) logger.info("harvest manual start refused", { reason: blocked });
+  await audit(userId, "harvest.resume", "appSetting", undefined, { queued: Boolean(queuedJobId), blocked });
   logger.info("harvest resumed", { queuedJobId });
   return { ...(await harvestControlState()), queuedJobId };
+}
+
+/**
+ * Lift a rate-limit cooldown and take a slice straight away.
+ *
+ * The cooldown is a 20-minute hold after a 429, and an operator who has just
+ * checked that the instance answers should not have to wait it out. The clear is
+ * audited; the queue goes through the same gate as `start`, so a second blocker
+ * (a run in flight, a user job) still holds it back and is reported.
+ */
+export async function clearCooldownAndStartHarvest(
+  userId: string,
+): Promise<HarvestControlState & { queuedJobId: string | null }> {
+  if (!invidiousInstance(process.env.INVIDIOUS_INSTANCE)) {
+    throw new ApiError(
+      400,
+      "Invidious is not configured. Set INVIDIOUS_INSTANCE on the server and restart the worker.",
+    );
+  }
+  await clearHarvestCooldown();
+  await audit(userId, "harvest.clear-cooldown", "appSetting");
+  return resumeHarvest(userId);
 }

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { ApiError, jsonError, readJson, requireAdmin, requireUser } from "@/lib/api";
-import { harvestControlState, pauseHarvest, resumeHarvest } from "@/lib/jobs/harvest-control";
+import { harvestControlState, clearCooldownAndStartHarvest, pauseHarvest, resumeHarvest } from "@/lib/jobs/harvest-control";
 
 export async function GET() {
   try {
@@ -29,7 +29,11 @@ export async function POST(request: Request) {
       const { queuedJobId, ...state } = await resumeHarvest(user.id);
       return NextResponse.json({ state, queuedJobId });
     }
-    throw new ApiError(400, "Unknown action. Use `start`, `pause` or `resume`.");
+    if (action === "clear-cooldown") {
+      const { queuedJobId, ...state } = await clearCooldownAndStartHarvest(user.id);
+      return NextResponse.json({ state, queuedJobId });
+    }
+    throw new ApiError(400, "Unknown action. Use `start`, `pause`, `resume` or `clear-cooldown`.");
   } catch (error) {
     return jsonError(error);
   }

@@ -46,6 +46,8 @@ export function HarvestControlCard() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [confirmingCooldown, setConfirmingCooldown] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
 
   const reload = useCallback(() => setReloadKey((key) => key + 1), []);
@@ -75,20 +77,28 @@ export function HarvestControlCard() {
     return () => window.clearInterval(timer);
   }, [state?.activeRun]);
 
-  const run = async (action: "start" | "pause" | "resume") => {
+  const run = async (action: "start" | "pause" | "resume" | "clear-cooldown") => {
     setBusy(true);
     setActionError(null);
+    setNotice(null);
     try {
-      const result = await api<{ state: State }>("/api/harvest", {
+      const result = await api<{ state: State; queuedJobId?: string | null }>("/api/harvest", {
         method: "POST",
         body: JSON.stringify({ action }),
       });
       setState((current) => ({ ...result.state, canControl: current?.canControl ?? true }));
+      /* A start that queued nothing used to look identical to a start that
+         worked. Say which one happened, beside the button. */
+      if (action !== "pause") {
+        if (result.queuedJobId) setNotice("A slice is queued. It starts as soon as the worker is free.");
+        else setNotice(result.state.blockedReason ?? "The run could not start. Please try again in a moment.");
+      }
     } catch (error) {
       setActionError(error instanceof Error ? error.message : "We couldn't change the harvest. Please try again.");
       reload();
     } finally {
       setBusy(false);
+      setConfirmingCooldown(false);
     }
   };
 
@@ -177,6 +187,45 @@ export function HarvestControlCard() {
         ) : null}
 
         {actionError ? <p className="text-[13px] text-destructive">{actionError}</p> : null}
+        {notice ? <p className="text-[13px] text-muted-foreground">{notice}</p> : null}
+
+        {/* The cooldown is not an error, it is a hold. An operator who has just
+            checked the instance can lift it, but only on purpose. */}
+        {state.cooldownUntil && !state.paused && !state.activeRun ? (
+          <div className="rounded-lg border border-border px-3 py-2.5">
+            <p className="text-[13px] text-muted-foreground">
+              Invidious asked us to slow down. The sweep resumes on its own when the hold ends.
+            </p>
+            {confirmingCooldown ? (
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <span className="text-[13px] font-medium text-foreground">Clear the hold and start a slice now?</span>
+                <Button type="button" size="sm" disabled={busy} onClick={() => run("clear-cooldown")}>
+                  {busy ? "Starting…" : "Clear and start"}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy}
+                  onClick={() => setConfirmingCooldown(false)}
+                >
+                  Cancel
+                </Button>
+              </div>
+            ) : (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="mt-2"
+                disabled={busy}
+                onClick={() => setConfirmingCooldown(true)}
+              >
+                Clear the hold
+              </Button>
+            )}
+          </div>
+        ) : null}
 
         {!state.available ? null : state.canControl ? (
           <div className="flex flex-wrap items-center gap-2">
