@@ -123,6 +123,7 @@ const BUDGET_MS_PER_CHANNEL = numberFromEnv("HF_INGEST_MS_PER_CHANNEL", HF_BUDGE
 export function hfIngestMsPerChannel(): number {
   return CALL_GAP_MS * CALLS_PER_CANDIDATE;
 }
+
 /**
  * Minimum space between two runs, whatever started the previous one. A worker
  * restart re-registers the cron; without this it could fire one minute after a
@@ -176,6 +177,16 @@ export type HfIngestPayload = {
 };
 
 export type { HfIngestCounters };
+
+/**
+ * The phase a run is in, read from its payload, or null for a run the worker has
+ * not picked yet (no `live` written). The card uses it to say *what* the numbers
+ * count: ids collected from the dataset during sampling, channels browsed after.
+ */
+export function hfIngestLivePhase(raw: unknown): HfIngestLive["phase"] | null {
+  const phase = readPayload(raw)?.live?.phase;
+  return phase === "sample" || phase === "enrich" || phase === "done" ? phase : null;
+}
 
 function readPayload(raw: unknown): HfIngestPayload | null {
   if (!raw || typeof raw !== "object") return null;

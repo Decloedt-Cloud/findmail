@@ -14,6 +14,7 @@ type ActiveRun = {
   name: string;
   status: string;
   progress: number;
+  phase: "sample" | "enrich" | "done" | null;
   checked: number;
   total: number;
   kept: number;
@@ -50,6 +51,22 @@ const SOURCE_LABEL: Record<"invidious" | "youtube", string> = {
   invidious: "Invidious",
   youtube: "the YouTube Data API",
 };
+
+/**
+ * One line that says *what* the numbers count. During sampling nothing is
+ * stored yet, so "0 kept" alone reads like a failure instead of a phase.
+ */
+function runStatusLine(run: ActiveRun): string {
+  const checked = formatNumber(run.checked);
+  const total = formatNumber(Math.max(run.total, 1));
+  if (run.phase === "sample") {
+    return `Collecting ids from the dataset · ${checked}/${total} · nothing stored until browsing starts`;
+  }
+  if (run.phase === "enrich") {
+    return `Browsing channels · ${checked}/${total} · ${formatNumber(run.kept)} kept`;
+  }
+  return `${checked}/${total} candidates · ${formatNumber(run.kept)} kept`;
+}
 
 export function HfIngestCard() {
   const [state, setState] = useState<State | null>(null);
@@ -153,7 +170,6 @@ export function HfIngestCard() {
   const running = Boolean(state.activeRun);
   const tone = running ? "blue" : "muted";
   const label = running ? (state.activeRun?.status === "QUEUED" ? "Queued" : "Running") : "Waiting";
-  const total = Math.max(state.activeRun?.total ?? 1, 1);
 
   return (
     <Card>
@@ -189,9 +205,7 @@ export function HfIngestCard() {
           <div className="space-y-2 rounded-xl border border-border px-3 py-3">
             <p className="truncate text-sm font-medium text-foreground">{state.activeRun.name}</p>
             <Progress value={Math.max(2, state.activeRun.progress)} />
-            <p className="text-[13px] tabular-nums text-muted-foreground">
-              {`${formatNumber(state.activeRun.checked)}/${formatNumber(total)} candidates · ${formatNumber(state.activeRun.kept)} kept`}
-            </p>
+            <p className="text-[13px] tabular-nums text-muted-foreground">{runStatusLine(state.activeRun)}</p>
           </div>
         ) : null}
 

@@ -15,6 +15,7 @@ import {
   hfIngestAvailability,
   hfIngestBlockedReason,
   hfIngestCron,
+  hfIngestLivePhase,
   hfIngestMsPerChannel,
   hfIngestSweepBlockedReason,
   queueHfIngest,
@@ -31,6 +32,8 @@ export type HfIngestActiveRun = {
   name: string;
   status: string;
   progress: number;
+  /** What the run is doing: collecting ids, browsing them, or finishing. */
+  phase: "sample" | "enrich" | "done" | null;
   checked: number;
   total: number;
   kept: number;
@@ -81,6 +84,7 @@ async function readActiveRun(): Promise<HfIngestActiveRun | null> {
       processedRecords: true,
       totalRecords: true,
       successCount: true,
+      payload: true,
     },
   });
   if (!job) return null;
@@ -89,6 +93,7 @@ async function readActiveRun(): Promise<HfIngestActiveRun | null> {
     name: job.name,
     status: job.status,
     progress: job.progress,
+    phase: hfIngestLivePhase(job.payload),
     checked: job.processedRecords,
     total: job.totalRecords,
     kept: job.successCount,
