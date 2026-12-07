@@ -14,8 +14,9 @@ import type { DiscoveredChannel } from "@/lib/youtube/discovery";
 
 /**
  * Comment reads spent per harvested channel. Every read is one Invidious
- * request, and a slice stores up to forty channels: four keeps the language
- * signal without turning a 12-minute run into a comment crawl.
+ * request, and a slice can store a thousand channels: four keeps the language
+ * signal without turning the run into a comment crawl. The request itself is
+ * paced by the harvest's shared pacer (`HARVEST_CALL_GAP_MS`).
  */
 const HARVEST_COMMENT_VIDEOS = 4;
 

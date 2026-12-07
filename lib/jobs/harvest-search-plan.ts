@@ -18,7 +18,7 @@ export const HARVEST_SEARCH_DEPTH = 2;
  * Depth before breadth: page 1 of six different queries repeats the same top
  * channels, while pages 1–3 of one query reach a different set of creators. A
  * slice used to spend three flat calls — one page each, two of them on the same
- * term — which is why six to twelve candidates came back and the 40-channel
+ * term — which is why six to twelve candidates came back and the channel
  * budget was never the limit.
  *
  * Consecutive calls with the same term and pass are consecutive pages: the

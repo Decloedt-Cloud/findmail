@@ -188,7 +188,7 @@ export function StagedImportsCard({ onPreview, pending, onPendingChange }: Props
               "The harvest is paused from the dashboard, so no run is queued. Resume it there to start searching."
             ) : (
               <>
-                No harvest run yet. The worker queues one every 10 minutes once{" "}
+                No harvest run yet. The worker queues one every 30 minutes once{" "}
                 <code className="text-xs">INVIDIOUS_INSTANCE</code> is set — or run{" "}
                 <code className="text-xs">npm run harvest:icp</code> on the server to start one now.
               </>

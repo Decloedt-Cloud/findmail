@@ -2,7 +2,7 @@
  * Queue one ICP harvest run (search one taxonomy slice → keep the channels that
  * fit → write them straight to the catalog).
  *
- * The worker already does this on its own every 10 minutes; this CLI is for
+ * The worker already does this on its own every 30 minutes; this CLI is for
  * starting a run now — after a deploy, or when the worker just came up.
  *
  * Usage:

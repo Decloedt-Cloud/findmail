@@ -174,7 +174,7 @@ export function HarvestControlCard() {
               ? "The sweep is stopped. Channels already stored stay in the catalog."
               : state.activeRun
                 ? "Pausing stops the run in flight and holds the next slice."
-                : state.blockedReason ?? "The next slice starts at the next worker tick, within 10 minutes."}
+                : state.blockedReason ?? "The next slice starts at the next free worker tick, every 30 minutes."}
           </p>
         )}
 

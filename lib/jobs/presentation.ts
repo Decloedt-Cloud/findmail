@@ -51,7 +51,7 @@ const STATUS_LABELS: Record<string, string> = {
 
 /**
  * Background sweeps the worker starts on a schedule. They are not operator
- * jobs: one every 10 minutes would push a person's import off the first page of
+ * jobs: one every 30 minutes would push a person's import off the first page of
  * Processing jobs and off the dashboard. Their live state lives on the Import
  * page, and `?type=HARVEST_ICP_CHANNELS` lists them here.
  */

@@ -113,7 +113,7 @@ Exports use the columns `channel_name`, `channel_id`, `channel_url`, `country`, 
 
 ### Continuous ICP harvest (worker, no CSV)
 
-The worker never stops filling the ICP catalog. Every **10 minutes** it queues one `HARVEST_ICP_CHANNELS` job, which:
+The worker never stops filling the ICP catalog. Every **30 minutes** it queues one `HARVEST_ICP_CHANNELS` job (a run can last up to 45 minutes, and a tick that finds one still running skips), which:
 
 1. takes the **taxonomy slice that waited longest** (one domain × one country out of ~100 domains and 14 markets, so every pair is visited before any is repeated),
 2. searches that slice **by video** through **Invidious** — the YouTube Data API quota is never spent — with the market's own wording first (`lib/youtube/market-aliases.ts`: `mode` in DE, `moda` in IT, `finanças pessoais` in PT…), and keeps the **authoring channels** of the hits, so the candidates are creators who publish about the topic rather than shops named "… Streetwear",
