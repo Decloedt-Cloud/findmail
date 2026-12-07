@@ -62,7 +62,17 @@ async function loadAnalyticsOverview() {
       },
     }),
     prisma.emailContact.count({ where: { creator: { hidden: false }, verificationStatus: "VERIFIED" } }),
-    prisma.processingJob.count({ where: { status: { in: ["QUEUED", "RUNNING"] } } }),
+    /* Count only the jobs Processing jobs can show. The background sweeps
+       (`BACKGROUND_JOB_TYPES`) are hidden from that list on purpose, so counting
+       them here produced a number the operator could never explain: "1 active
+       job" with an empty list and nothing to open. The harvest state lives on the
+       Import page, which recovers the abandoned runs too. */
+    prisma.processingJob.count({
+      where: {
+        status: { in: ["QUEUED", "RUNNING"] },
+        type: { notIn: [...BACKGROUND_JOB_TYPES] },
+      },
+    }),
     prisma.$queryRaw<DayRow[]>`
       SELECT date_trunc('day', "discoveredAt") AS day, COUNT(*)::int AS count
       FROM "Creator"
