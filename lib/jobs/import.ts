@@ -9,19 +9,59 @@ import { prisma, isUniqueViolation } from "@/lib/db";
 import { assessEmail } from "@/lib/email/normalize";
 import { writeChannelDomain } from "@/lib/icp/channel-domain";
 import { writeChannelIcp } from "@/lib/icp/channel-icp";
+import { mapPool } from "@/lib/icp/map-pool";
 import { resolveStagedImport } from "@/lib/imports/staged";
 import { applyEmailOutcome } from "@/lib/jobs/discover";
 import { fillMissingMatchCriteria, type StoredMatchCriteria } from "@/lib/jobs/import-criteria";
 import { isCancelled, markRunning, recordJobError, refreshJobCounts, updateProgress } from "@/lib/jobs/progress";
+import { createCallPacer } from "@/lib/jobs/harvest-pace";
 import { logger } from "@/lib/logger";
 import { ensureDataDirs, insideDir, paths } from "@/lib/paths";
 import { assertPublicHttpUrl } from "@/lib/ssrf";
-import { YouTubeApiError, createYouTubeClient, parseYouTubeReference, type CatalogClient } from "@/lib/youtube/client";
-import { readCatalogSource } from "@/lib/youtube/catalog-source";
-import { createInvidiousClient, invidiousInstance } from "@/lib/youtube/invidious";
-import { youtubeQuotaDayStart } from "@/lib/youtube/quota-day";
+import { YouTubeApiError, parseYouTubeReference, type CatalogClient, type YouTubeFetch } from "@/lib/youtube/client";
+import { createCatalogClient } from "@/lib/youtube/catalog-client";
 
 type StoredRow = { input?: ImportRow };
+
+function numberFromEnv(name: string, fallback: number) {
+  const parsed = Number(process.env[name]);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : fallback;
+}
+
+/** Same, but zero is a value: it is how an operator lifts the call gap. */
+function nonNegativeFromEnv(name: string, fallback: number) {
+  const raw = process.env[name];
+  if (raw == null || raw.trim() === "") return fallback;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : fallback;
+}
+
+/**
+ * Rows crawled at once.
+ *
+ * An imported row costs a channel browse, up to two reads of the public About
+ * tab, an uploads page, one video read per sampled video, a DeepSeek call for
+ * the ICP and a crawl of the creator's own site. Nearly all of that is waiting,
+ * so a single loop spends the run idle — the reason a 5,000-row file took a
+ * night. Six rows in flight is what the pacer below can feed without queueing.
+ *
+ * Raise it (`IMPORT_CONCURRENCY`) only if the log shows no 429 / 503.
+ */
+const IMPORT_CONCURRENCY = numberFromEnv("IMPORT_CONCURRENCY", 6);
+/**
+ * One clock shared by every row, like the harvest's (`harvest-pace.ts`). A pause
+ * *per worker* would be meaningless here: six workers each waiting 250 ms start
+ * a request every 40 ms, six times the load the pause was meant to cap.
+ *
+ * 250 ms is ~4 requests/s against the instance — the rate the continuous
+ * harvest already runs at. `IMPORT_CALL_GAP_MS=0` lifts the cap for a local
+ * instance that can take it.
+ */
+const IMPORT_CALL_GAP_MS = nonNegativeFromEnv("IMPORT_CALL_GAP_MS", 250);
+/** Progress is a UI signal: a couple of writes a second is plenty. */
+const PROGRESS_WRITE_MS = 2_000;
+/** One cancel check for the whole pool, not one per row. */
+const CANCEL_CHECK_MS = 2_000;
 
 export async function runImport(jobId: string) {
   const job = await prisma.processingJob.findUnique({ where: { id: jobId }, include: { importBatch: true } });
@@ -60,24 +100,61 @@ export async function runImport(jobId: string) {
 
   const items = await prisma.jobItem.findMany({ where: { jobId, status: { in: ["QUEUED", "RUNNING"] } }, orderBy: { externalKey: "asc" } });
   const total = await prisma.jobItem.count({ where: { jobId } });
-  let index = total - items.length;
   /**
    * Seeded from the rows already settled, so a resumed run keeps the counters it
    * had instead of starting again from zero.
    */
   const prior = await prisma.jobItem.groupBy({ by: ["status"], where: { jobId }, _count: { _all: true } });
   const priorCount = (status: string) => prior.find((row) => row.status === status)?._count._all ?? 0;
+  let processed = total - items.length;
   let imported = priorCount("COMPLETED");
   let failedCount = priorCount("FAILED");
   let duplicates = job.duplicatesPrevented;
   let noEmail = job.noEmailCount;
-  for (const item of items) {
-    if (await isCancelled(jobId)) break;
+
+  /**
+   * One write per row is what a sequential run could afford; six workers would
+   * turn the progress bar into six updates a second for no visible gain. The
+   * counters still travel with each write, so the tiles move while it runs.
+   */
+  let lastWrite = 0;
+  const publish = async (force = false) => {
+    const now = Date.now();
+    if (!force && now - lastWrite < PROGRESS_WRITE_MS) return;
+    lastWrite = now;
+    await updateProgress(jobId, processed, total, {
+      imported,
+      failed: failedCount,
+      duplicates,
+      noEmail,
+    });
+  };
+
+  /** Set once no worker should start another row: the operator cancelled, or the quota is gone. */
+  let stop = false;
+  let quotaMessage: string | null = null;
+  let lastCancelCheck = 0;
+  /** One clock for the whole run, so the gap is a rate and not a per-row pause. */
+  const pacedFetch = createCallPacer(fetch, IMPORT_CALL_GAP_MS);
+
+  /** The cancel flag is a database read; one look every couple of seconds is enough. */
+  const shouldStop = async () => {
+    if (stop) return true;
+    const now = Date.now();
+    if (now - lastCancelCheck < CANCEL_CHECK_MS) return false;
+    lastCancelCheck = now;
+    if (!(await isCancelled(jobId))) return false;
+    stop = true;
+    return true;
+  };
+
+  const runItem = async (item: (typeof items)[number]) => {
+    if (await shouldStop()) return;
     const row = (item.result as StoredRow | null)?.input;
-    if (!row) continue;
+    if (!row) return;
     await prisma.jobItem.update({ where: { id: item.id }, data: { status: "RUNNING", attempts: { increment: 1 } } });
     try {
-      const saved = await importRow(row, batch.duplicateStrategy);
+      const saved = await importRow(row, batch.duplicateStrategy, pacedFetch);
       if (saved.duplicate) duplicates += 1;
       if (!saved.hasEmail) noEmail += 1;
       imported += 1;
@@ -102,16 +179,24 @@ export async function runImport(jobId: string) {
       await prisma.jobItem.update({ where: { id: item.id }, data: { status: "FAILED", lastError: message.slice(0, 500), result: { input: row } } });
       await recordJobError(jobId, message, item.externalKey, retryable);
       if (error instanceof YouTubeApiError && error.code === "QUOTA") {
-        await refreshJobCounts(jobId, { duplicates, noEmail, errorSummary: message });
-        await prisma.importBatch.update({ where: { id: batch.id }, data: { status: "PARTIALLY_COMPLETED", duplicateCount: duplicates, completedAt: new Date() } });
-        await cleanupImportCsv(job.payload, batch.storedFilePath);
-        return;
+        /* Every remaining row would fail the same way and burn the next worker's
+           budget doing it: stop the pool instead of walking into the wall. */
+        quotaMessage = message;
+        stop = true;
       }
     }
-    index += 1;
-    /* Counters travel with the progress write: one statement per row, and the job
-       page stops showing four zeros while the records list is already moving. */
-    await updateProgress(jobId, index, total, { imported, failed: failedCount, duplicates, noEmail });
+    processed += 1;
+    await publish();
+  };
+
+  await mapPool(items, IMPORT_CONCURRENCY, runItem);
+  await publish(true);
+
+  if (quotaMessage) {
+    await refreshJobCounts(jobId, { duplicates, noEmail, errorSummary: quotaMessage });
+    await prisma.importBatch.update({ where: { id: batch.id }, data: { status: "PARTIALLY_COMPLETED", duplicateCount: duplicates, completedAt: new Date() } });
+    await cleanupImportCsv(job.payload, batch.storedFilePath);
+    return;
   }
 
   await ensureDataDirs();
@@ -127,7 +212,7 @@ export async function runImport(jobId: string) {
     where: { id: batch.id },
     data: {
       status: status ?? "COMPLETED",
-      processedRows: index,
+      processedRows: processed,
       successCount: success,
       errorCount: failed.length,
       duplicateCount: duplicates,
@@ -255,7 +340,15 @@ function socialUrl(value: string | null | undefined): string | null {
   }
 }
 
-export async function importRow(row: ImportRow, strategy: DuplicateStrategy) {
+export async function importRow(
+  row: ImportRow,
+  strategy: DuplicateStrategy,
+  /**
+   * The paced fetch of the running import. Left out, the row reads the network
+   * directly — which is what a single row (and a test) wants.
+   */
+  fetchImpl: YouTubeFetch = fetch,
+) {
   let channelId = row.channelId;
   let resolvedName = row.channelName;
   let description: string | null = null;
@@ -268,31 +361,7 @@ export async function importRow(row: ImportRow, strategy: DuplicateStrategy) {
   let client: CatalogClient | null = null;
   const youtube = async () => {
     if (client) return client;
-    if ((await readCatalogSource()) === "invidious") {
-      const origin = invidiousInstance(process.env.INVIDIOUS_INSTANCE);
-      if (origin) {
-        client = createInvidiousClient(origin, fetch);
-        return client;
-      }
-    }
-    const daily = Number(process.env.YOUTUBE_DAILY_QUOTA || 10000);
-    const used = await prisma.apiUsage.aggregate({
-      _sum: { units: true },
-      where: { provider: "youtube", createdAt: { gte: youtubeQuotaDayStart() } },
-    });
-    let consumed = used._sum.units ?? 0;
-    client = createYouTubeClient(
-      fetch,
-      async (units, operation, success, message) => {
-        consumed += units;
-        await prisma.apiUsage.create({ data: { provider: "youtube", operation, units, success, message } });
-      },
-      (units) => {
-        if (consumed + units > daily) {
-          throw new YouTubeApiError("The daily YouTube quota budget would be exceeded by the next request.", "QUOTA");
-        }
-      },
-    );
+    client = await createCatalogClient(fetchImpl);
     return client;
   };
   const reference = parseYouTubeReference(row.channelUrl || row.videoUrl || row.channelId || "");

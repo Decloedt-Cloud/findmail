@@ -77,6 +77,8 @@ export function discoveredFromHarvest(input: HarvestedChannel): DiscoveredChanne
 export async function storeHarvestedChannel(
   input: HarvestedChannel,
   client: CatalogClient,
+  /** Comment reads for the language signal. `0` skips them — a bulk ingest reads faster without. */
+  options?: { commentVideos?: number },
 ): Promise<HarvestStoreResult> {
   const discovered = discoveredFromHarvest(input);
   const saved = await saveDiscoveredChannel(discovered, { source: "YOUTUBE_SEARCH" });
@@ -110,7 +112,7 @@ export async function storeHarvestedChannel(
 
   try {
     await fillMissingMatchCriteria(client, saved.creator.id, discovered.id, null, {
-      commentVideos: HARVEST_COMMENT_VIDEOS,
+      commentVideos: options?.commentVideos ?? HARVEST_COMMENT_VIDEOS,
     });
   } catch (error) {
     // Language and view stats can wait for matching; the channel itself is stored.
