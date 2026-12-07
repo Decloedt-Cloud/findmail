@@ -175,6 +175,118 @@ export type ImportRow = {
 
 export type ImportIssue = { rowNumber: number; message: string };
 
+const SUBSCRIBER_SUFFIX: Record<string, number> = { k: 1_000, m: 1_000_000, b: 1_000_000_000 };
+/** Signed 32-bit ceiling used by the creator subscriber column. */
+const MAX_SUBSCRIBER_COUNT = 2_147_483_647;
+
+/** Names that are not the English or French label Intl returns for the ISO code. */
+const COUNTRY_ALIASES: Record<string, string> = {
+  uae: "AE",
+  uk: "GB",
+  "great britain": "GB",
+  britain: "GB",
+  usa: "US",
+  "u s": "US",
+  "u s a": "US",
+  russia: "RU",
+  "south korea": "KR",
+  "north korea": "KP",
+  czechia: "CZ",
+  "czech republic": "CZ",
+  turkey: "TR",
+  turkiye: "TR",
+  vietnam: "VN",
+  "viet nam": "VN",
+  taiwan: "TW",
+  "hong kong": "HK",
+  macau: "MO",
+  macao: "MO",
+};
+
+function countryKey(value: string) {
+  return value
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-zA-Z]+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
+let countryNames: Map<string, string> | null = null;
+
+function countryNameIndex() {
+  if (countryNames) return countryNames;
+  const map = new Map<string, string>();
+  for (const locale of ["en", "fr"]) {
+    const names = new Intl.DisplayNames([locale], { type: "region" });
+    for (let first = 65; first <= 90; first += 1) {
+      for (let second = 65; second <= 90; second += 1) {
+        const code = String.fromCharCode(first, second);
+        let label: string | undefined;
+        try {
+          label = names.of(code);
+        } catch {
+          continue;
+        }
+        if (!label || label.toUpperCase() === code) continue;
+        map.set(countryKey(label), code);
+      }
+    }
+  }
+  for (const [label, code] of Object.entries(COUNTRY_ALIASES)) map.set(label, code);
+  countryNames = map;
+  return map;
+}
+
+/**
+ * Keep a 2-letter code or a recognized country name. Anything else becomes empty
+ * so the row still imports; YouTube can fill the country later.
+ */
+export function normalizeImportCountry(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const alias = countryNameIndex().get(countryKey(trimmed));
+  if (/^[A-Za-z]{2}$/.test(trimmed)) {
+    return alias ?? trimmed.toUpperCase();
+  }
+  return alias ?? null;
+}
+
+function parseLooseNumber(raw: string): number | null {
+  let text = raw;
+  if (text.startsWith("+")) text = text.slice(1);
+  if (text.startsWith("-")) return null;
+  const comma = text.lastIndexOf(",");
+  const dot = text.lastIndexOf(".");
+  if (comma !== -1 && dot !== -1) {
+    text = comma > dot ? text.replaceAll(".", "").replace(",", ".") : text.replaceAll(",", "");
+  } else if (comma !== -1) {
+    const parts = text.split(",");
+    const thousands = parts.slice(1).every((part) => part.length === 3);
+    text = thousands ? parts.join("") : parts.length === 2 ? `${parts[0]}.${parts[1]}` : text.replaceAll(",", "");
+  } else if (dot !== -1) {
+    const parts = text.split(".");
+    if (parts.length > 2 && parts.slice(1).every((part) => part.length === 3)) text = parts.join("");
+  }
+  if (!/^\d+(\.\d+)?$/.test(text)) return null;
+  const value = Number(text);
+  return Number.isFinite(value) ? value : null;
+}
+
+/** Plain numbers, grouped digits, and K/M/B suffixes. No minimum. Unreadable values are left empty. */
+export function parseSubscriberCount(raw: string): number | null {
+  const compact = raw.trim().replace(/[\s\u00a0]+/g, "").replace(/\+$/, "");
+  if (!compact) return null;
+  const match = compact.match(/^([+-]?\d[\d.,]*)([kmb])?$/i);
+  if (!match) return null;
+  const numeric = parseLooseNumber(match[1] ?? "");
+  if (numeric == null || numeric < 0) return null;
+  const suffix = (match[2] ?? "").toLowerCase();
+  const value = Math.round(numeric * (SUBSCRIBER_SUFFIX[suffix] ?? 1));
+  if (!Number.isSafeInteger(value) || value > MAX_SUBSCRIBER_COUNT) return null;
+  return value;
+}
+
 export function mapImportRows(table: string[][], mapping: Record<number, CsvField>) {
   const [header, ...body] = table;
   if (!header || header.length === 0) {
@@ -189,16 +301,6 @@ export function mapImportRows(table: string[][], mapping: Record<number, CsvFiel
       if (position == null) return "";
       return (cells[Number(position)] ?? "").trim();
     };
-    const subscriberRaw = read("subscriber_count").replaceAll(",", "");
-    let subscriberCount: number | null = null;
-    if (subscriberRaw) {
-      const parsed = Number(subscriberRaw);
-      if (!Number.isFinite(parsed) || parsed < 0) {
-        errors.push({ rowNumber, message: "Subscriber count must be a positive number" });
-      } else {
-        subscriberCount = Math.round(parsed);
-      }
-    }
     const email = read("email").toLowerCase();
     rows.push({
       rowNumber,
@@ -206,8 +308,8 @@ export function mapImportRows(table: string[][], mapping: Record<number, CsvFiel
       channelName: read("channel_name") || null,
       channelUrl: read("channel_url") || null,
       videoUrl: read("video_url") || null,
-      country: read("country").toUpperCase() || null,
-      subscriberCount,
+      country: normalizeImportCountry(read("country")),
+      subscriberCount: parseSubscriberCount(read("subscriber_count")),
       websiteUrl: read("website_url") || null,
       email: email || null,
       instagramUrl: read("instagram_url") || null,

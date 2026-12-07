@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { findInFileDuplicates, mapImportRows, parseCsv, suggestMapping, toCsv } from "@/lib/csv";
+import { findInFileDuplicates, mapImportRows, normalizeImportCountry, parseCsv, parseSubscriberCount, suggestMapping, toCsv } from "@/lib/csv";
 import { exportCells } from "@/lib/jobs/export";
 
 describe("csv import", () => {
@@ -20,7 +20,7 @@ describe("csv import", () => {
     expect(mapped.rows[0]?.channelUrl).toBe("https://www.youtube.com/@frhardware");
     expect(mapped.rows[0]?.subscriberCount).toBe(878000);
     expect(mapped.rows[0]?.email).toBe("contact@example.fr");
-    // Free-text country names are not auto-mapped: they would fail the 2-letter ISO check.
+    // "Pays / implantation" is not a country column, so the name stays unmapped.
     expect(mapped.rows[0]?.country).toBeNull();
   });
 
@@ -54,15 +54,36 @@ describe("csv import", () => {
     expect(duplicates).toHaveLength(1);
   });
 
-  it("rejects a bad subscriber count before import", () => {
+  it("accepts subscriber shorthand and leaves an unreadable count empty", () => {
+    expect(parseSubscriberCount("500")).toBe(500);
+    expect(parseSubscriberCount("1,460,000")).toBe(1_460_000);
+    expect(parseSubscriberCount("1.46M")).toBe(1_460_000);
+    expect(parseSubscriberCount("12.2K")).toBe(12_200);
+    expect(parseSubscriberCount("1 460 000")).toBe(1_460_000);
+    expect(parseSubscriberCount("nope")).toBeNull();
     const mapped = mapImportRows(
       [
-        ["subscriber_count"],
-        ["nope"],
+        ["subscriber_count", "country", "email"],
+        ["1.46M", "Saudi Arabia", "ada@brand.test"],
+        ["nope", "not a country", "ada@brand.test"],
+        ["", "", "ada@brand.test"],
       ],
-      { 0: "subscriber_count" },
+      { 0: "subscriber_count", 1: "country", 2: "email" },
     );
-    expect(mapped.errors[0]?.message).toMatch(/positive number/);
+    expect(mapped.errors).toEqual([]);
+    expect(mapped.rows.map((row) => [row.subscriberCount, row.country])).toEqual([
+      [1_460_000, "SA"],
+      [null, null],
+      [null, null],
+    ]);
+  });
+
+  it("keeps a recognized country and ignores an unrecognized one", () => {
+    expect(normalizeImportCountry("sa")).toBe("SA");
+    expect(normalizeImportCountry("Belgique")).toBe("BE");
+    expect(normalizeImportCountry("UAE")).toBe("AE");
+    expect(normalizeImportCountry("")).toBeNull();
+    expect(normalizeImportCountry("somewhere")).toBeNull();
   });
 });
 

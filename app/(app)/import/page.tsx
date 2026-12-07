@@ -26,7 +26,7 @@ type Preview = CreatorPreview | CompanyPreview;
 const COPY = {
   creators: {
     intro:
-      "Accepted columns include channel id, name, URL, video URL, country, subscribers, website, and email. Imported emails keep CSV provenance and are not marked verified. A channel that is missing its language, views, format, or recent videos is read from YouTube during the import.",
+      "Each row needs a channel id, channel URL, or video URL, and a valid email. Country and subscriber count are optional. A country name or 2-letter code is kept when it is recognized; anything else is left empty and does not block the row. Subscriber counts accept plain numbers and values such as 12.2K or 1.46M, with no minimum. Imported emails keep CSV provenance and are not marked verified. A channel that is missing its language, views, format, or recent videos is read from YouTube during the import.",
     upload: "CSV files up to 5 MB. The first rows are previewed before anything is saved.",
   },
   companies: {
