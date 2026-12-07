@@ -151,6 +151,55 @@ describe("youtube pagination and dedupe", () => {
     expect(result.channels.map((channel) => channel.id)).toEqual(["FRBIZ"]);
   });
 
+  it("keeps paging past a page of channels already in the catalogue", async () => {
+    /* Page 1 answers with channels we already store. It used to count as an
+       empty page — topicality was measured on the *fresh* ids only — so the scan
+       stopped there and a nightly repeat could never reach page 2. */
+    const known = ["UCknown1", "UCknown2"];
+    const fetchImpl = vi.fn(async (url: string) => {
+      const parsed = new URL(url);
+      if (parsed.pathname.endsWith("/playlistItems") || parsed.pathname.endsWith("/videos")) return recentActivity(parsed.pathname);
+      if (parsed.pathname.endsWith("/search")) {
+        if (!parsed.searchParams.get("pageToken")) {
+          return jsonResponse({
+            nextPageToken: "p2",
+            items: known.map((id) => ({
+              id: { videoId: `${id}video`, channelId: id },
+              snippet: { title: "Finance tips", channelTitle: `Known ${id}`, description: "personal finance" },
+            })),
+          });
+        }
+        return jsonResponse({
+          items: [{
+            id: { videoId: "newvideo", channelId: "UCnew" },
+            snippet: { title: "Budget tour", channelTitle: "Fresh Finance", description: "personal finance" },
+          }],
+        });
+      }
+      const id = parsed.searchParams.get("id");
+      if (!id) return jsonResponse({ items: [] });
+      return jsonResponse({
+        items: [{
+          id,
+          snippet: {
+            title: id === "UCnew" ? "Fresh Finance" : `Known ${id}`,
+            description: "personal finance",
+            country: "US",
+          },
+          statistics: { subscriberCount: "12000", hiddenSubscriberCount: false },
+          contentDetails: { relatedPlaylists: { uploads: `UU${id}` } },
+        }],
+      });
+    });
+    const result = await discoverYouTubeChannels(new YouTubeClient("test-key", fetchImpl), {
+      keywords: ["Finance"],
+      countries: ["US"],
+      maxResults: 1,
+      excludeChannelIds: known,
+    });
+    expect(result.channels.map((channel) => channel.id)).toEqual(["UCnew"]);
+  });
+
   it("keeps paging after a topical channel fails the activity check", async () => {
     const fetchImpl = vi.fn(async (url: string) => {
       const parsed = new URL(url);

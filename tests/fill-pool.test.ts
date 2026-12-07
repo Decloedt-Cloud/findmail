@@ -2,7 +2,9 @@ import { describe, expect, it, vi } from "vitest";
 import {
   FILL_NIGHT_UNITS,
   FILL_RUN_UNITS,
+  FILL_SEARCH_CALLS,
   fillRunBudget,
+  fillSearchCalls,
   fillWindowStart,
   inFillWindow,
   paceYouTubeFetch,
@@ -15,6 +17,7 @@ function niche(partial: Partial<FillNiche> & Pick<FillNiche, "id">): FillNiche {
   return {
     label: partial.id,
     query: partial.id.toLowerCase(),
+    country: partial.country ?? "US",
     usable: 0,
     lastFilledAt: null,
     ...partial,
@@ -52,6 +55,26 @@ describe("nightly creator pool", () => {
       niche({ id: "FOOD", usable: 1, lastFilledAt: null }),
     ]);
     expect(chosen?.id).toBe("FOOD");
+  });
+
+  it("picks the thinnest market of a domain, not the same one every night", () => {
+    /* Both entries are the same domain: only the market separates them. The pool
+       used to hardcode US, so the second slice never existed and every run
+       re-read the US result set. */
+    const chosen = selectFillNiche([
+      niche({ id: "FOOD", country: "US", usable: 300, lastFilledAt: 5 }),
+      niche({ id: "FOOD", country: "FR", usable: 2, lastFilledAt: 900 }),
+      niche({ id: "FOOD", country: "DE", usable: 40, lastFilledAt: 7 }),
+    ]);
+    expect(chosen?.country).toBe("FR");
+  });
+
+  it("reads one search.list call per 100 units of the run budget", () => {
+    expect(fillSearchCalls(FILL_RUN_UNITS)).toBe(FILL_SEARCH_CALLS);
+    expect(fillSearchCalls(800)).toBe(8);
+    expect(fillSearchCalls(250)).toBe(2);
+    expect(fillSearchCalls(99)).toBe(0);
+    expect(fillSearchCalls(5000)).toBe(FILL_SEARCH_CALLS);
   });
 
   it("stops the night after a YouTube rate limit", () => {

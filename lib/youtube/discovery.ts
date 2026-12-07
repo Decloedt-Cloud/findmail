@@ -10,7 +10,7 @@ import {
   type YouTubeVideoDetails,
 } from "@/lib/youtube/client";
 import { logger } from "@/lib/logger";
-import { audienceSearchPasses } from "@/lib/youtube/audience";
+import { audienceSearchPasses, type AudienceSearchPass } from "@/lib/youtube/audience";
 import { matchTerms, searchLanguage, searchQueries } from "@/lib/youtube/terms";
 import { AVERAGE_VIEWS_METHOD, fitViewCount } from "@/lib/youtube/metrics";
 import { aspectReader, selectRecentPublicVideosWithFormat } from "@/lib/youtube/publish-format";
@@ -28,6 +28,25 @@ export type DiscoveryQuery = {
   maxResults: number;
   recencyDays?: number | null;
   excludeChannelIds?: string[];
+  /**
+   * Wording order to search, market first. Defaults to `searchQueries` for each
+   * keyword. The nightly pool passes `searchTerms`, which puts the market's own
+   * wording before the English phrase.
+   */
+  terms?: string[];
+  /**
+   * Sort passes. Defaults to `audienceSearchPasses`. The pool passes
+   * `harvestSearchPasses` (video only): a channel-name search answers with
+   * shops called "… Streetwear" that the country filter then rejects.
+   */
+  passes?: AudienceSearchPass[];
+  /** Pages walked per wording. Defaults to 8 for the first wording, 2 for aliases. */
+  pagesPerTerm?: number;
+  /**
+   * Hard cap on `search.list` calls. The nightly pool derives it from its unit
+   * budget so the run ends cleanly instead of throwing at the quota ceiling.
+   */
+  searchCallBudget?: number;
 };
 
 export type MatchedVideo = {
@@ -281,22 +300,29 @@ export async function discoverYouTubeChannels(
     }
   };
 
+  const passesByQuery = query.passes ?? audienceSearchPasses(query.minSubscribers, query.maxSubscribers);
+  let searchCalls = 0;
+  const callBudget = query.searchCallBudget ?? Number.POSITIVE_INFINITY;
+  const outOfCalls = () => searchCalls >= callBudget;
+
   for (const country of countries) {
     for (const keyword of query.keywords) {
-      const terms = searchQueries(keyword, country);
+      const terms = query.terms && query.terms.length > 0 ? query.terms : searchQueries(keyword, country);
       for (let termIndex = 0; termIndex < terms.length; termIndex += 1) {
         const term = terms[termIndex];
-        const pageBudget = termIndex === 0 ? MAX_PAGES_PER_QUERY : ALIAS_PAGES_PER_QUERY;
-        for (const pass of audienceSearchPasses(query.minSubscribers, query.maxSubscribers)) {
-          if (kept.length >= wanted || seen.size >= cap) break;
+        const pageBudget = query.pagesPerTerm
+          ?? (termIndex === 0 ? MAX_PAGES_PER_QUERY : ALIAS_PAGES_PER_QUERY);
+        for (const pass of passesByQuery) {
+          if (kept.length >= wanted || seen.size >= cap || outOfCalls()) break;
           let emptyPages = 0;
           let pageToken: string | undefined;
           for (let page = 0; page < pageBudget; page += 1) {
             if (await shouldStop()) break;
-            if (kept.length >= wanted || seen.size >= cap) break;
+            if (kept.length >= wanted || seen.size >= cap || outOfCalls()) break;
             await report("searching");
             let result;
             try {
+              searchCalls += 1;
               result = await client.search({
                 query: term,
                 type: pass.type,
@@ -318,8 +344,22 @@ export async function discoverYouTubeChannels(
               throw error;
             }
             const fresh: string[] = [];
+            /*
+             * Topicality is read from the *page*, not from the ids we kept: a
+             * page of channels already in the catalogue is still an answer to
+             * the query, and treating it as an empty page stopped the scan on
+             * page 1 — the only page a nightly repeat ever reached. The text
+             * arrives with the search, so this costs no extra call.
+             */
+            let pageTopical = 0;
             for (const hit of result.items) {
               if (!hit.channelId) continue;
+              if (topicTier({
+                title: hit.videoTitle || hit.title,
+                handle: null,
+                description: hit.description,
+                keywords: query.keywords,
+              }) === "strong") pageTopical += 1;
               remember(hit, keyword, country);
               if (excluded.has(hit.channelId) || listedIds.has(hit.channelId) || seen.has(hit.channelId)) {
                 duplicates += 1;
@@ -328,7 +368,6 @@ export async function discoverYouTubeChannels(
               listedIds.add(hit.channelId);
               fresh.push(hit.channelId);
             }
-            let pageTopical = 0;
             if (fresh.length > 0) {
               let listed: YouTubeChannel[] = [];
               try {
@@ -373,7 +412,6 @@ export async function discoverYouTubeChannels(
                   description: built.description,
                   keywords: query.keywords,
                 });
-                if (tier === "strong") pageTopical += 1;
                 if (!inRange) {
                   filteredOut += 1;
                   continue;
@@ -400,11 +438,11 @@ export async function discoverYouTubeChannels(
             if (emptyPages >= EMPTY_PAGE_LIMIT || !pageToken) break;
           }
         }
-        if (kept.length >= wanted || seen.size >= cap) break;
+        if (kept.length >= wanted || seen.size >= cap || outOfCalls()) break;
       }
-      if (kept.length >= wanted || seen.size >= cap) break;
+      if (kept.length >= wanted || seen.size >= cap || outOfCalls()) break;
     }
-    if (kept.length >= wanted || seen.size >= cap) break;
+    if (kept.length >= wanted || seen.size >= cap || outOfCalls()) break;
   }
 
   await flushPending();

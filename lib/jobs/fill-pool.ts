@@ -13,13 +13,32 @@ import type { YouTubeFetch } from "@/lib/youtube/client";
 import { readCatalogSource } from "@/lib/youtube/catalog-source";
 import { invidiousInstance } from "@/lib/youtube/invidious";
 import { qualifiesForStorage } from "@/lib/youtube/qualify";
+import { harvestSliceKey, SLICE_COUNTRIES } from "@/lib/jobs/harvest-slice";
 
-/** One taxonomy domain per tick, on the same clock as the 04:15 cleanup. */
+/** One taxonomy domain in one market per tick, on the same clock as the 04:15 cleanup. */
 export const FILL_CRON = "*/30 1-5 * * *";
-export const FILL_COUNTRY = "US";
 export const FILL_RUN_UNITS = 800;
 export const FILL_NIGHT_UNITS = 4000;
 export const FILL_MAX_RESULTS = 10;
+/**
+ * Search calls one pool run may spend: the unit budget above, in `search.list`
+ * calls. Explicit, so a slice stops cleanly instead of throwing QUOTA at the
+ * ceiling and ending PARTIALLY_COMPLETED.
+ */
+/** One `search.list` call, in quota units. */
+const SEARCH_UNITS = 100;
+export const FILL_SEARCH_CALLS = Math.floor(FILL_RUN_UNITS / SEARCH_UNITS);
+
+/** `search.list` calls a unit budget pays for, capped by one run's allowance. */
+export function fillSearchCalls(budget: number) {
+  return Math.max(0, Math.min(FILL_SEARCH_CALLS, Math.floor(Math.max(0, budget) / SEARCH_UNITS)));
+}
+/**
+ * Pages read per wording. The pool rotates markets, so breadth across wordings
+ * buys more than the eighth page of one query — the same lesson the harvest
+ * learned (`harvest-search-plan.ts`).
+ */
+export const FILL_PAGES_PER_TERM = 2;
 /** Gap between YouTube calls so a burst does not trip rateLimitExceeded. */
 export const FILL_REQUEST_GAP_MS = 3000;
 /** Manual searches: short gap between any calls, long gap between search.list calls. */
@@ -29,7 +48,6 @@ export const INVIDIOUS_MATCH_GAP_MS = 500;
 export const SEARCH_CALL_GAP_MS = 5000;
 /** Nightly pool: same spacing, slower searches. */
 export const FILL_SEARCH_CALL_GAP_MS = 6000;
-const SEARCH_UNITS = 100;
 
 const BUSY_JOBS = [
   "DISCOVER_CREATORS",
@@ -38,10 +56,12 @@ const BUSY_JOBS = [
   "BUILD_ICP_CSV",
 ] as const;
 
+/** One domain × one market. The pool reads the same slices as the harvest. */
 export type FillNiche = {
   id: string;
   label: string;
   query: string;
+  country: string;
   usable: number;
   lastFilledAt: number | null;
 };
@@ -65,7 +85,11 @@ export function fillRunBudget(tonightUsed: number, dailyRemaining: number) {
   return room >= SEARCH_UNITS ? room : 0;
 }
 
-/** Prefer the thinnest domain stock, then the one filled longest ago. */
+/**
+ * Prefer the thinnest slice, then the one filled longest ago, then catalogue
+ * order. A slice is one domain in one market: the previous version compared
+ * domains only, so it kept picking the same US search night after night.
+ */
 export function selectFillNiche(niches: FillNiche[]) {
   if (niches.length === 0) return null;
   return [...niches].sort((left, right) => {
@@ -73,7 +97,9 @@ export function selectFillNiche(niches: FillNiche[]) {
     const leftAt = left.lastFilledAt ?? 0;
     const rightAt = right.lastFilledAt ?? 0;
     if (leftAt !== rightAt) return leftAt - rightAt;
-    return left.id.localeCompare(right.id);
+    const byDomain = left.id.localeCompare(right.id);
+    if (byDomain !== 0) return byDomain;
+    return left.country.localeCompare(right.country);
   })[0];
 }
 
@@ -82,6 +108,21 @@ function fillPayloadDomainId(payload: unknown): string | null {
   const row = payload as { domainId?: unknown; nicheId?: unknown };
   if (typeof row.domainId === "string" && row.domainId.trim()) return row.domainId;
   if (typeof row.nicheId === "string" && row.nicheId.trim()) return row.nicheId;
+  return null;
+}
+
+/**
+ * Market of a past fill. Slices written before the pool rotated only carry
+ * `countries: ["US"]`; reading the same field keeps their history usable.
+ */
+function fillPayloadCountry(payload: unknown): string | null {
+  if (!payload || typeof payload !== "object") return null;
+  const row = payload as { country?: unknown; countries?: unknown };
+  if (typeof row.country === "string" && row.country.trim()) return row.country.trim().toUpperCase();
+  if (Array.isArray(row.countries)) {
+    const first = row.countries[0];
+    if (typeof first === "string" && first.trim()) return first.trim().toUpperCase();
+  }
   return null;
 }
 
@@ -201,13 +242,14 @@ export async function ensureFillPoolJob(now = new Date()) {
   const niche = selectFillNiche(await fillNicheStock());
   if (!niche) return null;
 
-  const name = `Pool · ${niche.label} · ${FILL_COUNTRY}`;
+  const name = `Pool · ${niche.label} · ${niche.country}`;
   const payload = {
     fill: true,
     domainId: niche.id,
     nicheId: niche.id,
+    country: niche.country,
     keywords: [niche.query],
-    countries: [FILL_COUNTRY],
+    countries: [niche.country],
     minSubscribers: MIN_CREATOR_SUBSCRIBERS,
     maxSubscribers: MAX_CREATOR_SUBSCRIBERS,
     maxResults: FILL_MAX_RESULTS,
@@ -232,15 +274,28 @@ export async function ensureFillPoolJob(now = new Date()) {
     },
   });
   await enqueueProcessingJob(job.id);
-  logger.info("creator pool queued", { processingJobId: job.id, domain: niche.id, usable: niche.usable, budget });
+  logger.info("creator pool queued", {
+    processingJobId: job.id,
+    domain: niche.id,
+    country: niche.country,
+    usable: niche.usable,
+    budget,
+  });
   return job.id;
 }
 
+/**
+ * Stock of every slice — one domain in one market.
+ *
+ * A creator is counted in the market it is stored under, once per domain it
+ * fits. The pool then reads the thinnest slice, which is both the domain that
+ * needs filling and the market that has not been searched for it.
+ */
 async function fillNicheStock(): Promise<FillNiche[]> {
   const creators = await prisma.creator.findMany({
     where: {
       hidden: false,
-      country: FILL_COUNTRY,
+      country: { in: [...SLICE_COUNTRIES] },
       subscriberVisibility: "PUBLIC",
       subscriberCount: { gte: MIN_CREATOR_SUBSCRIBERS, lte: MAX_CREATOR_SUBSCRIBERS },
       channelIcp: { not: Prisma.DbNull },
@@ -253,6 +308,7 @@ async function fillNicheStock(): Promise<FillNiche[]> {
       channelHandle: true,
       description: true,
       channelDomain: true,
+      country: true,
       subscriberCount: true,
       subscriberVisibility: true,
       averageViews: true,
@@ -267,6 +323,16 @@ async function fillNicheStock(): Promise<FillNiche[]> {
       averageViews: creator.averageViews,
     }),
   );
+  const stock = new Map<string, number>();
+  for (const creator of usable) {
+    const country = (creator.country ?? "").toUpperCase();
+    if (!country) continue;
+    for (const domain of DISCOVERY_DOMAINS) {
+      if (!creatorUsableForDomain(creator, domain.id, domain.query)) continue;
+      const key = harvestSliceKey(domain.id, country);
+      stock.set(key, (stock.get(key) ?? 0) + 1);
+    }
+  }
   const history = await prisma.processingJob.findMany({
     where: { payload: { path: ["fill"], equals: true } },
     orderBy: { createdAt: "desc" },
@@ -276,14 +342,23 @@ async function fillNicheStock(): Promise<FillNiche[]> {
   const lastFilled = new Map<string, number>();
   for (const job of history) {
     const domainId = fillPayloadDomainId(job.payload);
-    if (!domainId || lastFilled.has(domainId)) continue;
-    lastFilled.set(domainId, job.createdAt.getTime());
+    const country = fillPayloadCountry(job.payload);
+    if (!domainId || !country) continue;
+    const key = harvestSliceKey(domainId, country);
+    if (lastFilled.has(key)) continue;
+    lastFilled.set(key, job.createdAt.getTime());
   }
-  return DISCOVERY_DOMAINS.map((domain) => ({
-    id: domain.id,
-    label: domain.label,
-    query: domain.query,
-    usable: usable.filter((creator) => creatorUsableForDomain(creator, domain.id, domain.query)).length,
-    lastFilledAt: lastFilled.get(domain.id) ?? null,
-  }));
+  return DISCOVERY_DOMAINS.flatMap((domain) =>
+    SLICE_COUNTRIES.map((country) => {
+      const key = harvestSliceKey(domain.id, country);
+      return {
+        id: domain.id,
+        label: domain.label,
+        query: domain.query,
+        country,
+        usable: stock.get(key) ?? 0,
+        lastFilledAt: lastFilled.get(key) ?? null,
+      };
+    }),
+  );
 }

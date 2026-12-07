@@ -3,13 +3,16 @@ import { parseSearchQueries } from "@/lib/icp/queries";
 import { searchPhraseRule } from "@/lib/icp/search-language";
 import type { DomainProfile } from "@/lib/icp/domain-types";
 
-function systemPrompt(domain: DomainProfile, language: string | null, extra: string[] = []) {
+function systemPrompt(domain: DomainProfile) {
   return [
   "You turn a simplified advertiser ICP into YouTube search queries.",
   "Return JSON only: {\"queries\": string[], \"note\": string}.",
   `The site's verified domain is fixed: ${domain.path} (${domain.label}). Do not reinterpret it.`,
   "Write 3 or 4 short search phrases, 2 to 6 words, that find public videos specifically about this domain.",
-  searchPhraseRule(language, extra),
+  /* The concepts stay canonical English. `icpSearchPasses` writes each market's
+     own wording and pairs it with the language it is written in; a reply spread
+     over the brief's languages produced four random languages instead. */
+  searchPhraseRule(null),
   "The domain is mandatory: never search broad interests merely because the same audience might watch them.",
   "For a clothing site, search fashion, clothing, apparel, styling, outfits, or sewing—not travel, cameras, AI, generic digital content, or education.",
   "For a B2B product, keep every phrase inside the customer's profession or industry domain.",
@@ -27,8 +30,6 @@ export async function searchQueriesForIcp(input: {
   websiteUrl: string;
   snapshot: unknown;
   domain: DomainProfile;
-  language?: string | null;
-  languages?: string[];
 }) {
   const apiKey = process.env.DEEPSEEK_API_KEY?.trim();
   if (!apiKey) throw new Error("DEEPSEEK_API_KEY is not configured.");
@@ -46,7 +47,7 @@ export async function searchQueriesForIcp(input: {
       max_tokens: 1200,
       response_format: { type: "json_object" },
       messages: [
-        { role: "system", content: systemPrompt(input.domain, input.language ?? null, input.languages ?? []) },
+        { role: "system", content: systemPrompt(input.domain) },
         {
           role: "user",
           content: JSON.stringify({

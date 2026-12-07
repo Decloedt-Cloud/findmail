@@ -9,21 +9,23 @@ import { hunterProviderFromEnv } from "@/lib/email/providers";
 import { saveDiscoveredChannel } from "@/lib/creators/store";
 import { isCancelled, markRunning, recordJobError, refreshJobCounts, updateProgress } from "@/lib/jobs/progress";
 import { MAX_CREATOR_SUBSCRIBERS } from "@/lib/constants";
-import { qualifiesForStorage } from "@/lib/youtube/qualify";
-import { YouTubeApiError, createYouTubeClient, matchesSearchCountry, matchesSubscriberRange, type CatalogClient } from "@/lib/youtube/client";
+import { YouTubeApiError, createYouTubeClient, type CatalogClient } from "@/lib/youtube/client";
 import { readCatalogSource } from "@/lib/youtube/catalog-source";
 import { createInvidiousClient, invidiousInstance } from "@/lib/youtube/invidious";
 import type { SocialProfiles } from "@/lib/youtube/contacts";
 import { discoverYouTubeChannels, topicTier, type DiscoveredChannel, type DiscoveryProgress } from "@/lib/youtube/discovery";
-import { reuseLimit } from "@/lib/youtube/terms";
+import { harvestSearchPasses } from "@/lib/youtube/audience";
+import { searchTerms } from "@/lib/youtube/terms";
 import { youtubeQuotaDayStart } from "@/lib/youtube/quota-day";
 import { fillMissingMatchCriteria, type StoredMatchCriteria } from "@/lib/jobs/import-criteria";
 import {
+  FILL_PAGES_PER_TERM,
   FILL_REQUEST_GAP_MS,
   FILL_SEARCH_CALL_GAP_MS,
   SEARCH_CALL_GAP_MS,
   SEARCH_REQUEST_GAP_MS,
   fillRunBudget,
+  fillSearchCalls,
   fillWindowStart,
   isFillPayload,
   paceYouTubeFetch,
@@ -214,18 +216,25 @@ export async function runDiscoverCreators(jobId: string) {
     }
   }
 
-  let reusedCount = 0;
   try {
     if (channels.length === 0) {
       const fill = isFillPayload(payload);
-      // Manual Discover wants new channels only. The nightly fill may still reuse
-      // on-topic stock for half the lot, then search for the rest.
-      const reusedIds = fill ? await attachReusableCreators(jobId, search) : [];
-      reusedCount = reusedIds.length;
+      /*
+       * The pool used to borrow half the lot from stock already in the
+       * catalogue. Those creators were already counted in the slice's `usable`
+       * figure, so the job reported successes while the stock it was supposed
+       * to raise stayed flat — and the same five creators came back every
+       * night. A fill now only ever adds channels that were not stored yet,
+       * exactly like a manual Discover.
+       */
       const knownIds = await knownYoutubeChannelIds();
-      const excludeChannelIds = [...new Set([...knownIds, ...reusedIds])];
-      const remaining = Math.max(0, search.maxResults - reusedCount);
-      if (reusedCount > 0) await publish({ phase: "saving", scanned: reusedCount, found: reusedCount });
+      const excludeChannelIds = [...new Set(knownIds)];
+      const remaining = Math.max(0, search.maxResults);
+      /* Market wording first, then the English phrase: the same order the
+         harvest searches with. */
+      const fillTerms = fill && search.keywords[0] && search.countries[0]
+        ? searchTerms(search.keywords[0], search.countries[0])
+        : undefined;
       if (remaining > 0) {
         const daily = Number(process.env.YOUTUBE_DAILY_QUOTA || 10000);
         const since = youtubeQuotaDayStart();
@@ -282,10 +291,18 @@ export async function runDiscoverCreators(jobId: string) {
               maxResults: remaining,
               recencyDays: search.recencyDays,
               excludeChannelIds,
+              ...(fill
+                ? {
+                    terms: fillTerms,
+                    passes: harvestSearchPasses(),
+                    pagesPerTerm: FILL_PAGES_PER_TERM,
+                    searchCallBudget: Math.max(1, fillSearchCalls(runBudget)),
+                  }
+                : {}),
             },
             () => isCancelled(jobId),
             {
-              onProgress: (progress) => publish({ ...progress, found: progress.found + reusedCount }),
+              onProgress: (progress) => publish(progress),
               onChannel: async (channel) => {
                 channels.push(channel);
                 await persistChannel(channel);
@@ -296,14 +313,14 @@ export async function runDiscoverCreators(jobId: string) {
           duplicates += discovered.duplicates;
           await prisma.processingJob.update({
             where: { id: jobId },
-            data: { payload: { ...(payload as object), channels, phase: "saving" }, duplicatesPrevented: duplicates, totalRecords: channels.length + reusedCount },
+            data: { payload: { ...(payload as object), channels, phase: "saving" }, duplicatesPrevented: duplicates, totalRecords: channels.length },
           });
         }
       }
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : "YouTube discovery failed";
-    const partial = channels.length > 0 || reusedCount > 0
+    const partial = channels.length > 0
       || (error instanceof YouTubeApiError && (error.code === "QUOTA" || error.code === "RETRYABLE"));
     await recordJobError(jobId, message, undefined, false);
     await prisma.searchJob.update({
@@ -340,7 +357,7 @@ export async function runDiscoverCreators(jobId: string) {
     data: {
       status: status ?? "COMPLETED",
       progress: 100,
-      totalRecords: channels.length + reusedCount,
+      totalRecords: channels.length,
       processedRecords: index,
       successCount: counts?.successCount ?? 0,
       noEmailCount: noEmail,
@@ -434,86 +451,6 @@ function matchCriteriaOf(creator: {
 async function knownYoutubeChannelIds() {
   const rows = await prisma.creator.findMany({ select: { youtubeChannelId: true } });
   return rows.map((row) => row.youtubeChannelId);
-}
-
-async function attachReusableCreators(
-  jobId: string,
-  search: {
-    keywords: string[];
-    countries: string[];
-    minSubscribers: number | null;
-    maxSubscribers: number | null;
-    maxResults: number;
-  },
-) {
-  const rows = await prisma.creator.findMany({
-    where: { hidden: false, emails: { some: {} } },
-    orderBy: [{ relevanceScore: "desc" }, { discoveredAt: "desc" }],
-    take: 300,
-    select: {
-      id: true,
-      youtubeChannelId: true,
-      channelName: true,
-      channelHandle: true,
-      description: true,
-      country: true,
-      discoveryRegion: true,
-      contentCountries: true,
-      subscriberCount: true,
-      subscriberVisibility: true,
-      lastActiveAt: true,
-      averageViews: true,
-    },
-  });
-  const limit = reuseLimit(search.maxResults);
-  const chosen = [];
-  for (const creator of rows) {
-    if (chosen.length >= limit) break;
-    const tier = topicTier({
-      title: creator.channelName,
-      handle: creator.channelHandle,
-      description: creator.description,
-      keywords: search.keywords,
-    });
-    if (tier !== "strong") continue;
-    if (!matchesSearchCountry(creator, search.countries)) continue;
-    if (!matchesSubscriberRange(creator.subscriberVisibility, creator.subscriberCount, search.minSubscribers, Math.min(search.maxSubscribers ?? MAX_CREATOR_SUBSCRIBERS, MAX_CREATOR_SUBSCRIBERS))) continue;
-    if (!qualifiesForStorage({
-      lastActiveAt: creator.lastActiveAt,
-      subscriberCount: creator.subscriberCount,
-      subscriberVisibility: creator.subscriberVisibility,
-      averageViews: creator.averageViews,
-    })) continue;
-    chosen.push(creator);
-  }
-  for (const creator of chosen) {
-    const existing = await prisma.jobItem.findUnique({
-      where: { jobId_externalKey: { jobId, externalKey: creator.youtubeChannelId } },
-    });
-    if (existing?.status === "COMPLETED") continue;
-    if (existing) {
-      await prisma.jobItem.update({
-        where: { id: existing.id },
-        data: {
-          status: "COMPLETED",
-          creatorId: creator.id,
-          result: { reused: true, reason: "Reused an on-topic creator already in the catalog." },
-        },
-      });
-    } else {
-      await prisma.jobItem.create({
-        data: {
-          jobId,
-          externalKey: creator.youtubeChannelId,
-          status: "COMPLETED",
-          creatorId: creator.id,
-          attempts: 0,
-          result: { reused: true, reason: "Reused an on-topic creator already in the catalog." },
-        },
-      });
-    }
-  }
-  return chosen.map((creator) => creator.youtubeChannelId);
 }
 
 function sourceNote(sourceType: string) {

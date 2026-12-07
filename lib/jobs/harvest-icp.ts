@@ -7,7 +7,9 @@ import { ICP_MAX_SUBSCRIBERS, ICP_MIN_SUBSCRIBERS } from "@/lib/icp/audience";
 import { publishedAfterIso } from "@/lib/icp/queries";
 import { JobCancelled, isCancelled, markRunning, throwIfCancelled } from "@/lib/jobs/progress";
 import { enqueueProcessingJob, removeQueuedBullJob } from "@/lib/jobs/queue";
-import { selectHarvestTarget, type HarvestHistoryEntry } from "@/lib/jobs/harvest-slice";
+import { selectHarvestTarget, SLICE_COUNTRIES, type HarvestHistoryEntry } from "@/lib/jobs/harvest-slice";
+import { createCallPacer } from "@/lib/jobs/harvest-pace";
+import { mapPool } from "@/lib/icp/map-pool";
 import { isStaleHarvestRun } from "@/lib/jobs/harvest-stale";
 import { logger } from "@/lib/logger";
 import type { HarvestLive } from "@/lib/jobs/harvest-live";
@@ -39,27 +41,26 @@ import { createInvidiousClient, invidiousInstance } from "@/lib/youtube/invidiou
  * us to slow down (429 / 503).
  */
 
-export const HARVEST_CRON = "*/10 * * * *";
+export const HARVEST_CRON = "*/30 * * * *";
 /**
  * Search calls per run. One call is one page of results (Invidious returns 20
  * video rows), and a page holds only a handful of *distinct channels* — the same
  * creator usually publishes several of the twenty. Three calls therefore yielded
- * six candidates in SE and twelve in PT: the 40-channel budget was never the
- * limit, the search was.
+ * six candidates in SE and twelve in PT: a 20-call budget was never the limit of
+ * a thin slice, the market was.
  *
- * A call costs ~1.3s including the pace gap (3.9s for three calls in the SE run),
- * so twenty calls is half a minute — against a 12-minute run cap and a 10-minute
- * tick. The budget is generous on purpose: `HARVEST_DRY_CALLS` stops a slice that
+ * A call is one request, so sixty calls cost about 15s at the paced rate below —
+ * nothing against a 45-minute cap. `HARVEST_DRY_CALLS` still ends a slice that
  * has run out of channels long before the number is reached.
  */
-export const HARVEST_PAGES_PER_RUN = 20;
+export const HARVEST_PAGES_PER_RUN = 60;
 /** Hard ceiling for a hand-written payload. */
-export const HARVEST_MAX_PAGES = 40;
+export const HARVEST_MAX_PAGES = 200;
 /**
  * Consecutive calls that add no new channel before the slice stops searching.
  * This is what makes a large page budget safe: a small market answers the same
  * handful of channels page after page, and the run leaves instead of reading
- * twenty pages of it.
+ * sixty pages of it.
  */
 export const HARVEST_DRY_CALLS = 3;
 /**
@@ -68,36 +69,52 @@ export const HARVEST_DRY_CALLS = 3;
  * worldwide and the country filter — which runs either way — decides.
  */
 export const HARVEST_STARVED_PAGE_ITEMS = 5;
-/** Channels browsed and crawled in one run. */
-export const HARVEST_MAX_CANDIDATES = 40;
+/**
+ * Channels browsed and crawled in one run.
+ *
+ * Raised from 40 once the run became concurrent: the number is a *ceiling*, not
+ * a target. A slice only reaches it when its market really holds that many
+ * creators in the 5k–1M band — a broad niche in the US can, "modest fashion in
+ * BE" cannot, and there the dry-stop ends the search at a few dozen.
+ */
+export const HARVEST_MAX_CANDIDATES = 1000;
 /** A run stops itself here; the next tick picks another slice. */
-export const HARVEST_MAX_RUN_MS = 12 * 60 * 1000;
-/** Pause between two Invidious calls (self-hosted instance). */
-export const HARVEST_GAP_MS = 600;
+export const HARVEST_MAX_RUN_MS = 45 * 60 * 1000;
+/**
+ * Minimum space between two call *starts*, shared by every worker.
+ *
+ * This is the number that decides how many channels a run can walk: three calls
+ * per candidate (browse + up to two About reads), so 1000 candidates is 3000
+ * calls, i.e. 12.5 minutes at 250 ms — see `harvestFloorSeconds`. A per-worker
+ * pause cannot express that: eight workers × 600 ms would be a call every 75 ms.
+ *
+ * 250 ms is ~4 requests/s against the instance. Raise it (`HARVEST_CALL_GAP_MS`)
+ * if the log shows 429 / 503 and the run keeps cooling down.
+ */
+export const HARVEST_CALL_GAP_MS = numberFromEnv("HARVEST_CALL_GAP_MS", 250);
+/**
+ * Candidates crawled at once. The browse and the About read are paced globally
+ * above, so this only decides how many run *in flight*; the contact crawl of the
+ * creators' own sites is per-host limited on its own (`DOMAIN_REQUEST_INTERVAL_MS`).
+ */
+export const HARVEST_CONCURRENCY = numberFromEnv("HARVEST_CONCURRENCY", 8);
 /** After a 429 / 503, stay quiet this long before the next slice. */
 export const HARVEST_COOLDOWN_MS = 20 * 60 * 1000;
+
+function numberFromEnv(name: string, fallback: number) {
+  const parsed = Number(process.env[name]);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : fallback;
+}
 
 /**
  * Markets the sweep visits. Large YouTube markets, ordered like the search
  * region list in `lib/icp/audience.ts`, so a run starts where inventory is
  * most useful. Every pair is visited before any pair is repeated.
+ *
+ * The nightly pool rotates on the same list (`SLICE_COUNTRIES`), so the two
+ * never disagree about which markets the catalogue covers.
  */
-export const HARVEST_COUNTRIES = [
-  "FR",
-  "DE",
-  "GB",
-  "ES",
-  "IT",
-  "NL",
-  "BE",
-  "PT",
-  "PL",
-  "SE",
-  "US",
-  "CA",
-  "MA",
-  "AE",
-] as const;
+export const HARVEST_COUNTRIES = SLICE_COUNTRIES;
 
 const COOLDOWN_KEY = "harvestIcp.cooldownUntil";
 /** Set by the operator from the dashboard. `"true"` stops the scheduler. */
@@ -113,10 +130,6 @@ export type HarvestPayload = {
 };
 
 export type { HarvestLive };
-
-function sleep(ms: number) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
 
 function readPayload(raw: unknown): HarvestPayload | null {
   if (!raw || typeof raw !== "object") return null;
@@ -319,7 +332,7 @@ export async function runHarvestIcp(jobId: string) {
       "INVIDIOUS_INSTANCE is missing. The continuous harvest reads the catalog through Invidious; set it in .env and restart the worker.",
     );
   }
-  const client = createInvidiousClient(origin, fetch);
+  const client = createInvidiousClient(origin, createCallPacer(fetch, HARVEST_CALL_GAP_MS));
   const domain = DISCOVERY_DOMAINS.find((entry) => entry.id === payload.domainId) ?? DISCOVERY_DOMAINS[0]!;
   const country = payload.country;
 
@@ -337,6 +350,10 @@ export async function runHarvestIcp(jobId: string) {
   };
   let lastWrite = 0;
   let rateLimited = false;
+  /* Search progress is measured in calls spent, not candidates found: with a
+     1000-channel ceiling, a found-count bar would sit near zero for minutes. */
+  let callsUsed = 0;
+  let plannedCalls = HARVEST_PAGES_PER_RUN;
 
   const publish = async (force = false) => {
     const now = Date.now();
@@ -345,7 +362,7 @@ export async function runHarvestIcp(jobId: string) {
     const total = Math.max(live.total, 1);
     const progress =
       live.phase === "search"
-        ? Math.min(15, Math.round((live.total / HARVEST_MAX_CANDIDATES) * 15))
+        ? Math.min(15, Math.round((callsUsed / Math.max(1, plannedCalls)) * 15))
         : Math.min(99, 15 + Math.round((live.checked / total) * 84));
     await prisma.processingJob.update({
       where: { id: jobId },
@@ -396,8 +413,8 @@ export async function runHarvestIcp(jobId: string) {
     const pageTokens = new Map<string, string | undefined>();
     /* A market that keeps answering with channels we already have is finished:
        stop instead of reading the rest of the budget. */
+    plannedCalls = searches.length;
     let dryCalls = 0;
-    let callsUsed = 0;
     let dryStop = false;
 
     for (const search of searches) {
@@ -472,7 +489,6 @@ export async function runHarvestIcp(jobId: string) {
         dryStop = true;
         break;
       }
-      await sleep(HARVEST_GAP_MS);
     }
 
     const ids = [...candidates.keys()];
@@ -495,14 +511,18 @@ export async function runHarvestIcp(jobId: string) {
     });
     const startedAt = Date.now();
     let budgetExhausted = false;
+    /* Shared by the workers: one rate limit or one cancellation stops the rest
+       of the batch instead of letting seven more crawl into the same wall. */
+    let stopEnrich = false;
 
-    for (let index = 0; index < ids.length; index += 1) {
+    const enrichCandidate = async (id: string) => {
+      if (stopEnrich) return;
       if (Date.now() - startedAt > HARVEST_MAX_RUN_MS) {
         budgetExhausted = true;
-        break;
+        stopEnrich = true;
+        return;
       }
       await throwIfCancelled(jobId);
-      const id = ids[index]!;
 
       let channel: YouTubeChannel | null = null;
       try {
@@ -511,8 +531,9 @@ export async function runHarvestIcp(jobId: string) {
       } catch (error) {
         if (isRetryable(error)) {
           rateLimited = true;
+          stopEnrich = true;
           logger.warn("harvest channel browse rate limited", { jobId, channelId: id });
-          break;
+          return;
         }
         live.errors += 1;
         logger.warn("harvest channel browse failed", {
@@ -522,11 +543,8 @@ export async function runHarvestIcp(jobId: string) {
         });
         live.checked += 1;
         await publish();
-        continue;
+        return;
       }
-
-      /* Invidious has no quota, but an unpaced loop gets this instance 429ed. */
-      await sleep(HARVEST_GAP_MS);
 
       if (!channel || isAutoTopicChannel(channel.title)) {
         live.outOfBand += 1;
@@ -538,7 +556,7 @@ export async function runHarvestIcp(jobId: string) {
           title: channel?.title ?? null,
         });
         await publish();
-        continue;
+        return;
       }
 
       /* Same bar as Discover: PUBLIC count inside the band, then the market.
@@ -563,11 +581,8 @@ export async function runHarvestIcp(jobId: string) {
           visibility: channel.subscriberVisibility,
         });
         await publish();
-        continue;
+        return;
       }
-      /* Same bar as Discover: PUBLIC count inside the band, then the market.
-         About first; when it is unreadable or empty, the channel's own texts
-         place it (`resolveHarvestCountry`), exactly like `matchesSearchCountry`. */
       if (!matchesDeclaredCountry(channel.country, [country])) {
         const verdict = await resolveHarvestCountry(client, channel, country);
         if (!verdict.ok) {
@@ -583,7 +598,7 @@ export async function runHarvestIcp(jobId: string) {
             inferredFromContent: verdict.inferred,
           });
           await publish();
-          continue;
+          return;
         }
         live.countryFromContent += 1;
         logger.info("harvest country read from content", {
@@ -621,7 +636,7 @@ export async function runHarvestIcp(jobId: string) {
           title: channel.title,
         });
         await publish();
-        continue;
+        return;
       }
 
       try {
@@ -641,7 +656,18 @@ export async function runHarvestIcp(jobId: string) {
       }
       live.checked += 1;
       await publish();
-    }
+    };
+
+    await mapPool(ids, HARVEST_CONCURRENCY, async (id) => {
+      try {
+        await enrichCandidate(id);
+      } catch (error) {
+        /* Cancellation or a fatal error: tell the other workers to leave their
+           next candidate alone instead of filling the log with follow-ups. */
+        stopEnrich = true;
+        throw error;
+      }
+    });
 
     live.phase = "done";
     await publish(true);

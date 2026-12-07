@@ -5,9 +5,9 @@ import {
   ICP_MAX_SUBSCRIBERS,
   ICP_MIN_SUBSCRIBERS,
   channelInRequestedRegion,
-  icpSearchPlan,
-  regionSearchCodes,
 } from "@/lib/icp/audience";
+import { icpSearchPasses } from "@/lib/icp/search-plan";
+import { DISCOVERY_DOMAINS } from "@/lib/discovery-catalog";
 import { discardCreatorIfUnreachable, hasPublicContact, USABLE_CONTACT } from "@/lib/creators/contact";
 import { writeChannelDomain } from "@/lib/icp/channel-domain";
 import { writeChannelIcp } from "@/lib/icp/channel-icp";
@@ -31,6 +31,26 @@ import { isRecentlyActive } from "@/lib/youtube/qualify";
 import { FILL_REQUEST_GAP_MS, INVIDIOUS_MATCH_GAP_MS, paceYouTubeFetch } from "@/lib/jobs/fill-pool";
 import { isCancelled, JobCancelled, throwIfCancelled } from "@/lib/jobs/progress";
 import type { RecentPublicVideoEvidence } from "@/lib/icp/domain-types";
+
+/**
+ * The canonical concepts a search runs on: the taxonomy query for the
+ * advertiser's domain first — the market tables know its wording — then the
+ * model's subdomains. All stay in English; `icpSearchPasses` translates them
+ * per market and pairs each wording with the language it is written in.
+ */
+function icpConcepts(domainPath: string, domainLabel: string, fromModel: readonly string[]): string[] {
+  const taxonomy = DISCOVERY_DOMAINS.find((row) => row.id === domainPath)?.query ?? domainLabel;
+  const seen = new Set<string>();
+  const concepts: string[] = [];
+  for (const value of [taxonomy, ...fromModel]) {
+    const clean = (value || "").replace(/\s+/g, " ").trim();
+    const key = clean.toLowerCase();
+    if (!clean || seen.has(key)) continue;
+    seen.add(key);
+    concepts.push(clean);
+  }
+  return concepts;
+}
 
 /** A newer search retargets the profile. This run must not close that search. */
 async function matchStillOwned(brandId: string, processingJobId: string) {
@@ -201,21 +221,23 @@ export async function runMatchIcpChannels(processingJobId: string) {
       await skipSettledLanguageMisses(skipChannelIds, languages);
       await skipSettledCountryMisses(skipChannelIds, countries);
       await markSearchPhase(brand.id, processingJobId, "writing");
+      // The writer names the domain; the market tables translate it. Asking it for
+      // one phrase per chosen language gave four random languages instead of the
+      // markets the brief targets — see `icpSearchPasses`.
       const analyzed = await searchQueriesForIcp({
         brandName: brand.brandName,
         websiteUrl: brand.websiteUrl,
         snapshot: brand.snapshot,
         domain: advertiserDomain,
-        language: languages[0] ?? null,
-        languages,
       });
-      queries = analyzed.queries;
+      const concepts = icpConcepts(advertiserDomain.path, advertiserDomain.label, analyzed.queries);
+      queries = concepts;
       await prisma.brandIcp.updateMany({
         where: { id: brand.id, processingJobId },
-        data: { searchQueries: analyzed.queries, analysisNote: analyzed.note || null },
+        data: { searchQueries: concepts, analysisNote: analyzed.note || null },
       });
       await markSearchPhase(brand.id, processingJobId, "youtube");
-      found = await findAudienceChannels(analyzed.queries, remaining, countries, skipChannelIds, languages, stop);
+      found = await findAudienceChannels(concepts, remaining, countries, skipChannelIds, languages, stop);
     }
     if (reused === 0 && found.channels.length === 0) {
       if (found.quotaStopped) {
@@ -671,7 +693,7 @@ async function openMatchClient(readCountry = true) {
 }
 
 async function findAudienceChannels(
-  queries: string[],
+  concepts: string[],
   target: number,
   countries: string[] = [],
   skipChannelIds: Set<string> = new Set(),
@@ -719,19 +741,14 @@ async function findAudienceChannels(
   let quotaStopped = false;
   let liveBudgetSpent = false;
   const liveDeadline = Date.now() + LIVE_SEARCH_BUDGET_MS;
-  const spoken = languages.filter(Boolean);
-  const multiLanguage = spoken.length > 1;
-  const singleCountry = countries.length === 1;
-  const regions = multiLanguage
-    ? [singleCountry ? countries[0] : undefined]
-    : countries.length === 0
-      ? [undefined]
-      : countries.length <= 20
-        ? countries
-        : regionSearchCodes(countries);
-  const languagePasses: Array<string | null> = multiLanguage ? spoken : [spoken[0] ?? null];
-  const phrases = icpSearchPlan(queries);
-  const maxPages = singleCountry && !multiLanguage ? 2 : 1;
+  /* One pass per market: its wording, its language, its `regionCode`. A single
+     pass can afford a second page; several markets share the same search budget. */
+  const passes = icpSearchPasses({
+    concepts,
+    countries,
+    fallbackLanguage: languages.find((code) => Boolean(code)) ?? null,
+  });
+  const maxPages = passes.length === 1 ? 2 : 1;
   const liveOver = () => {
     if (Date.now() < liveDeadline) return false;
     if (!liveBudgetSpent) {
@@ -740,10 +757,11 @@ async function findAudienceChannels(
     }
     return true;
   };
-  for (const relevanceLanguage of languagePasses) {
-  for (const regionCode of regions) {
+  for (const pass of passes) {
+    const regionCode = pass.country ?? undefined;
+    const relevanceLanguage = pass.language ?? undefined;
     if (kept.size >= poolTarget || quotaStopped || liveOver()) break;
-    for (const { query } of phrases) {
+    for (const query of pass.phrases) {
       if (kept.size >= poolTarget || quotaStopped || liveOver()) break;
       await stop();
       let pageToken: string | undefined;
@@ -855,7 +873,6 @@ async function findAudienceChannels(
         if (!pageToken) break;
       }
     }
-  }
   }
   const pool = isSpecificLanguageChoice(languages) ? target * 2 : target;
   const selected = [...[...kept.values()].slice(0, pool), ...unplaced.values()];
