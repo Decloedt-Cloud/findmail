@@ -9,6 +9,7 @@ import { formatDateTime, formatNumber } from "@/lib/utils";
 import { Badge, statusTone } from "@/components/ui/badge";
 import { CreatorDetailDialog } from "@/components/creator-detail-dialog";
 import { HarvestControlCard } from "@/components/dashboard/harvest-control-card";
+import { HfIngestCard } from "@/components/dashboard/hf-ingest-card";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { EmptyState, Skeleton } from "@/components/ui/feedback";
 
@@ -84,6 +85,7 @@ export default function DashboardPage() {
         <EmptyState title="No creators yet" body="Run a YouTube discovery search or import a CSV. Statistics will update from the records you store." action={<Link className="text-sm font-medium underline" href="/discover">Discover creators</Link>} />
       ) : null}
       <HarvestControlCard />
+      <HfIngestCard />
       <section className="grid gap-4 xl:grid-cols-2">
         <ChartCard title="Creators discovered per day">
           <ResponsiveContainer width="100%" height={240}>

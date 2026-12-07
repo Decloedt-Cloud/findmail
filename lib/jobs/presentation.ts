@@ -38,6 +38,7 @@ const TYPE_LABELS: Record<string, string> = {
   PRUNE_INACTIVE_CHANNELS: "Prune inactive channels",
   BUILD_ICP_CSV: "Build ICP import CSV",
   HARVEST_ICP_CHANNELS: "Harvest ICP channels",
+  INGEST_HF_CHANNELS: "Ingest Hugging Face channels",
 };
 
 const STATUS_LABELS: Record<string, string> = {
@@ -52,10 +53,11 @@ const STATUS_LABELS: Record<string, string> = {
 /**
  * Background sweeps the worker starts on a schedule. They are not operator
  * jobs: one every 30 minutes would push a person's import off the first page of
- * Processing jobs and off the dashboard. Their live state lives on the Import
- * page, and `?type=HARVEST_ICP_CHANNELS` lists them here.
+ * Processing jobs and off the dashboard. Their live state lives on the
+ * dashboard cards, and `?type=HARVEST_ICP_CHANNELS` (or `INGEST_HF_CHANNELS`)
+ * lists them here.
  */
-export const BACKGROUND_JOB_TYPES = ["HARVEST_ICP_CHANNELS"] as const;
+export const BACKGROUND_JOB_TYPES = ["HARVEST_ICP_CHANNELS", "INGEST_HF_CHANNELS"] as const;
 
 const HELP: Record<string, string> = {
   DISCOVER_CREATORS:
@@ -81,6 +83,8 @@ const HELP: Record<string, string> = {
     "Searches the taxonomy via Invidious (or YouTube), keeps PUBLIC 5k–1M channels with a declared About country and not already in the catalog, writes a staged CSV, then queues an import. Cancel stops the build; rows already flushed stay on disk until the next run.",
   HARVEST_ICP_CHANNELS:
     "Searches one taxonomy slice through Invidious and writes the channels straight to the catalog — no CSV. A channel is kept only when its public contact is found first, so nothing is stored and then deleted. The worker repeats this continuously, one slice at a time, and pauses after a rate limit.",
+  INGEST_HF_CHANNELS:
+    "Samples a public Hugging Face dataset of YouTube channels, browses each one through the catalog source, and writes the channels inside the 5k–1M band with a usable contact straight to the catalog. It uses the harvest's own writer, so every row arrives with its ICP profile, domain, match criteria and embedding. The worker repeats it on a schedule, and yields to the harvest, a Discover search and an ICP match.",
 };
 
 export function jobTypeLabel(type: string) {
@@ -220,6 +224,17 @@ export function jobDetailStats(
         ],
         job.retryCount,
       );
+    case "INGEST_HF_CHANNELS":
+      return withRetries(
+        [
+          { label: "Channels kept", value: job.successCount, tone: "green" },
+          { label: "Candidates browsed", value: job.processedRecords },
+          { label: "No usable contact", value: job.noEmailCount, hideWhenZero: true },
+          { label: "Already in catalog", value: job.duplicatesPrevented, hideWhenZero: true },
+          { label: "Lookup errors", value: job.failureCount, tone: job.failureCount ? "amber" : undefined },
+        ],
+        job.retryCount,
+      );
     default:
       return withRetries(
         [
@@ -268,6 +283,8 @@ export function jobListSummary(job: JobLike): string {
       return `${job.successCount} in CSV · ${job.processedRecords} checked · ${job.failureCount} lookup errors`;
     case "HARVEST_ICP_CHANNELS":
       return `${job.successCount} kept · ${job.processedRecords} checked · ${job.duplicatesPrevented} already in catalog · ${job.failureCount} errors`;
+    case "INGEST_HF_CHANNELS":
+      return `${job.successCount} kept · ${job.processedRecords} browsed · ${job.noEmailCount} no usable contact · ${job.duplicatesPrevented} already in catalog · ${job.failureCount} errors`;
     default:
       return `${job.successCount} succeeded · ${job.failureCount} errors · ${job.processedRecords} processed`;
   }

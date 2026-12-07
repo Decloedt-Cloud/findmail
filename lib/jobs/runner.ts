@@ -3,6 +3,7 @@ import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
 import { runMatchIcpChannels } from "@/lib/icp/run";
 import { runHarvestIcp } from "@/lib/jobs/harvest-icp";
+import { runHfIngest } from "@/lib/jobs/hf-ingest";
 import { runDiscoverCreators, runEmailDiscovery } from "@/lib/jobs/discover";
 import { runExport } from "@/lib/jobs/export";
 import { runImport } from "@/lib/jobs/import";
@@ -82,6 +83,9 @@ export async function runProcessingJob(processingJobId: string) {
       return;
     case "HARVEST_ICP_CHANNELS":
       await runHarvestIcp(processingJobId);
+      return;
+    case "INGEST_HF_CHANNELS":
+      await runHfIngest(processingJobId);
       return;
     default:
       throw new Error(`Unknown job type: ${job.type}`);

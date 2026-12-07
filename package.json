@@ -27,6 +27,7 @@
     "import:company-leads": "tsx scripts/import-company-leads-csv.ts",
     "import:hf-channels": "tsx scripts/fetch-hf-channels.ts",
     "import:hf-ingest": "tsx scripts/ingest-hf-channels.ts",
+    "ingest:hf": "tsx scripts/ingest-hf-job.ts",
     "harvest:icp": "tsx scripts/harvest-icp.ts",
 
     "db:backfill-company-columns": "tsx scripts/backfill-company-lead-columns.ts"

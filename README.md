@@ -171,6 +171,36 @@ If nothing starts: check the worker (`docker compose logs worker`), Redis, and t
 
 `ICP_REQUIRE_CONTACT` is gone: a channel without a contact is never stored, in any mode.
 
+### Hugging Face ingest (scheduled job)
+
+`import:hf-ingest` fills the catalog from the public **ScrapeExchange/youtube-channel-9m-plus** dataset: rows are read at random offsets over HTTP (the 14.7 GB Parquet file is never downloaded), filtered on the dataset's own subscriber band and markets, then each channel is browsed and kept only when it passes the same bar as the harvest. It writes through `storeHarvestedChannel`, so a channel arrives with its **ICP profile, domain, match criteria and embedding** — there is no second import.
+
+The same pipeline also runs as a tracked job, so it appears on the dashboard and in Processing jobs, with a progress bar, a cancel button and stale-run recovery:
+
+```bash
+# the run the worker repeats
+docker compose exec -T web npm run ingest:hf
+docker compose exec -T web npm run ingest:hf -- --target=500 --countries=FR,BE
+```
+
+The worker **repeats it every hour** (`HF_INGEST_CRON`, default `0 * * * *`; set it to `off` to keep the run manual; **changing it needs a worker restart**, the scheduler is registered at boot). Hourly is deliberate: each tick resumes where the previous run's budget stopped, and the channels already stored are skipped for free, so small frequent slices move the catalog better than four large ones. A tick that lands during a run is skipped rather than queued. A scheduled run yields to everything that matters and is skipped, with the reason, when: a catalog source is not configured, the ingest is already queued or running, **the harvest is paused or a harvest run is in flight**, a Discover search or ICP match is running, or the previous run started less than `HF_INGEST_MIN_GAP_MS` (30 minutes) ago. The two sweeps never read the catalog at the same time: the harvest is the primary sweep, so an ingest that would have queued in front of it waits for the next tick.
+
+**How many channels a run asks for is set on the card** ("Channels per run", up to 50,000). The value is saved in `AppSetting` (`hfIngest.target`), so the scheduler, the card's button and `npm run ingest:hf` all read the same number and it survives a restart. `HF_INGEST_TARGET` is only the default used until someone saves a value. A run stops early when it has browsed them all, so a small number is a short top-up.
+
+There is no small ceiling: the size of a run is a **budget**, not a constant. A run gets `10 min + 3 s × channels` (`HF_INGEST_MS_PER_CHANNEL`), capped at 12 hours, and samples `20 rows per requested channel` from the dataset. Past that budget it stops as `PARTIALLY_COMPLETED` and the next tick continues — the channels already stored are skipped for free, so a 20,000-channel pull is simply spread over several runs. The same budget decides when a run is old enough to be recovered as dead, so a large run is not called stale at the moment a small one would be.
+
+A long run also **steps aside** (`HF_INGEST_YIELD=0` opts out) when the harvest, a Discover search or an ICP match starts mid-run: it stops between candidates, keeps what it stored, and resumes next tick. One instance never serves two sweeps at once; pause the harvest from its own card if you want a single uninterrupted pull.
+
+Budget the cadence against the source, not the clock. With **Invidious** there is no quota: the only limit is the request gap (`HF_INGEST_CALL_GAP_MS`), so 1,000 channels cost about 12 minutes of paced calls and 10,000 about 2 hours (the card shows this estimate while you type the target). On the **YouTube Data API** each channel costs about three units (one browse, one uploads page, one videos page) and a default day is 10,000 units, so 1,000-channel runs fit about three times a day; past that the run stops as `PARTIALLY_COMPLETED` with the reason and the next day resumes.
+
+The card is **Dashboard → Hugging Face ingest** (admin-only). It shows whether the schedule is on, why the next tick would pass, and the last run; the button starts a run on demand and Cancel stops it between candidates, keeping what was already stored. Its rows are a background type (`BACKGROUND_JOB_TYPES`), so they stay out of the operator list — `?type=INGEST_HF_CHANNELS` still lists them.
+
+Two properties make it cheap next to the harvest: the dataset carries the channel's country, so the About read is skipped (`--verify-country` puts it back on the script), and the links the creator declared are handed to the contact crawl as the candidate website. It still reads through the **catalog source Settings chose** — Invidious, or the YouTube Data API at 1 unit per browse. On the Data API, 1000 channels is well inside a default day; set `YOUTUBE_DAILY_QUOTA` if it is lower, or point `INVIDIOUS_INSTANCE` at your own.
+
+The dataset-server rate-limits anonymous IPs hard (a few hundred pages exhaust the bucket for hours): set `HF_TOKEN` (a free read token) before a large run. Pacing for the job is separate from the harvest — `HF_INGEST_CALL_GAP_MS` (250), `HF_INGEST_CONCURRENCY` (8), `HF_INGEST_COMMENT_VIDEOS` (0) — so one run can be gentler than the sweep. The foreground script keeps `HARVEST_CALL_GAP_MS` / `HARVEST_CONCURRENCY`.
+
+If nothing starts: check the worker (`docker compose logs worker`), Redis, and a catalog source (`INVIDIOUS_INSTANCE` or `YOUTUBE_API_KEY`). Apply the Prisma migration that adds `INGEST_HF_CHANNELS` before the first run (`npx prisma migrate deploy`).
+
 ## Data retention and backups
 
 Administrators set export and creator retention under Settings. Creator retention of 0 keeps records until a person deletes them. The worker removes expired export files.

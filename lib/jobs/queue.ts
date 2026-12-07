@@ -42,7 +42,8 @@ export async function enqueueProcessingJob(processingJobId: string) {
         processingJob?.type === "MATCH_ICP_CHANNELS" ||
         processingJob?.type === "PRUNE_INACTIVE_CHANNELS" ||
         processingJob?.type === "BUILD_ICP_CSV" ||
-        processingJob?.type === "HARVEST_ICP_CHANNELS"
+        processingJob?.type === "HARVEST_ICP_CHANNELS" ||
+        processingJob?.type === "INGEST_HF_CHANNELS"
           ? 1
           : 3,
       backoff: { type: "exponential", delay: 2000 },

@@ -4,6 +4,7 @@ import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
 import { ensureFillPoolJob, FILL_CRON } from "@/lib/jobs/fill-pool";
 import { ensureHarvestIcpJob, HARVEST_CRON } from "@/lib/jobs/harvest-icp";
+import { ensureHfIngestJob, hfIngestCron } from "@/lib/jobs/hf-ingest";
 import { ensurePruneInactiveJob } from "@/lib/jobs/prune-inactive";
 import { failIcpMatchForJob } from "@/lib/icp/fail";
 import { runProcessingJob } from "@/lib/jobs/runner";
@@ -32,6 +33,10 @@ const worker = new Worker(
       await ensureHarvestIcpJob();
       return;
     }
+    if (job.name === "schedule-hf-ingest") {
+      await ensureHfIngestJob();
+      return;
+    }
     await runProcessingJob(String(job.data.processingJobId));
   },
   { connection, concurrency, lockDuration: 10 * 60 * 1000 },
@@ -49,6 +54,10 @@ worker.on("failed", async (job, error) => {
   }
   if (job.name === "schedule-harvest-icp") {
     logger.error("ICP harvest was not queued", { message: error.message });
+    return;
+  }
+  if (job.name === "schedule-hf-ingest") {
+    logger.error("Hugging Face ingest was not queued", { message: error.message });
     return;
   }
   const maxAttempts = job.opts.attempts ?? 1;
@@ -100,6 +109,18 @@ async function start() {
       { pattern: HARVEST_CRON },
       { name: "schedule-harvest-icp", data: {} },
     );
+    const hfCron = hfIngestCron();
+    if (hfCron) {
+      await queue.upsertJobScheduler(
+        "hf-ingest-channels",
+        { pattern: hfCron },
+        { name: "schedule-hf-ingest", data: {} },
+      );
+    } else {
+      /* `HF_INGEST_CRON=off` turns the sweep off without leaving a stale
+         scheduler firing every few minutes with nothing to do. */
+      await queue.removeJobScheduler("hf-ingest-channels").catch(() => undefined);
+    }
     await ensurePruneInactiveJob().catch((error) => {
       logger.error("inactive channel sweep was not queued", { message: error instanceof Error ? error.message : "unknown" });
     });

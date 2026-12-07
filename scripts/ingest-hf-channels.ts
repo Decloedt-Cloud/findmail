@@ -30,19 +30,18 @@
  * Invidious instance (no YouTube quota) or a `YOUTUBE_API_KEY` (a browse costs
  * 1 unit, and 5,000 channels would exhaust a default 10,000-unit day — set
  * `YOUTUBE_DAILY_QUOTA`, or run it over a few days).
+ *
+ * To run the same ingest as a tracked job (progress, cancel, dashboard card)
+ * instead of a foreground script: `npm run ingest:hf`.
  */
 
 import "../lib/load-env";
-import { channelUrlOf, storeHarvestedChannel } from "../lib/creators/harvest-store";
-import { hasUsableContact, probeContact } from "../lib/creators/contact-probe";
+import { createCatalogClient } from "../lib/youtube/catalog-client";
 import { prisma } from "../lib/db";
 import { MAX_CREATOR_SUBSCRIBERS, MIN_CREATOR_SUBSCRIBERS } from "../lib/constants";
-import { mapPool } from "../lib/icp/map-pool";
+import { enrichHfCandidates, type HfIngestCounters } from "../lib/hf/enrich";
+import { hfMaxPages, hfRunBudgetMs } from "../lib/hf/budget";
 import { createCallPacer } from "../lib/jobs/harvest-pace";
-import { logger } from "../lib/logger";
-import { matchesSubscriberRange, YouTubeApiError, type YouTubeChannel } from "../lib/youtube/client";
-import { createCatalogClient } from "../lib/youtube/catalog-client";
-import { isAutoTopicChannel } from "../lib/youtube/discovery";
 import { catalogAvailability } from "../lib/youtube/catalog-source";
 import { HF_DATASET, argValue, hasFlag, positiveInt, reportSample, sampleHfChannels } from "./hf-channels";
 
@@ -57,24 +56,17 @@ const CALL_GAP_MS = numberFromEnv("HARVEST_CALL_GAP_MS", 250);
 const CONCURRENCY = numberFromEnv("HARVEST_CONCURRENCY", 8);
 /** Comment reads per channel, for the spoken-language signal. Zero keeps the run fast. */
 const COMMENT_VIDEOS = numberFromEnv("INGEST_COMMENT_VIDEOS", 0);
-
-type Counters = {
-  kept: number;
-  duplicates: number;
-  outOfBand: number;
-  noContact: number;
-  unreadable: number;
-  errors: number;
-  checked: number;
-};
-
-function isRetryable(error: unknown) {
-  return error instanceof YouTubeApiError && error.code === "RETRYABLE";
-}
+/**
+ * A foreground run has no job row to enforce a cap; the budget keeps it finite
+ * and scales with `--target` (`HF_INGEST_MS_PER_CHANNEL`, capped at 12 hours).
+ */
+const MAX_RUN_MS_OVERRIDE = numberFromEnv("HF_INGEST_MAX_RUN_MS", 0);
 
 async function main() {
   const target = positiveInt("--target", 5000);
-  const maxPages = positiveInt("--max-pages", 900);
+  /* Scaled with the target: a fixed 900 pages stops a large run long before its
+     channel count does. `--max-pages` still overrides it. */
+  const maxPages = positiveInt("--max-pages", hfMaxPages(target));
   const countries = argValue("--countries")?.split(",");
   const dryRun = hasFlag("--dry-run");
   const verifyCountry = hasFlag("--verify-country");
@@ -127,22 +119,12 @@ async function main() {
     ).map((row) => row.youtubeChannelId),
   );
 
-  const live: Counters = {
-    kept: 0,
-    duplicates: 0,
-    outOfBand: 0,
-    noContact: 0,
-    unreadable: 0,
-    errors: 0,
-    checked: 0,
-  };
-  let stop = false;
-  let lastWrite = 0;
   const startedAt = Date.now();
+  let lastWrite = 0;
 
-  const report = async (force = false) => {
+  const report = (live: HfIngestCounters) => {
     const now = Date.now();
-    if (!force && now - lastWrite < 5_000) return;
+    if (now - lastWrite < 5_000) return;
     lastWrite = now;
     const rate = live.checked > 0 ? Math.round(live.checked / ((now - startedAt) / 60_000)) : 0;
     console.log(
@@ -151,125 +133,32 @@ async function main() {
     );
   };
 
-  const ingest = async (candidate: (typeof sample.channels)[number]) => {
-    if (stop) return;
-    if (existing.has(candidate.channelId)) {
-      live.duplicates += 1;
-      live.checked += 1;
-      await report();
-      return;
-    }
-
-    let channel: YouTubeChannel | null = null;
-    try {
-      const [found] = await client.listChannels([candidate.channelId]);
-      channel = found ?? null;
-    } catch (error) {
-      if (error instanceof YouTubeApiError && error.code === "QUOTA") {
-        /* Every remaining channel would fail the same way: stop instead of
-           walking into the wall for hours. */
-        stop = true;
-        console.error(
-          "The daily YouTube quota is spent. Nothing more can be read today: run the rest tomorrow, or set INVIDIOUS_INSTANCE.",
-        );
-        return;
-      }
-      if (isRetryable(error)) {
-        /* One rate limit stops the batch: seven more workers would crawl into
-           the same wall and fill the log with the same warning. */
-        stop = true;
-        logger.warn("ingest browse rate limited", { channelId: candidate.channelId });
-        console.error(
-          "The catalog source is rate-limiting the run. Lower HARVEST_CONCURRENCY or raise HARVEST_CALL_GAP_MS, then run again.",
-        );
-        return;
-      }
-      live.errors += 1;
-      live.checked += 1;
-      logger.warn("ingest browse failed", {
-        channelId: candidate.channelId,
-        message: error instanceof Error ? error.message.slice(0, 300) : "unknown",
-      });
-      await report();
-      return;
-    }
-
-    if (!channel || isAutoTopicChannel(channel.title)) {
-      live.unreadable += 1;
-      live.checked += 1;
-      await report();
-      return;
-    }
-
-    /* The dataset's band is a snapshot. The count read now is the truth. */
-    if (!matchesSubscriberRange(channel.subscriberVisibility, channel.subscriberCount, MIN_CREATOR_SUBSCRIBERS, MAX_CREATOR_SUBSCRIBERS)) {
-      live.outOfBand += 1;
-      live.checked += 1;
-      await report();
-      return;
-    }
-
-    /* Invidious alone does not give the declared country unless asked; the
-       dataset's value is YouTube's own, so it fills the gap. */
-    channel.country = channel.country ?? (candidate.country || null);
-
-    let outcome = null;
-    try {
-      outcome = await probeContact({
-        description: channel.description || null,
-        channelUrl: channelUrlOf(channel),
-        existingWebsite: candidate.links.website || null,
-      });
-    } catch (error) {
-      logger.warn("ingest contact probe failed", {
-        channelId: candidate.channelId,
-        message: error instanceof Error ? error.message.slice(0, 300) : "unknown",
-      });
-    }
-
-    /* A link the creator declared on the channel is a contact the crawl may
-       miss (a parked site, a region-locked page). Fold it in before judging. */
-    if (outcome) {
-      outcome.socials.instagram ||= candidate.links.instagram || null;
-      outcome.socials.twitter ||= candidate.links.twitter || null;
-      outcome.socials.tiktok ||= candidate.links.tiktok || null;
-    }
-
-    if (!outcome || !hasUsableContact(outcome)) {
-      live.noContact += 1;
-      live.checked += 1;
-      await report();
-      return;
-    }
-
-    try {
-      const stored = await storeHarvestedChannel(
-        { channel, outcome, region: candidate.country || null, keyword: "hf-channel-dataset" },
-        client,
-        { commentVideos: COMMENT_VIDEOS },
-      );
-      if (stored.dropped || !stored.creatorId) live.noContact += 1;
-      else live.kept += 1;
-    } catch (error) {
-      live.errors += 1;
-      logger.warn("ingest store failed", {
-        channelId: candidate.channelId,
-        message: error instanceof Error ? error.message.slice(0, 300) : "unknown",
-      });
-    }
-    live.checked += 1;
-    await report();
-  };
-
-  await mapPool(sample.channels, CONCURRENCY, async (candidate) => {
-    await ingest(candidate);
+  const { counters, stopped } = await enrichHfCandidates({
+    candidates: sample.channels,
+    existing,
+    client,
+    commentVideos: COMMENT_VIDEOS,
+    concurrency: CONCURRENCY,
+    maxRunMs: MAX_RUN_MS_OVERRIDE > 0 ? MAX_RUN_MS_OVERRIDE : hfRunBudgetMs(target),
+    onProgress: report,
   });
-  await report(true);
+
+  if (stopped === "quota") {
+    console.error(
+      "The daily YouTube quota is spent. Nothing more can be read today: run the rest tomorrow, or set INVIDIOUS_INSTANCE.",
+    );
+  } else if (stopped === "rate-limit") {
+    console.error(
+      "The catalog source is rate-limiting the run. Lower HARVEST_CONCURRENCY or raise HARVEST_CALL_GAP_MS, then run again.",
+    );
+  } else if (stopped === "budget") {
+    console.error("The run budget was reached; the remaining candidates were left for a later run.");
+  }
 
   const minutes = Math.max(1, Math.round((Date.now() - startedAt) / 60_000));
   console.log(
-    `Done in ${minutes} min · ${live.kept} stored · ${live.duplicates} already in the catalog · ` +
-      `${live.outOfBand} out of band · ${live.noContact} no usable contact · ${live.unreadable} unreadable · ${live.errors} errors`,
+    `Done in ${minutes} min · ${counters.kept} stored · ${counters.duplicates} already in the catalog · ` +
+      `${counters.outOfBand} out of band · ${counters.noContact} no usable contact · ${counters.unreadable} unreadable · ${counters.errors} errors`,
   );
   console.log(
     `Comment reads: ${COMMENT_VIDEOS} per channel. Raise INGEST_COMMENT_VIDEOS for a stronger language signal at the cost of requests.`,
