@@ -4,7 +4,7 @@ import type { DuplicateStrategy } from "@prisma/client";
 import { discardCreatorIfUnreachable, creatorHasUsableEmail } from "@/lib/creators/contact";
 import { contactDiscoveryService } from "@/lib/creators/contact-probe";
 import { provenanceNote } from "@/lib/creators/email";
-import { mapImportRows, parseCsv, toCsv, type CsvField, type ImportRow } from "@/lib/csv";
+import { mapImportRows, normalizeImportCountry, parseCsv, toCsv, type CsvField, type ImportRow } from "@/lib/csv";
 import { prisma, isUniqueViolation } from "@/lib/db";
 import { assessEmail } from "@/lib/email/normalize";
 import { writeChannelDomain } from "@/lib/icp/channel-domain";
@@ -266,16 +266,15 @@ function prepareRows(text: string, mapping: Record<string, string>) {
   const rows: ImportRow[] = [];
   const errors = [...mapped.errors];
   for (const row of mapped.rows) {
-    const issue = validateRow(row);
+    const issue = importRowError(row);
     if (issue) errors.push({ rowNumber: row.rowNumber, message: issue });
     else rows.push(row);
   }
   return { rows, errors };
 }
 
-function validateRow(row: ImportRow) {
+export function importRowError(row: ImportRow) {
   if (!row.channelId && !row.channelUrl && !row.videoUrl) return "A channel id, channel URL, or video URL is required";
-  if (row.country && !/^[A-Z]{2}$/.test(row.country)) return "Country must be a 2-letter code";
   if (row.websiteUrl) {
     try {
       assertPublicHttpUrl(row.websiteUrl);
@@ -283,10 +282,9 @@ function validateRow(row: ImportRow) {
       return error instanceof Error ? error.message : "Website URL is not allowed";
     }
   }
-  if (row.email) {
-    const assessment = assessEmail(row.email);
-    if (!assessment.validSyntax || assessment.placeholder) return assessment.reason ?? "Invalid email";
-  }
+  if (!row.email?.trim()) return "An email address is required";
+  const assessment = assessEmail(row.email);
+  if (!assessment.validSyntax || assessment.placeholder) return assessment.reason ?? "Invalid email";
   return null;
 }
 
@@ -349,14 +347,16 @@ export async function importRow(
    */
   fetchImpl: YouTubeFetch = fetch,
 ) {
+  const blocked = importRowError(row);
+  if (blocked) throw new Error(blocked);
   let channelId = row.channelId;
   let resolvedName = row.channelName;
   let description: string | null = null;
   let thumbnailUrl: string | null = null;
   let handle: string | null = null;
   let keywords: string[] = [];
-  /** About-panel / Data API country when the CSV left the column empty. */
-  let resolvedCountry: string | null = row.country;
+  /** About-panel / Data API country when the CSV left the column empty or unrecognized. */
+  let resolvedCountry: string | null = normalizeImportCountry(row.country ?? "");
   let detailsLoaded = false;
   let client: CatalogClient | null = null;
   const youtube = async () => {

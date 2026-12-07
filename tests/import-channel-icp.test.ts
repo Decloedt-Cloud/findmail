@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ImportRow } from "@/lib/csv";
 import { discardCreatorIfUnreachable, creatorHasUsableEmail } from "@/lib/creators/contact";
 import { readSpokenLanguage } from "@/lib/icp/confirm-spoken";
-import { importRow } from "@/lib/jobs/import";
+import { importRow, importRowError } from "@/lib/jobs/import";
 import { writeChannelIcp } from "@/lib/icp/channel-icp";
 import { createYouTubeClient } from "@/lib/youtube/client";
 
@@ -86,7 +86,7 @@ const row: ImportRow = {
   country: "FR",
   subscriberCount: 95700,
   websiteUrl: null,
-  email: "hello@example.com",
+  email: "hello@brand.test",
   instagramUrl: null,
   twitterUrl: null,
   tiktokUrl: null,
@@ -240,23 +240,10 @@ describe("CSV import builds the channel ICP", () => {
     expect(discardCreatorIfUnreachable).toHaveBeenCalledWith("c1");
   });
 
-  it("rejects a new creator when no usable public contact is found", async () => {
-    db.prisma.creator.findUnique
-      .mockResolvedValueOnce(null)
-      .mockResolvedValue({
-        id: "c1",
-        description: "",
-        channelUrl: `https://www.youtube.com/channel/${CHANNEL_ID}`,
-        officialWebsiteUrl: null,
-        instagramUrl: null,
-        twitterUrl: null,
-        tiktokUrl: null,
-        emails: [],
-      });
-    db.prisma.creator.create.mockResolvedValue({ id: "c1" });
-    vi.mocked(discardCreatorIfUnreachable).mockResolvedValue(true);
-
-    await expect(importRow({ ...row, email: null }, "SKIP")).rejects.toThrow(/No usable public contact/);
-    expect(discardCreatorIfUnreachable).toHaveBeenCalledWith("c1");
+  it("rejects a creator that has no valid email", async () => {
+    await expect(importRow({ ...row, email: null }, "SKIP")).rejects.toThrow(/email address is required/i);
+    await expect(importRow({ ...row, email: "not-an-email" }, "SKIP")).rejects.toThrow(/Invalid email/);
+    expect(importRowError({ ...row, email: "  " })).toMatch(/email address is required/i);
+    expect(db.prisma.creator.create).not.toHaveBeenCalled();
   });
 });
