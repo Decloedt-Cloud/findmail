@@ -4,7 +4,7 @@ import { logger } from "@/lib/logger";
 import { USABLE_CONTACT } from "@/lib/creators/contact";
 import { ICP_MAX_SUBSCRIBERS, ICP_MIN_SUBSCRIBERS } from "@/lib/icp/audience";
 import { selectCreatorsForIcp } from "@/lib/icp/select-creators";
-import { embedText } from "@/lib/icp/embed";
+import { embedText, EmbeddingModelMismatchError, EmbeddingProviderError } from "@/lib/icp/embed";
 import { DOMAIN_NEIGHBORHOOD, MAX_DOMAIN_DISTANCE, nearestStoredCreatorIds } from "@/lib/icp/vector-search";
 import { activeSince } from "@/lib/youtube/qualify";
 import { isSpecificLanguageChoice, LANGUAGE_READ_VERSION } from "@/lib/youtube/spoken-language";
@@ -266,8 +266,21 @@ export async function reuseStoredCreators(input: {
         candidates = rows.sort((left, right) => (order.get(left.id) ?? 0) - (order.get(right.id) ?? 0));
       } else if (nearest.status === "none") {
         mode = "vector";
+      } else if (nearest.status === "model-mismatch") {
+        /* The catalog is not empty, it is in another embedding space. Scanning
+           here would answer with a few keyword matches for a catalog of
+           thousands — the exact result that looks like a strict classifier. */
+        throw new EmbeddingModelMismatchError(
+          "This match cannot run because the search index and the request were prepared with different models. Please try again later.",
+          `${nearest.foreign} stored vector(s) belong to another model than ${embedded.model}`,
+        );
       }
     } catch (error) {
+      /* A pgvector failure is recoverable (the scan below is a real fallback).
+         An embedding failure is not: without a comparable vector the scan
+         reports a handful of matches for a catalog of thousands, and the run
+         looks strict when it is broken. Those must fail the job. */
+      if (error instanceof EmbeddingProviderError || error instanceof EmbeddingModelMismatchError) throw error;
       logger.warn("icp vector search unavailable", {
         message: error instanceof Error ? error.message.slice(0, 300) : "unknown",
       });

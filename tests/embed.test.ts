@@ -1,5 +1,14 @@
-import { describe, expect, it } from "vitest";
-import { channelEmbeddingText, hashedEmbedding, l2Normalize } from "@/lib/icp/embed";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  BGE_EMBED_MODEL,
+  EmbeddingProviderError,
+  HASHED_EMBED_MODEL,
+  channelEmbeddingText,
+  embedTexts,
+  hashedEmbedding,
+  l2Normalize,
+  preferredEmbedModel,
+} from "@/lib/icp/embed";
 
 describe("hashedEmbedding", () => {
   it("returns a stable unit vector", () => {
@@ -43,5 +52,83 @@ describe("channelEmbeddingText", () => {
 describe("l2Normalize", () => {
   it("keeps a zero vector at zero", () => {
     expect(l2Normalize([0, 0, 0])).toEqual([0, 0, 0]);
+  });
+});
+
+describe("embedTexts when the provider is configured", () => {
+  const original = {
+    account: process.env.CLOUDFLARE_ACCOUNT_ID,
+    token: process.env.CLOUDFLARE_API_TOKEN,
+  };
+
+  afterEach(() => {
+    process.env.CLOUDFLARE_ACCOUNT_ID = original.account;
+    process.env.CLOUDFLARE_API_TOKEN = original.token;
+    if (original.account === undefined) delete process.env.CLOUDFLARE_ACCOUNT_ID;
+    if (original.token === undefined) delete process.env.CLOUDFLARE_API_TOKEN;
+    vi.unstubAllGlobals();
+  });
+
+  function configure() {
+    process.env.CLOUDFLARE_ACCOUNT_ID = "test-account";
+    process.env.CLOUDFLARE_API_TOKEN = "test-token";
+    expect(preferredEmbedModel()).toBe(BGE_EMBED_MODEL);
+  }
+
+  it("throws instead of writing a hash vector the catalog cannot be compared to", async () => {
+    configure();
+    /* The real failure: a 429 once the free daily neuron allocation is spent.
+       A hash vector here is silently unsearchable (`catalogWhere` filters on
+       `embeddingModel`), so the run falls back to a keyword scan and reports a
+       low match count with no cause. It must fail instead. */
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response('{"errors":[{"code":4006}],"success":false}', { status: 429 })),
+    );
+    await expect(embedTexts(["artificial intelligence"])).rejects.toBeInstanceOf(EmbeddingProviderError);
+  });
+
+  it("keeps the provider's detail on the error, and a readable message for the job screen", async () => {
+    configure();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response('{"errors":[{"message":"used up your daily free allocation"}]}', { status: 429 })),
+    );
+    const error = await embedTexts(["artificial intelligence"]).catch((thrown: unknown) => thrown);
+    expect(error).toBeInstanceOf(EmbeddingProviderError);
+    const providerError = error as EmbeddingProviderError;
+    expect(providerError.detail).toContain("429");
+    expect(providerError.detail).toContain("daily free allocation");
+    expect(providerError.message).not.toContain("429");
+    expect(providerError.message).toContain("Please try again later");
+  });
+
+  it("accepts a healthy response", async () => {
+    configure();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(JSON.stringify({ result: { data: [new Array(768).fill(0.5)] }, success: true }), { status: 200 }),
+      ),
+    );
+    const result = await embedTexts(["artificial intelligence"]);
+    expect(result.model).toBe(BGE_EMBED_MODEL);
+    expect(result.vectors[0]).toHaveLength(768);
+  });
+});
+
+describe("embedTexts without a provider", () => {
+  it("uses the hash model, which is the catalog's own model in that setup", async () => {
+    const account = process.env.CLOUDFLARE_ACCOUNT_ID;
+    const token = process.env.CLOUDFLARE_API_TOKEN;
+    delete process.env.CLOUDFLARE_ACCOUNT_ID;
+    delete process.env.CLOUDFLARE_API_TOKEN;
+    try {
+      const result = await embedTexts(["artificial intelligence"]);
+      expect(result.model).toBe(HASHED_EMBED_MODEL);
+    } finally {
+      if (account !== undefined) process.env.CLOUDFLARE_ACCOUNT_ID = account;
+      if (token !== undefined) process.env.CLOUDFLARE_API_TOKEN = token;
+    }
   });
 });

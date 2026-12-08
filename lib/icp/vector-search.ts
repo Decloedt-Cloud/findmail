@@ -151,7 +151,9 @@ export function isNearDomain(distance: number, max = MAX_DOMAIN_DISTANCE): boole
 export type VectorLookup =
   | { status: "hits"; ids: string[]; farthest: number }
   | { status: "none" }
-  | { status: "unavailable" };
+  | { status: "unavailable" }
+  /** Vectors exist, but none for the query's model: the query was embedded wrong. */
+  | { status: "model-mismatch"; foreign: number };
 
 /**
  * Nearest stored channels for one ICP vector.
@@ -196,7 +198,25 @@ export async function nearestStoredCreatorIds(input: {
         WHERE ${where}
       ) AS found
     `);
-    return present[0]?.found ? { status: "none" } : { status: "unavailable" };
+    if (present[0]?.found) return { status: "none" };
+    /* `where` carries the model filter, so `found = false` covers two very
+       different states: an empty pool, or a pool whose vectors belong to
+       another model. Only the second one means the query itself was embedded
+       wrong, and it used to look exactly like "the catalog is empty". */
+    const total = await prisma.$queryRaw<{ count: bigint }[]>`
+      SELECT count(*) AS count FROM "Creator" c
+      WHERE c.embedding IS NOT NULL AND c."embeddingModel" IS DISTINCT FROM ${input.model}
+    `;
+    const foreign = Number(total[0]?.count ?? 0);
+    if (foreign > 0) {
+      logger.warn("icp vector search skipped: the catalog has no vector for this model", {
+        queryModel: input.model,
+        vectorsFromOtherModels: foreign,
+        message: "The query text was embedded with a different model than the stored vectors.",
+      });
+      return { status: "model-mismatch", foreign };
+    }
+    return { status: "unavailable" };
   } catch (error) {
     logger.warn("icp vector search unavailable", {
       message: error instanceof Error ? error.message.slice(0, 300) : "unknown",

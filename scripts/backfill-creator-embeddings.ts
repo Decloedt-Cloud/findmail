@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/db";
-import { channelEmbeddingText, embedTexts, embeddingContentHash, preferredEmbedModel } from "@/lib/icp/embed";
+import { channelEmbeddingText, EmbeddingProviderError, embedTexts, embeddingContentHash, preferredEmbedModel } from "@/lib/icp/embed";
 import { writeCreatorEmbedding } from "@/lib/icp/vector-search";
 
 /**
@@ -176,7 +176,14 @@ async function main() {
 
 main()
   .catch((error) => {
-    console.error(error instanceof Error ? error.message : "backfill failed");
+    /* An aborted backfill is the right outcome: writing hash vectors over a
+       BGE catalog would look like success and break every future query. */
+    if (error instanceof EmbeddingProviderError) {
+      console.error(`backfill stopped: ${error.message}`);
+      console.error(`  provider said: ${error.detail}`);
+    } else {
+      console.error(error instanceof Error ? error.message : "backfill failed");
+    }
     process.exitCode = 1;
   })
   .finally(async () => {

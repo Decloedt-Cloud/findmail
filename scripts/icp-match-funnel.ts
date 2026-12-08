@@ -198,7 +198,7 @@ async function count(where: Prisma.Sql): Promise<number> {
 async function brandDistance(brandIcpId: string, eligible: Prisma.Sql, model: string) {
   const { readDomainProfile } = await import("../lib/icp/domain-types");
   const { catalogQueryText } = await import("../lib/icp/reuse");
-  const { embedText } = await import("../lib/icp/embed");
+  const { embedText, EmbeddingProviderError } = await import("../lib/icp/embed");
   const { MAX_DOMAIN_DISTANCE } = await import("../lib/icp/vector-search");
 
   const row = await prisma.brandIcp.findUnique({
@@ -224,7 +224,20 @@ async function brandDistance(brandIcpId: string, eligible: Prisma.Sql, model: st
   console.log(`  domain: ${domain.path} (${domain.label}) at confidence ${domain.confidence}`);
 
   const text = catalogQueryText(domain);
-  const embedded = await embedText(text);
+  let embedded: { model: string; vector: number[] };
+  try {
+    embedded = await embedText(text);
+  } catch (error) {
+    if (error instanceof EmbeddingProviderError) {
+      console.log(
+        `\n  ✗ the brand domain could not be embedded: ${error.detail}\n` +
+          "    The query vector is therefore unavailable, and a match run would have failed here\n" +
+          "    instead of silently falling back to a keyword scan (EmbeddingProviderError).",
+      );
+      return;
+    }
+    throw error;
+  }
   console.log(`  domain embedded with: ${embedded.model}`);
   if (embedded.model !== model) {
     console.log(
