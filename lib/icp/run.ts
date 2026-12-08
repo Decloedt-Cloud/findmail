@@ -655,7 +655,7 @@ const COMMENT_CALL_BUDGET = 240;
 const CREATOR_COMMENT_VIDEOS = 30;
 const UPLOAD_SAMPLE = 200;
 /** Live Invidious/YouTube fill after the catalog. Beyond this the match finishes with what it has. */
-const LIVE_SEARCH_BUDGET_MS = 8 * 60 * 1000;
+const LIVE_SEARCH_BUDGET_MS = 90 * 1000;
 
 async function openMatchClient(readCountry = true) {
   if ((await readCatalogSource()) === "invidious") {
