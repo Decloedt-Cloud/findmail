@@ -25,9 +25,10 @@ import { ICP_MAX_SUBSCRIBERS } from "../lib/icp/audience";
  *
  * The card is `total − matchable` (`lib/analytics.ts`), so a creator counts as
  * unmatchable for any of five reasons (`lib/creators/matchable.ts`). Only one is
- * data we can be missing: a subscriber count that was never read, or that the
- * platform published since. Every other reason is a property of the channel
- * (out of the band, no contact, no ICP) and no re-read invents it.
+ * settled by a re-read: a subscriber count that was never read, or that the
+ * platform published since. `no-icp` and `no-contact` are missing writes, not
+ * missing facts, and another script fills them. The two band reasons are a
+ * property of the channel: nothing local invents them.
  *
  * `--delete-above` removes the channels the ICP catalog can never propose
  * because they outgrew `ICP_MAX_SUBSCRIBERS`. Deletion is irreversible, so it
@@ -236,13 +237,23 @@ async function main() {
   printRemainder(remaining);
 }
 
+/** The remedy for a reason a re-read cannot settle. Absent means "by design". */
+const REASON_NEXT_STEP: Partial<Record<UnmatchableReason, string>> = {
+  "no-contact": "npm run db:backfill-contacts",
+  "no-icp": "npm run db:backfill-icp",
+};
+
 function printRemainder(rows: Candidate[]) {
   if (rows.length === 0) return;
-  console.log("still unmatched, and why — no re-read can change these:");
+  console.log("still unmatched, and why — a re-read does not settle these:");
   const counts = breakdown(rows);
-  for (const [reason, count] of counts) console.log(`  ${count.toString().padStart(6)}  ${REASON_LABEL[reason]}`);
-  console.log("  next: npm run db:backfill-contacts for the ones without a contact;");
-  console.log("        the out-of-band ones cannot enter the ICP catalog by design.");
+  for (const [reason, count] of counts) {
+    console.log(`  ${count.toString().padStart(6)}  ${REASON_LABEL[reason]}`);
+    const step = REASON_NEXT_STEP[reason];
+    if (step) console.log(`          next: ${step}`);
+  }
+  const banded = counts.some(([reason]) => reason === "subscribers-too-few" || reason === "subscribers-too-many");
+  if (banded) console.log("  the out-of-band ones cannot enter the ICP catalog by design.");
 }
 
 const DELETE_BATCH = 100;

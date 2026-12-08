@@ -22,6 +22,7 @@
     "db:backfill-countries": "tsx scripts/backfill-creator-countries.ts",
     "db:backfill-contacts": "tsx scripts/backfill-creator-contacts.ts",
     "db:backfill-domains": "tsx scripts/backfill-channel-domains.ts",
+    "db:backfill-icp": "tsx scripts/backfill-channel-icp.ts",
     "db:repair-matchable": "tsx scripts/repair-matchable-creators.ts",
     "db:bounce-verify": "tsx scripts/bounce-verify.ts",
     "db:check-indexes": "tsx scripts/check-company-lead-indexes.ts",

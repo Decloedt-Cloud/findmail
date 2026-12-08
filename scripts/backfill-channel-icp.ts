@@ -3,17 +3,35 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "../lib/db";
 import { writeChannelDomain } from "../lib/icp/channel-domain";
 import { writeChannelIcp } from "../lib/icp/channel-icp";
+import { rememberCreatorEmbedding } from "../lib/icp/vector-search";
 import { createYouTubeClient, type YouTubeChannel } from "../lib/youtube/client";
 
-// Usage: npx tsx scripts/backfill-channel-icp.ts [limit]
-// Computes the channel ICP for CSV-imported creators that do not have one yet.
+/* Usage: npx tsx scripts/backfill-channel-icp.ts [limit]
+ *
+ * Computes the channel ICP for creators that have none, from any source. The ICP
+ * describes an audience, so how the channel arrived (CSV, harvest, Hugging Face)
+ * does not decide whether it can be described: a creator stored before the ICP
+ * pass, or one whose write failed, is exactly as trustworthy a candidate.
+ *
+ * The vector matters as much as the profile: `channelSearchWhere` requires
+ * `embedding IS NOT NULL`, so a channel with an ICP and no vector is countable
+ * but never retrievable. Both are written here.
+ */
 const limit = Number(process.argv[2] || 0) || undefined;
 const CONCURRENCY = 4;
 const BATCH = 50;
 
 async function main() {
   const creators = await prisma.creator.findMany({
-    where: { discoverySource: "CSV_IMPORT", channelIcp: { equals: Prisma.DbNull } },
+    where: {
+      /* Both spellings of "nothing stored": SQL NULL, and the JSON `null` a
+         failed write can leave behind. Prisma's `not: DbNull` treats the JSON
+         one as present, so reading only the SQL NULL would miss it. */
+      OR: [
+        { channelIcp: { equals: Prisma.DbNull } },
+        { channelIcp: { equals: Prisma.JsonNull } },
+      ],
+    },
     select: { id: true, youtubeChannelId: true, channelName: true, description: true, country: true },
     orderBy: { discoveredAt: "asc" },
     take: limit,
@@ -25,11 +43,17 @@ async function main() {
     await prisma.apiUsage.create({ data: { provider: "youtube", operation, units, success, message } });
   });
 
-  // One channels.list call (1 unit) covers up to 50 channels.
+  /* One channels.list call (1 unit) covers up to 50 channels. The read only
+     refreshes the text: the stored description and keywords describe the
+     audience on their own, so a quota stop must not lose the whole run. */
   const details = new Map<string, YouTubeChannel>();
-  for (let i = 0; i < creators.length; i += BATCH) {
-    const ids = creators.slice(i, i + BATCH).map((creator) => creator.youtubeChannelId);
-    for (const channel of await client.listChannels(ids)) details.set(channel.id, channel);
+  try {
+    for (let i = 0; i < creators.length; i += BATCH) {
+      const ids = creators.slice(i, i + BATCH).map((creator) => creator.youtubeChannelId);
+      for (const channel of await client.listChannels(ids)) details.set(channel.id, channel);
+    }
+  } catch (error) {
+    console.warn(`YouTube details unavailable, using the stored text: ${error instanceof Error ? error.message : "unknown"}`);
   }
   console.log(`YouTube details loaded for ${details.size}/${creators.length} channel(s)`);
 
@@ -61,6 +85,11 @@ async function main() {
             ...(domain ? { channelDomain: domain } : {}),
             ...(creator.description ? {} : { description: source.description || null }),
           },
+        });
+        /* Without the vector the channel is never returned by the ICP search:
+           `channelSearchWhere` filters on `embedding IS NOT NULL`. */
+        await rememberCreatorEmbedding(creator.id).catch((error: unknown) => {
+          console.warn(`embedding skipped ${creator.youtubeChannelId}: ${error instanceof Error ? error.message : "unknown"}`);
         });
       } catch (error) {
         failed += 1;
