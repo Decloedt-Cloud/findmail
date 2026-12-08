@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
   count: vi.fn(),
   embedText: vi.fn(),
   nearest: vi.fn(),
+  storedDomain: vi.fn(),
   select: vi.fn(),
   loggerError: vi.fn(),
 }));
@@ -12,7 +13,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/lib/db", () => ({
   prisma: {
     creator: { findMany: mocks.findMany },
-    icpChannelMatch: { count: mocks.count },
+    icpChannelMatch: { count: mocks.count, createMany: vi.fn() },
   },
 }));
 
@@ -27,7 +28,7 @@ vi.mock("@/lib/icp/embed", async (importOriginal) => {
 
 vi.mock("@/lib/icp/vector-search", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/icp/vector-search")>();
-  return { ...actual, nearestStoredCreatorIds: mocks.nearest };
+  return { ...actual, nearestStoredCreatorIds: mocks.nearest, storedDomainCreatorIds: mocks.storedDomain };
 });
 
 vi.mock("@/lib/icp/select-creators", () => ({ selectCreatorsForIcp: mocks.select }));
@@ -64,19 +65,50 @@ describe("reuseStoredCreators when the catalog cannot be compared", () => {
     mocks.embedText.mockResolvedValue({ model: "findmail-hash-v1", vector: new Array(768).fill(0.1) });
     mocks.findMany.mockResolvedValue([]);
     mocks.count.mockResolvedValue(0);
+    mocks.storedDomain.mockResolvedValue([]);
+    mocks.select.mockResolvedValue({ creatorIds: [], audits: [], classifiedIds: [] });
   });
 
-  it("contributes nothing and leaves the work to the live search, without scanning", async () => {
-    /* The container lost its Cloudflare variables while the catalog is BGE.
-       The keyword scan would pick channels on shared words rather than
-       meaning, so this stage steps aside instead of guessing. */
+  it("falls back to the stored taxonomy instead of the word-overlap scan", async () => {
+    /* The provider is down, so no vector exists. `channelDomain` already holds
+       the classifier's verdict for every channel it ever read: that is the
+       honest answer, and it needs no paid API at all. */
     mocks.nearest.mockResolvedValue({ status: "model-mismatch", foreign: 12961 });
+    mocks.storedDomain.mockResolvedValue(["c1", "c2"]);
 
-    const result = await reuseStoredCreators(input());
+    await reuseStoredCreators(input());
 
-    expect(result.eligible).toBe(0);
-    expect(mocks.findMany).not.toHaveBeenCalled();
-    expect(mocks.select).not.toHaveBeenCalled();
+    expect(mocks.storedDomain).toHaveBeenCalledWith(
+      expect.objectContaining({ advertiserPath: "technology/artificial-intelligence/general" }),
+    );
+    /* The taxonomy answered, so the word scan must not run: it would filter
+       "AI tools" out of an "artificial intelligence" campaign. */
+    const where = mocks.findMany.mock.calls[0][0].where;
+    expect(where.id).toEqual({ in: ["c1", "c2"] });
+    expect(where.OR).toBeUndefined();
+  });
+
+  it("sends the stored-domain candidates to the gate, not through a vocabulary filter", async () => {
+    mocks.nearest.mockResolvedValue({ status: "model-mismatch", foreign: 12961 });
+    mocks.storedDomain.mockResolvedValue(["c1"]);
+    /* A channel whose text shares no long word with the advertiser domain. */
+    mocks.findMany.mockResolvedValue([
+      {
+        id: "c1",
+        channelName: "AI Tools Weekly",
+        description: "Tools for creators",
+        keywords: ["automation"],
+        channelIcp: null,
+        channelDomain: null,
+        recentPublicVideos: [],
+      },
+    ]);
+
+    await reuseStoredCreators(input());
+
+    expect(mocks.select).toHaveBeenCalledTimes(1);
+    const sent = (mocks.select.mock.calls[0][0] as { candidates: { id: string }[] }).candidates;
+    expect(sent.map((candidate) => candidate.id)).toEqual(["c1"]);
   });
 
   it("logs the cause once, because the screen does not show it", async () => {
@@ -86,7 +118,7 @@ describe("reuseStoredCreators when the catalog cannot be compared", () => {
 
     expect(mocks.loggerError).toHaveBeenCalledWith(
       "icp catalog reuse skipped",
-      expect.objectContaining({ brandIcpId: "brand-1" }),
+      expect.objectContaining({ brandIcpId: "brand-1", fallback: "domain" }),
     );
     const payload = mocks.loggerError.mock.calls[0][1] as Record<string, unknown>;
     expect(String(payload.reason)).toContain("12961");
@@ -95,12 +127,11 @@ describe("reuseStoredCreators when the catalog cannot be compared", () => {
   it("keeps a provider failure from failing the run", async () => {
     mocks.embedText.mockRejectedValue(new EmbeddingProviderError("provider down", "HTTP 429"));
 
-    const result = await reuseStoredCreators(input());
+    await expect(reuseStoredCreators(input())).resolves.toBeDefined();
 
-    expect(result.eligible).toBe(0);
-    expect(mocks.findMany).not.toHaveBeenCalled();
     const payload = mocks.loggerError.mock.calls[0][1] as Record<string, unknown>;
     expect(String(payload.reason)).toContain("429");
+    expect(mocks.storedDomain).toHaveBeenCalledTimes(1);
   });
 
   it("still falls back to the scan when pgvector itself is unavailable", async () => {
@@ -110,8 +141,9 @@ describe("reuseStoredCreators when the catalog cannot be compared", () => {
 
     await reuseStoredCreators(input());
 
+    expect(mocks.storedDomain).not.toHaveBeenCalled();
     expect(mocks.findMany).toHaveBeenCalledTimes(1);
-    expect(mocks.loggerError).not.toHaveBeenCalled();
+    expect(mocks.findMany.mock.calls[0][0].where.subscriberVisibility).toBe("PUBLIC");
   });
 
   it("uses the vector path when the catalog is comparable", async () => {
@@ -127,6 +159,7 @@ describe("reuseStoredCreators when the catalog cannot be compared", () => {
 
     await reuseStoredCreators(input());
 
+    expect(mocks.storedDomain).not.toHaveBeenCalled();
     expect(mocks.select).toHaveBeenCalledTimes(1);
   });
 });

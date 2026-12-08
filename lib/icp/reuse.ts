@@ -5,7 +5,7 @@ import { USABLE_CONTACT } from "@/lib/creators/contact";
 import { ICP_MAX_SUBSCRIBERS, ICP_MIN_SUBSCRIBERS } from "@/lib/icp/audience";
 import { selectCreatorsForIcp } from "@/lib/icp/select-creators";
 import { embedText, EmbeddingModelMismatchError, EmbeddingProviderError } from "@/lib/icp/embed";
-import { DOMAIN_NEIGHBORHOOD, MAX_DOMAIN_DISTANCE, nearestStoredCreatorIds } from "@/lib/icp/vector-search";
+import { DOMAIN_NEIGHBORHOOD, MAX_DOMAIN_DISTANCE, nearestStoredCreatorIds, storedDomainCreatorIds } from "@/lib/icp/vector-search";
 import { activeSince } from "@/lib/youtube/qualify";
 import { isSpecificLanguageChoice, LANGUAGE_READ_VERSION } from "@/lib/youtube/spoken-language";
 import { type DomainProfile } from "@/lib/icp/domain-types";
@@ -240,7 +240,7 @@ export async function reuseStoredCreators(input: {
     recentPublicVideos: true,
   } as const;
   const onTopic = catalogQueryText(input.advertiserDomain) || advertiserTopicText(input.snapshot, input.searchQueries);
-  let mode: "vector" | "scan" = "scan";
+  let mode: "vector" | "domain" | "scan" = "scan";
   let farthest: number | null = null;
   let candidates: Array<{
     id: string;
@@ -289,22 +289,43 @@ export async function reuseStoredCreators(input: {
       if (error instanceof EmbeddingProviderError || error instanceof EmbeddingModelMismatchError) {
         /* The catalog cannot be compared with this request: the provider is
            down, or its vectors live in another space. The keyword scan is not a
-           substitute — it chooses channels on shared words rather than meaning,
-           so its result cannot be trusted to be on-topic. This stage contributes
-           nothing, the live search answers, and the cause is logged here, once. */
+           substitute — it picks channels on shared words rather than meaning,
+           and it drops short words like "ai" entirely. `channelDomain` already
+           holds the classifier's own verdict, so that is the honest fallback. */
         logger.error("icp catalog reuse skipped", {
           brandIcpId: input.brandIcpId,
           reason: error.detail,
           message: error.message,
+          fallback: "domain",
         });
-        const linked = await prisma.icpChannelMatch.count({ where: { brandIcpId: input.brandIcpId } });
-        return { eligible: 0, linked };
+        mode = "domain";
+      } else {
+        /* A pgvector failure is recoverable: the rows are readable in SQL, so the
+           scan below is a real fallback and behaviour stays as it was. */
+        logger.warn("icp vector search unavailable", {
+          message: error instanceof Error ? error.message.slice(0, 300) : "unknown",
+        });
       }
-      /* A pgvector failure is recoverable: the rows are readable in SQL, so the
-         scan below is a real fallback and behaviour stays as it was. */
-      logger.warn("icp vector search unavailable", {
-        message: error instanceof Error ? error.message.slice(0, 300) : "unknown",
+    }
+  }
+  if (mode === "domain") {
+    /* Already classified in this domain, straight from the stored taxonomy — no
+       embedding, no model call downstream for the confident ones. */
+    const ids = await storedDomainCreatorIds({
+      advertiserPath: input.advertiserDomain.path,
+      countries: requested ?? [],
+      languages: languageList,
+      settledLanguage: input.settledLanguage === true,
+      excludeCreatorIds: excluded,
+      limit: DOMAIN_NEIGHBORHOOD,
+    });
+    if (ids.length > 0) {
+      const rows = await prisma.creator.findMany({
+        where: { id: { in: ids } },
+        select: creatorSelect,
       });
+      const order = new Map(ids.map((id, index) => [id, index]));
+      candidates = rows.sort((left, right) => (order.get(left.id) ?? 0) - (order.get(right.id) ?? 0));
     }
   }
   if (mode === "scan") {
@@ -330,12 +351,16 @@ export async function reuseStoredCreators(input: {
       select: creatorSelect,
     });
   }
-  const matched = mode === "vector"
-    ? candidates
-    : candidates.filter((creator) => sharesAdvertiserTopic(onTopic, channelTopicText(creator)));
-  const ranked = mode === "vector"
-    ? matched
-    : rankChannelsForModel(onTopic, matched, channelTopicText, DOMAIN_NEIGHBORHOOD);
+  /* Only the word-overlap scan filters on shared vocabulary. The vector path and
+     the domain fallback already answered on meaning, so re-checking their
+     candidates against words would discard exactly what makes them better —
+     an "AI tools" channel shares no long word with "artificial intelligence". */
+  const matched = mode === "scan"
+    ? candidates.filter((creator) => sharesAdvertiserTopic(onTopic, channelTopicText(creator)))
+    : candidates;
+  const ranked = mode === "scan"
+    ? rankChannelsForModel(onTopic, matched, channelTopicText, DOMAIN_NEIGHBORHOOD)
+    : matched;
   if (ranked.length === 0) {
     logger.info("icp catalog reuse", {
       brandIcpId: input.brandIcpId,

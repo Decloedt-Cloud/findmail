@@ -38,6 +38,8 @@ function catalogWhere(input: {
   excludeCreatorIds: string[];
   requireRecentActivity: boolean;
   model?: string;
+  /** The vector path needs a vector; the domain path reads `channelDomain` instead. */
+  requireEmbedding?: boolean;
 }): Prisma.Sql {
   const countries = countryCodes(input.countries);
   const languages = languageCodes(input.languages);
@@ -104,7 +106,9 @@ function catalogWhere(input: {
     : Prisma.sql`TRUE`;
   const modelSql = input.model
     ? Prisma.sql`c.embedding IS NOT NULL AND c."embeddingModel" = ${input.model}`
-    : Prisma.sql`c.embedding IS NOT NULL`;
+    : input.requireEmbedding === false
+      ? Prisma.sql`TRUE`
+      : Prisma.sql`c.embedding IS NOT NULL`;
   return Prisma.sql`
     c.hidden = false
     AND c."subscriberVisibility" = 'PUBLIC'::"SubscriberVisibility"
@@ -222,6 +226,77 @@ export async function nearestStoredCreatorIds(input: {
       message: error instanceof Error ? error.message.slice(0, 300) : "unknown",
     });
     return { status: "unavailable" };
+  }
+}
+
+/**
+ * Stored channels whose own classified domain already matches this advertiser.
+ *
+ * The vector path needs an embedding, and an embedding needs a paid API. This
+ * path needs neither: `channelDomain` holds the canonical taxonomy path of every
+ * channel that was ever classified, so a campaign in
+ * `technology/artificial-intelligence` can be served from the rows already
+ * sitting there — 156 of them on the production catalog.
+ *
+ * It also reads the classifier's verdict instead of guessing from vocabulary.
+ * The word-overlap scan it replaces drops short words by design (`length >= 4`),
+ * which removes "ai" and "ml" — the most distinctive tokens of exactly the kind
+ * of campaign this fallback exists for.
+ *
+ * Match width follows `domainRelationship`: the exact path (`same_domain`) and
+ * any sibling leaf (`direct_subdomain`, same first two segments). `compatible`
+ * pairs from `DOMAIN_AFFINITIES` are not reproduced here; they stay a job for
+ * the vector path.
+ */
+export async function storedDomainCreatorIds(input: {
+  advertiserPath: string;
+  countries: string[];
+  languages: string[];
+  settledLanguage?: boolean;
+  excludeCreatorIds: string[];
+  limit: number;
+}): Promise<string[]> {
+  if (input.limit <= 0 || !input.advertiserPath) return [];
+  const segments = input.advertiserPath.split("/").filter(Boolean);
+  /* `direct_subdomain` compares the first two segments. With a one-segment path
+     there is no second one, so a prefix search would over-match every deeper
+     branch while the relationship rules would call those merely "adjacent". */
+  const branch = segments.slice(0, 2).join("/");
+  /* `channelDomain` is written by our own code as `{ path, label, confidence }`.
+     The cast is still guarded: one malformed row must not take down the fallback
+     that exists to survive a broken provider. */
+  const numeric = Prisma.sql`(c."channelDomain"->>'confidence') ~ '^[0-9]+(\\.[0-9]+)?$'`;
+  const confidence = Prisma.sql`CASE WHEN ${numeric} THEN (c."channelDomain"->>'confidence')::float8 ELSE 0 END`;
+  const pathSql = segments.length >= 2
+    ? Prisma.sql`(
+        c."channelDomain"->>'path' = ${input.advertiserPath}
+        OR c."channelDomain"->>'path' LIKE ${`${branch}/%`}
+      )`
+    : Prisma.sql`c."channelDomain"->>'path' = ${input.advertiserPath}`;
+  const where = catalogWhere({
+    countries: input.countries,
+    languages: input.languages,
+    settledLanguage: input.settledLanguage,
+    excludeCreatorIds: input.excludeCreatorIds,
+    requireRecentActivity: true,
+    requireEmbedding: false,
+  });
+  try {
+    const rows = await prisma.$queryRaw<{ id: string }[]>(Prisma.sql`
+      SELECT c.id
+      FROM "Creator" c
+      WHERE ${where}
+        AND c."channelDomain" IS NOT NULL
+        AND ${pathSql}
+      ORDER BY ${confidence} DESC, c."subscriberCount" DESC
+      LIMIT ${Math.floor(input.limit)}
+    `);
+    return rows.map((row) => row.id);
+  } catch (error) {
+    logger.warn("icp domain fallback unavailable", {
+      message: error instanceof Error ? error.message.slice(0, 300) : "unknown",
+    });
+    return [];
   }
 }
 
