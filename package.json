@@ -24,6 +24,7 @@
     "db:backfill-domains": "tsx scripts/backfill-channel-domains.ts",
     "db:backfill-icp": "tsx scripts/backfill-channel-icp.ts",
     "db:repair-matchable": "tsx scripts/repair-matchable-creators.ts",
+    "db:icp-funnel": "tsx scripts/icp-match-funnel.ts",
     "db:bounce-verify": "tsx scripts/bounce-verify.ts",
     "db:check-indexes": "tsx scripts/check-company-lead-indexes.ts",
     "import:company-leads": "tsx scripts/import-company-leads-csv.ts",
