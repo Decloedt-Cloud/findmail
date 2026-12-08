@@ -119,6 +119,13 @@ export function parseDomainSelection(
 export type DomainSelectionResult = {
   creatorIds: string[];
   audits: DomainMatchAudit[];
+  /**
+   * Candidates actually sent to the model. Everything else never got a verdict:
+   * `modelCandidateCap` keeps the nearest `limit × multiplier` of the queue, so a
+   * run can reject a channel it never looked at. Reporting those as "off domain"
+   * would blame the classifier for a cap.
+   */
+  classifiedIds: string[];
 };
 
 type SelectInput = {
@@ -284,7 +291,7 @@ function isAdjacentCandidate(advertiserPath: string, decision: ChannelDomainDeci
 
 /** A clear domain agreement is kept. A neighbor disagreement is kept only when recent videos cover the subject. */
 export async function selectCreatorsForIcp(input: SelectInput): Promise<DomainSelectionResult> {
-  if (input.limit <= 0 || input.candidates.length === 0) return { creatorIds: [], audits: [] };
+  if (input.limit <= 0 || input.candidates.length === 0) return { creatorIds: [], audits: [], classifiedIds: [] };
 
   const storedMatched: DomainMatchAudit[] = [];
   const storedAdjacent: Array<{
@@ -439,7 +446,7 @@ export async function selectCreatorsForIcp(input: SelectInput): Promise<DomainSe
     verified: agreed.length,
     rescued: modelRescued.length + storedRescued.length,
   });
-  return { creatorIds: audits.map((audit) => audit.classifier.creatorId), audits };
+  return { creatorIds: audits.map((audit) => audit.classifier.creatorId), audits, classifiedIds: modelQueue.map((candidate) => candidate.id) };
 }
 
 /** A live classification is written so the next search does not pay for it again. */

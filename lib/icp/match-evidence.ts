@@ -21,6 +21,7 @@ export type MatchEvidenceKind =
   | "missing_country"
   | "outside_region"
   | "already_proposed"
+  | "not_classified"
   | "not_domain_match";
 
 export type MatchEvidence = {
@@ -64,6 +65,12 @@ export function matchEvidenceView(kind: MatchEvidenceKind): MatchEvidenceView {
       return { outcome: "Other country", reason: "The declared channel country is not one of the requested ones.", tone: "amber" };
     case "already_proposed":
       return { outcome: "Already proposed", reason: "This channel is already on another request of the same site.", tone: "muted" };
+    case "not_classified":
+      return {
+        outcome: "Not read",
+        reason: "The run reached its model-reading cap before this channel, so no domain verdict was ever asked for it.",
+        tone: "muted",
+      };
     case "not_domain_match":
       return {
         outcome: "Off domain",

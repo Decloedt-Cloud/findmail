@@ -365,13 +365,19 @@ export async function runMatchIcpChannels(processingJobId: string) {
     const deepseekSelected = selectedFresh.length;
     const selectedSet = new Set(selectedFresh);
     /* The domain gate is the last cut, and the one that decides 3 out of 140.
-       Every channel it saw is written with its verdict. */
+       Every channel it saw is written with its verdict — and a channel the cap
+       kept out of the model is not reported as a rejection. */
+    const classified = new Set(freshSelection.classifiedIds);
     await recordMatchEvidence(
       processingJobId,
       freshCreators.map((creator) => ({
         channelId: creator.youtubeChannelId,
         name: creator.channelName,
-        kind: selectedSet.has(creator.id) ? ("matched" as const) : ("not_domain_match" as const),
+        kind: selectedSet.has(creator.id)
+          ? ("matched" as const)
+          : classified.has(creator.id)
+            ? ("not_domain_match" as const)
+            : ("not_classified" as const),
         creatorId: creator.id,
       })),
     );
