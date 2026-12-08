@@ -2,7 +2,10 @@
 # Fill stored channels. The source is the one chosen in Settings.
 # With the YouTube API, the run stops once units recorded for the current quota
 # day reach the day's budget, including units matching already used.
-# Saturday and Sunday allow 9000. Monday through Friday allow 5000.
+# No weekday cap: the run may use the whole daily budget (`YOUTUBE_DAILY_QUOTA`,
+# 10000 by default, the free tier of a Google project). Set `YOUTUBE_BACKFILL_QUOTA`
+# in the environment to keep a reserve for interactive searches and matches —
+# the pass-through below only forwards it when it is already set.
 # With Invidious, that budget is ignored and the loop continues until none are left.
 # The optional argument is the size of each pass, from 1 to 200. It does not cap
 # the day: the loop starts another pass until none are left.
@@ -10,7 +13,7 @@
 # that total and stops.
 #
 # The server clock is UTC. This job runs at 08:10 UTC, ten minutes after midnight
-# Pacific in winter, so the weekday below is the quota day:
+# Pacific, so the day below is the quota day:
 #
 #   10 8 * * * cd /var/www/findmail && /bin/sh scripts/backfill-languages-daily.sh >> /var/log/findmail-language-backfill.log 2>&1
 set -eu
@@ -27,14 +30,13 @@ if [ "$lot" -lt 1 ] || [ "$lot" -gt 200 ]; then
   exit 1
 fi
 printf 'backfill lot: %s\n' "$lot"
-# 1 = Monday … 7 = Sunday.
-day=$(date +%u)
-if [ "$day" -ge 6 ]; then
-  budget=9000
+# Only forward a cap the operator set. Unset means the full daily budget.
+cap=${YOUTUBE_BACKFILL_QUOTA:-}
+if [ -n "$cap" ]; then
+  printf 'backfill budget: %s units\n' "$cap"
 else
-  budget=5000
+  printf 'backfill budget: the full daily quota\n'
 fi
-printf 'backfill budget: %s\n' "$budget"
 
 lot_log=$(mktemp)
 child=
@@ -50,7 +52,8 @@ while true; do
   printf 'starting lot of %s\n' "$lot"
   : > "$lot_log"
   set +e
-  docker compose exec -T -e YOUTUBE_BACKFILL_QUOTA="$budget" web npm run db:backfill-languages -- "$lot" > "$lot_log" 2>&1 &
+  # shellcheck disable=SC2086 # deliberate word splitting: an unset cap adds no flag
+  docker compose exec -T ${cap:+-e YOUTUBE_BACKFILL_QUOTA=$cap} web npm run db:backfill-languages -- "$lot" > "$lot_log" 2>&1 &
   child=$!
   tail -n +1 -f "$lot_log" --pid "$child"
   wait "$child"

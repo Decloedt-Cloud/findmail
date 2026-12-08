@@ -20,10 +20,12 @@ import { youtubeQuotaDayStart } from "../lib/youtube/quota-day";
 // Usage: npm run db:backfill-languages -- 20
 //        npm run db:backfill-languages -- 46 videos
 //        npx tsx scripts/backfill-creator-languages.ts --limit=20
-// The daily cron sets YOUTUBE_BACKFILL_QUOTA. That cap applies when Settings uses
-// the YouTube API. It counts every unit already recorded for the quota day, including
-// matching, and this script stops at that total. When Settings uses Invidious, the
-// same lot runs without that cap.
+// The daily cron no longer caps the run: it may use the whole `YOUTUBE_DAILY_QUOTA`
+// for the quota day, and stops there. Setting `YOUTUBE_BACKFILL_QUOTA` puts a lower
+// cap back (the cron forwards it when the operator set one), for a reserve kept for
+// interactive searches and matches. Either number counts every unit already recorded
+// for the quota day, matching included. When Settings uses Invidious, the same lot
+// runs without that cap.
 // One read fills a missing language and, from the same videos, average views, the last public video, the format, and recent titles.
 // A channel whose language is already current is read without comments. A short empty language read stays pending.
 // `videos` reads only channels that already have a language and views but no stored recent videos.
@@ -120,9 +122,12 @@ async function openClient() {
     where: { provider: "youtube", createdAt: { gte: since } },
   });
   let consumed = used._sum.units ?? 0;
-  if (backfillBudget > 0) {
-    console.log(`youtube units: ${consumed}/${ceiling} since ${since.toISOString()}`);
-  }
+  /* Always print the wall, not only when a lower cap is set: with no cap the
+     ceiling is the whole day, and the cron log must show the number it stops at. */
+  console.log(
+    `youtube units: ${consumed}/${ceiling} since ${since.toISOString()}` +
+      (backfillBudget > 0 ? "" : " (full daily quota)"),
+  );
   return createYouTubeClient(
     fetch,
     async (units, operation, success, message) => {
