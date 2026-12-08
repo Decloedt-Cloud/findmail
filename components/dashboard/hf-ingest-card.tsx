@@ -78,6 +78,11 @@ export function HfIngestCard() {
 
   const reload = useCallback(() => setReloadKey((key) => key + 1), []);
 
+  /* Whether a run is in flight, as a boolean: the run object is new on every
+     poll, and keying the timer on it tore the interval down and restarted it
+     each time instead of ticking every 5s. */
+  const running = Boolean(state?.activeRun);
+
   useEffect(() => {
     let cancelled = false;
     api<State>("/api/hf-ingest")
@@ -98,10 +103,10 @@ export function HfIngestCard() {
   useEffect(() => {
     const timer = window.setInterval(
       () => setReloadKey((key) => key + 1),
-      state?.activeRun ? POLL_MS_RUNNING : POLL_MS_IDLE,
+      running ? POLL_MS_RUNNING : POLL_MS_IDLE,
     );
     return () => window.clearInterval(timer);
-  }, [state?.activeRun]);
+  }, [running]);
 
   const run = async (action: "start" | "cancel") => {
     setBusy(true);
@@ -167,7 +172,6 @@ export function HfIngestCard() {
     );
   }
 
-  const running = Boolean(state.activeRun);
   const tone = running ? "blue" : "muted";
   const label = running ? (state.activeRun?.status === "QUEUED" ? "Queued" : "Running") : "Waiting";
 

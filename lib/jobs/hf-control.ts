@@ -20,7 +20,7 @@ import {
   hfIngestSweepBlockedReason,
   queueHfIngest,
   readHfIngestTarget,
-  recoverStaleHfIngestRuns,
+  recoverStaleIngestRuns,
   writeHfIngestTarget,
   type HfIngestOptions,
 } from "@/lib/jobs/hf-ingest";
@@ -129,11 +129,7 @@ async function readLastRun(): Promise<HfIngestLastRun | null> {
 export async function hfIngestState(): Promise<HfIngestState> {
   /* Read through the same recovery the start path runs, so the card never
      reports a run that no worker is executing. */
-  await recoverStaleHfIngestRuns().catch((error) => {
-    logger.warn("hf ingest stale recovery skipped", {
-      message: error instanceof Error ? error.message.slice(0, 300) : "unknown",
-    });
-  });
+  await recoverStaleIngestRuns();
   const [availability, activeRun, lastRun, target] = await Promise.all([
     hfIngestAvailability(),
     readActiveRun(),
@@ -189,11 +185,7 @@ export async function startHfIngest(
     );
   }
   /* Close a run a killed worker left behind before deciding it is in the way. */
-  await recoverStaleHfIngestRuns().catch((error) => {
-    logger.warn("hf ingest stale recovery skipped", {
-      message: error instanceof Error ? error.message.slice(0, 300) : "unknown",
-    });
-  });
+  await recoverStaleIngestRuns();
   const blocked = await hfIngestBlockedReason();
   const queuedJobId = blocked ? null : await queueHfIngest({ ...options, userId });
   if (blocked) logger.info("hf ingest manual start refused", { reason: blocked });

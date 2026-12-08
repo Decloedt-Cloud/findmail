@@ -48,6 +48,12 @@ function hfToken() {
  */
 const DEFAULT_CONCURRENCY = 1;
 const DEFAULT_GAP_MS = 800;
+/**
+ * How often the sampler reports progress. The dashboard polls every 5s and
+ * throttles its own writes to one per 2s, so a faster report buys nothing; a
+ * slower one is what made the card look frozen during sampling.
+ */
+const PROGRESS_INTERVAL_MS = 5_000;
 /** How long one page may keep retrying before the run gives up on it. */
 const PAGE_BUDGET_MS = 10 * 60 * 1000;
 
@@ -283,6 +289,10 @@ export async function sampleHfChannels(options: SampleOptions): Promise<SampleRe
   let pages = 0;
   let failures = 0;
   let fatal: string | null = null;
+  /* Progress is time-based, not page-based. A page counter tied the report to
+     the number of pages read, so a slow instance could sample for minutes
+     without the card or the CLI showing that anything was happening. */
+  let lastProgressAt = 0;
 
   let nextOffset = 0;
   let exhausted = false;
@@ -332,7 +342,8 @@ export async function sampleHfChannels(options: SampleOptions): Promise<SampleRe
 
     if (fatal) break;
 
-    if (pages % 50 < concurrency) {
+    if (Date.now() - lastProgressAt >= PROGRESS_INTERVAL_MS) {
+      lastProgressAt = Date.now();
       options.onProgress?.({ pages, scanned, kept: channels.length });
     }
     if (channels.length < options.target) await sleep(gapMs);

@@ -8,9 +8,11 @@
  * shared (`lib/hf/enrich.ts`); nothing is duplicated between the two paths.
  *
  * The worker repeats the run on a cron (`HF_INGEST_CRON`, every hour by
- * default). A scheduled run yields to everything that matters: the harvest, a
- * Discover search, an ICP match, and the operator's pause switch. The dataset is
- * a snapshot of ids, so a run that finds nothing new is cheap to skip — the gap
+ * default). A scheduled run steps aside for the harvest and for the operator's
+ * pause switch. A Discover search or an ICP match does not hold it back: that is
+ * a person's job, short and bursty, so the ingest runs underneath it at its own
+ * pace rather than stopping and sitting out the minimum gap. The dataset is a
+ * snapshot of ids, so a run that finds nothing new is cheap to skip — the gap
  * after the previous run (`HF_INGEST_MIN_GAP_MS`) keeps a restart from queueing
  * a second slice right behind the one that just finished.
  *
@@ -35,6 +37,11 @@ import { isHarvestPaused } from "@/lib/jobs/harvest-icp";
 import { SLICE_COUNTRIES } from "@/lib/jobs/harvest-slice";
 import { createCallPacer } from "@/lib/jobs/harvest-pace";
 import { isStaleHarvestRun } from "@/lib/jobs/harvest-stale";
+import {
+  HARVEST_SWEEP_TYPES,
+  SWEEP_OPEN_STATUSES,
+} from "@/lib/jobs/sweep-types";
+import { recoverStaleUserSweeps } from "@/lib/jobs/user-sweep-recovery";
 import { JobCancelled, isCancelled, markRunning, throwIfCancelled } from "@/lib/jobs/progress";
 import { enqueueProcessingJob, removeQueuedBullJob } from "@/lib/jobs/queue";
 import { logger } from "@/lib/logger";
@@ -131,27 +138,35 @@ export function hfIngestMsPerChannel(): number {
  */
 const MIN_GAP_MS = numberFromEnv("HF_INGEST_MIN_GAP_MS", 30 * 60 * 1000);
 /**
- * Whether a running ingest steps aside when the harvest (or a person's search)
- * takes the catalog source back. On by default: both sweeps pace at 4 requests
+ * Whether a running ingest steps aside when the *harvest* takes the catalog
+ * source back. On by default: both are continuous sweeps pacing at 4 requests
  * per second each, and reading one instance at 8/s walks into a 429. A run that
  * yields is marked `PARTIALLY_COMPLETED` and continues on the next tick — the
  * channels already stored are skipped for free.
+ *
+ * A person's job never triggers this: see `harvestHoldsSource`.
  *
  * Set `HF_INGEST_YIELD=0` to let one long ingest overlap the harvest (pause the
  * harvest instead if you want a clean, uninterrupted pull).
  */
 const YIELD_TO_SWEEP = !/^(0|false|no|off)$/i.test((process.env.HF_INGEST_YIELD ?? "").trim());
 
-/** True when the harvest, a Discover search or an ICP match is holding the source. */
-async function sweepTookOver(): Promise<boolean> {
-  const sweep = await prisma.processingJob.findFirst({
-    where: {
-      type: { in: ["HARVEST_ICP_CHANNELS", "DISCOVER_CREATORS", "MATCH_ICP_CHANNELS"] },
-      status: { in: ["QUEUED", "RUNNING"] },
-    },
+/**
+ * Whether a long background sweep is holding the catalog source.
+ *
+ * Only the harvest counts. A person's Discover search or ICP match is short and
+ * has somebody waiting on it, but it is a burst against the instance, not a
+ * second continuous sweep: stopping the ingest for it cost far more than the
+ * overlap does (the run ends, and the minimum gap keeps it dead for 30 minutes
+ * before a three-minute match is even over). The ingest paces itself
+ * (`HF_INGEST_CALL_GAP_MS`), so it simply keeps going underneath.
+ */
+async function harvestHoldsSource(): Promise<boolean> {
+  const harvest = await prisma.processingJob.findFirst({
+    where: { type: { in: HARVEST_SWEEP_TYPES }, status: { in: SWEEP_OPEN_STATUSES } },
     select: { id: true },
   });
-  return Boolean(sweep);
+  return Boolean(harvest);
 }
 
 export type HfIngestLive = {
@@ -256,21 +271,19 @@ export async function hfIngestBlockedReason(): Promise<string | null> {
  * The harvest is the primary sweep and reads the same catalog source, so the
  * two never run together: an ingest that queued itself in front of a harvest
  * would double the rate against one instance. A person's Discover search or ICP
- * match goes first too, exactly as it does for the harvest.
+ * match is not a reason to skip the tick — it is a short burst, and the ingest
+ * paces itself; refusing here would cost a full cron interval for nothing.
  */
 export async function hfIngestSweepBlockedReason(now = new Date()): Promise<string | null> {
   if (!hfIngestCron()) return "The scheduled ingest is off.";
   const manual = await hfIngestBlockedReason();
   if (manual) return manual;
   if (await isHarvestPaused()) return "Background filling is paused with the harvest.";
-  const sweep = await prisma.processingJob.findFirst({
-    where: {
-      type: { in: ["HARVEST_ICP_CHANNELS", "DISCOVER_CREATORS", "MATCH_ICP_CHANNELS"] },
-      status: { in: ["QUEUED", "RUNNING"] },
-    },
-    select: { id: true, type: true },
+  const harvest = await prisma.processingJob.findFirst({
+    where: { type: { in: HARVEST_SWEEP_TYPES }, status: { in: SWEEP_OPEN_STATUSES } },
+    select: { id: true },
   });
-  if (sweep) return "A harvest, Discover or ICP match run is in the way; the ingest waits for it.";
+  if (harvest) return "The harvest run is in the way; the ingest waits for it.";
 
   const last = await prisma.processingJob.findFirst({
     where: { type: "INGEST_HF_CHANNELS" },
@@ -327,16 +340,31 @@ export type HfIngestOptions = {
 };
 
 /**
+ * Close the runs a killed worker left behind — ours, and the user jobs whose
+ * `RUNNING` row would otherwise hold the catalog source against us for good.
+ *
+ * Both gates read "already queued or running", and neither type is retried by
+ * BullMQ (`attempts: 1`), so a row left by a rebuild blocks the sweep until
+ * something closes it. Failure here is logged and never blocks the caller: a
+ * recovery that cannot run must not also stop the ingest from running.
+ */
+export async function recoverStaleIngestRuns(now = new Date()): Promise<void> {
+  for (const recover of [recoverStaleHfIngestRuns, recoverStaleUserSweeps]) {
+    await recover(now).catch((error) => {
+      logger.warn("stale run recovery skipped", {
+        message: error instanceof Error ? error.message.slice(0, 300) : "unknown",
+      });
+    });
+  }
+}
+
+/**
  * Queue one run now. Returns the job id, or throws when nothing can start — the
  * caller prints the reason instead of pretending a run was queued.
  */
 export async function queueHfIngest(options: HfIngestOptions = {}): Promise<string> {
   /* A run the worker never finished must not block every later start. */
-  await recoverStaleHfIngestRuns().catch((error) => {
-    logger.warn("hf ingest stale recovery skipped", {
-      message: error instanceof Error ? error.message.slice(0, 300) : "unknown",
-    });
-  });
+  await recoverStaleIngestRuns();
   const blocked = await hfIngestBlockedReason();
   if (blocked) throw new Error(blocked);
 
@@ -372,11 +400,7 @@ export async function queueHfIngest(options: HfIngestOptions = {}): Promise<stri
  */
 export async function ensureHfIngestJob(now = new Date()): Promise<string | null> {
   /* A run the worker never finished must not block the sweep forever. */
-  await recoverStaleHfIngestRuns(now).catch((error) => {
-    logger.warn("hf ingest stale recovery skipped", {
-      message: error instanceof Error ? error.message.slice(0, 300) : "unknown",
-    });
-  });
+  await recoverStaleIngestRuns(now);
   const blocked = await hfIngestSweepBlockedReason(now);
   if (blocked) {
     logger.info("hf ingest sweep skipped", { reason: blocked });
@@ -457,7 +481,7 @@ export async function runHfIngest(jobId: string) {
     const nowTs = Date.now();
     if (nowTs - lastYieldCheck < 10_000) return false;
     lastYieldCheck = nowTs;
-    yielded = await sweepTookOver();
+    yielded = await harvestHoldsSource();
     return yielded;
   };
 
@@ -554,7 +578,15 @@ export async function runHfIngest(jobId: string) {
       maxRunMs: budgetMs,
       beforeCandidate: () => throwIfCancelled(jobId),
       shouldStop: shouldYield,
-      onProgress: () => publish("enrich"),
+      /* The counters belong to the loop, not to this function's `live`. Copying
+         them on every callback is what makes the card move: without it, each
+         throttled write sent `checked: 0, kept: 0` for the whole enrich phase,
+         so a run that was browsing thousands of channels showed 0/target and
+         "0 kept" until the loop ended and the final object was assigned. */
+      onProgress: (counters) => {
+        Object.assign(live, counters);
+        return publish("enrich");
+      },
     });
 
     Object.assign(live, counters);
@@ -572,7 +604,7 @@ export async function runHfIngest(jobId: string) {
         : stopped === "rate-limit"
           ? " — stopped: the catalog source is rate-limiting; retry later."
           : stopped === "yielded"
-            ? " — yielded: the harvest (or a person's search) took the catalog source; the rest continues on the next run."
+            ? " — yielded: the harvest took the catalog source; the rest continues on the next run."
             : stopped === "budget"
               ? ` — stopped: the ${Math.round(budgetMs / 60_000)} min budget for ${payload.target} channels was reached; the rest continues on the next run.`
               : "");
