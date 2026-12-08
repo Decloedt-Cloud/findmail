@@ -2,6 +2,13 @@ import { Prisma } from "@prisma/client";
 import "../lib/load-env";
 import { prisma } from "../lib/db";
 import { readSpokenLanguage, type SpokenLanguageRead } from "../lib/icp/confirm-spoken";
+import {
+  BACKFILL_HELD_RETRY_DAYS,
+  backfillStillHeld,
+  heldLastOrder,
+  heldWaitingWhere,
+  parkedRetryWhere,
+} from "../lib/icp/backfill-priority";
 import { AVERAGE_VIEWS_METHOD } from "../lib/youtube/metrics";
 import { LANGUAGE_READ_VERSION } from "../lib/youtube/spoken-language";
 import { paceYouTubeFetch, SEARCH_REQUEST_GAP_MS } from "../lib/jobs/fill-pool";
@@ -20,6 +27,9 @@ import { youtubeQuotaDayStart } from "../lib/youtube/quota-day";
 // One read fills a missing language and, from the same videos, average views, the last public video, the format, and recent titles.
 // A channel whose language is already current is read without comments. A short empty language read stays pending.
 // `videos` reads only channels that already have a language and views but no stored recent videos.
+// A channel that comes back inconclusive is marked `backfillHeldAt` and read *after*
+// every channel nobody has read yet, then parked for BACKFILL_HELD_RETRY_DAYS
+// (default 7) so it does not take the front of the queue — and the quota — every day.
 
 const MAX_LOT = 200;
 
@@ -39,9 +49,20 @@ const videosPending = {
   recentPublicVideos: { equals: Prisma.DbNull },
 };
 
+const pendingSignals = {
+  OR: [languagePending, viewsPending, videosPending],
+};
+
+/**
+ * A channel the backfill already read and could not settle is parked: it comes
+ * after every channel never held, and is skipped for a retry window so the daily
+ * loop reaches "remaining: 0" instead of re-reading it every lot.
+ */
+const heldWaiting = heldWaitingWhere();
+
 const pendingWhere = {
   hidden: false,
-  OR: [languagePending, viewsPending, videosPending],
+  AND: [pendingSignals, heldWaiting],
 };
 
 const STATS_SAMPLE = 50;
@@ -128,48 +149,97 @@ async function main() {
   }
 
   const onlyVideos = videosOnly();
-  const scope = onlyVideos ? { hidden: false, ...videosPending } : pendingWhere;
+  const scope = onlyVideos ? { hidden: false, AND: [videosPending, heldWaiting] } : pendingWhere;
   const before = await prisma.creator.count({ where: scope });
-  const languageRows = onlyVideos
-    ? []
-    : await prisma.creator.findMany({
-        where: { hidden: false, ...languagePending },
-        orderBy: [{ languageReadVersion: "asc" }, { id: "asc" }],
-        take: requested,
-        select: { id: true, youtubeChannelId: true, languageCheckedAt: true, languageReadVersion: true },
-      });
-  const viewRows = !onlyVideos && languageRows.length < requested
-    ? await prisma.creator.findMany({
-        where: {
-          hidden: false,
-          languageCheckedAt: { not: null },
-          languageReadVersion: { gte: LANGUAGE_READ_VERSION },
-          ...viewsPending,
-          ...(languageRows.length > 0 ? { id: { notIn: languageRows.map((row) => row.id) } } : {}),
-        },
-        orderBy: { id: "asc" },
-        take: requested - languageRows.length,
-        select: { id: true, youtubeChannelId: true, languageCheckedAt: true, languageReadVersion: true },
-      })
-    : [];
-  const taken = [...languageRows, ...viewRows];
-  const videoRows = taken.length < requested
-    ? await prisma.creator.findMany({
-        where: {
-          hidden: false,
-          ...videosPending,
-          ...(taken.length > 0 ? { id: { notIn: taken.map((row) => row.id) } } : {}),
-        },
-        orderBy: { id: "asc" },
-        take: requested - taken.length,
-        select: { id: true, youtubeChannelId: true, languageCheckedAt: true, languageReadVersion: true },
-      })
-    : [];
-  const rows = [...taken, ...videoRows];
+  /* Work the retry window is holding back: counted so the log does not look like
+     channels vanished, but excluded from `before` so the loop can finish. */
+  const allPending = onlyVideos
+    ? await prisma.creator.count({ where: { hidden: false, ...videosPending } })
+    : await prisma.creator.count({ where: { hidden: false, ...pendingSignals } });
+  const parked = Math.max(0, allPending - before);
+
+  const rowSelect = {
+    id: true,
+    youtubeChannelId: true,
+    languageCheckedAt: true,
+    languageReadVersion: true,
+  } as const;
+
+  /**
+   * One lot, in three passes (language, then views, then videos), each capped by
+   * what is left. `gate` decides which side of the hold the rows come from.
+   */
+  const pick = async (limit: number, gate: Prisma.CreatorWhereInput) => {
+    if (limit <= 0) return { rows: [], language: 0, views: 0, videos: 0 };
+    const languageRows = onlyVideos
+      ? []
+      : await prisma.creator.findMany({
+          where: { hidden: false, AND: [languagePending, gate] },
+          orderBy: [heldLastOrder, { languageReadVersion: "asc" }, { id: "asc" }],
+          take: limit,
+          select: rowSelect,
+        });
+    const viewRows = !onlyVideos && languageRows.length < limit
+      ? await prisma.creator.findMany({
+          where: {
+            hidden: false,
+            languageCheckedAt: { not: null },
+            languageReadVersion: { gte: LANGUAGE_READ_VERSION },
+            ...(languageRows.length > 0 ? { id: { notIn: languageRows.map((row) => row.id) } } : {}),
+            AND: [viewsPending, gate],
+          },
+          orderBy: [heldLastOrder, { id: "asc" }],
+          take: limit - languageRows.length,
+          select: rowSelect,
+        })
+      : [];
+    const taken = [...languageRows, ...viewRows];
+    const videoRows = taken.length < limit
+      ? await prisma.creator.findMany({
+          where: {
+            hidden: false,
+            ...(taken.length > 0 ? { id: { notIn: taken.map((row) => row.id) } } : {}),
+            AND: [videosPending, gate],
+          },
+          orderBy: [heldLastOrder, { id: "asc" }],
+          take: limit - taken.length,
+          select: rowSelect,
+        })
+      : [];
+    return {
+      rows: [...taken, ...videoRows],
+      language: languageRows.length,
+      views: viewRows.length,
+      videos: videoRows.length,
+    };
+  };
+
+  /* Every channel nobody has read yet takes the lot first; a channel whose read
+     already came back inconclusive only fills what is left. Doing it pass by pass
+     would let a held language channel take the slot of a fresh views channel. */
+  const fresh = await pick(requested, { backfillHeldAt: null });
+  const retried = fresh.rows.length < requested
+    ? await pick(requested - fresh.rows.length, parkedRetryWhere())
+    : { rows: [], language: 0, views: 0, videos: 0 };
+
+  const rows = [...fresh.rows, ...retried.rows];
+  const languageCount = fresh.language + retried.language;
+  const viewCount = fresh.views + retried.views;
+  const videoCount = fresh.videos + retried.videos;
   const waiting = onlyVideos ? "recent videos" : "a language, views, or recent videos";
   console.log(
-    `reading ${rows.length} of ${before} channel(s) waiting for ${waiting} (${languageRows.length} language, ${viewRows.length} views, ${videoRows.length} videos)`,
+    `reading ${rows.length} of ${before} channel(s) waiting for ${waiting} (${languageCount} language, ${viewCount} views, ${videoCount} videos)`,
   );
+  if (retried.rows.length > 0) {
+    console.log(
+      `retrying ${retried.rows.length} held channel(s): no channel never read was left in this lot.`,
+    );
+  }
+  if (parked > 0) {
+    console.log(
+      `parked: ${parked} channel(s) already read and unsettled, retried in ${BACKFILL_HELD_RETRY_DAYS} day(s) — they are read after every channel not held.`,
+    );
+  }
   if (rows.length === 0) {
     console.log("updated: 0");
     console.log("remaining: 0");
@@ -193,11 +263,16 @@ async function main() {
       );
       const activity = activityData(spoken);
       const languageSettled = languageDue && spoken.conclusive;
-      if (!languageSettled && !activity) {
-        held += 1;
-        console.log(`${index + 1}/${rows.length} ${row.youtubeChannelId} held`);
-        continue;
-      }
+      /* Whether this read left the channel unsettled. Recorded on the row, so the
+         next lot sorts it behind the channels nobody has read yet instead of
+         starting with it again. */
+      const heldNow = backfillStillHeld({
+        languageDue,
+        languageSettled,
+        averageViews: spoken.averageViews,
+        lastActiveAt: spoken.lastActiveAt,
+        recentVideos: spoken.recentPublicVideos.length,
+      });
       await prisma.creator.update({
         where: { id: row.id },
         data: {
@@ -210,8 +285,14 @@ async function main() {
               }
             : {}),
           ...(activity ?? {}),
+          backfillHeldAt: heldNow ? new Date() : null,
         },
       });
+      if (!languageSettled && !activity) {
+        held += 1;
+        console.log(`${index + 1}/${rows.length} ${row.youtubeChannelId} held`);
+        continue;
+      }
       updated += 1;
       if (languageDue && !spoken.conclusive) held += 1;
       const languageLabel = languageSettled ? spoken.language || "none" : languageDue ? "language held" : "language kept";

@@ -143,6 +143,11 @@ model Creator {
   languageCheckedAt    DateTime?
   /// Which reading rules produced `language`. An older number is read again.
   languageReadVersion  Int                   @default(0)
+  /// Set by the daily backfill when a read came back inconclusive for something
+  /// still due (language, views, videos). The backfill reads channels with this
+  /// set last, so one that cannot be settled stops occupying the front of the
+  /// queue and new channels get the budget first.
+  backfillHeldAt       DateTime?
   /// Countries stated in the channel's texts (`FR` or `FR,MA`). The YouTube checkbox stays on `country`.
   contentCountries     String?
   /// Bounded public video evidence already fetched from YouTube for domain matching.
