@@ -10,10 +10,10 @@ export const BGE_EMBED_MODEL = "@cf/baai/bge-base-en-v1.5";
  * The provider was configured and then failed.
  *
  * A hashed vector is not a degraded result here: it lives in another space, so
- * `catalogWhere` (which filters on `embeddingModel`) finds nothing. Whoever
- * catches this decides what the run does; `catalog reuse` skips its stage and
- * lets the live search answer, while recording `message` for the operator.
- * `detail` carries the technical cause and never reaches the user interface.
+ * `catalogWhere` (which filters on `embeddingModel`) finds nothing. This is
+ * thrown so the caller can tell a broken provider apart from a pgvector failure
+ * and skip the stage instead of scanning. Neither string is shown to a user:
+ * `message` and `detail` both go to the log line.
  */
 export class EmbeddingProviderError extends Error {
   constructor(message: string, readonly detail: string) {
@@ -170,7 +170,7 @@ export async function embedTexts(texts: string[]): Promise<{ model: string; vect
           texts: clean.length,
         });
         throw new EmbeddingProviderError(
-          "We couldn't search the stored channels because the search service is unavailable right now.",
+          "The embedding provider is unavailable, so stored channels cannot be searched.",
           remote.reason,
         );
       }

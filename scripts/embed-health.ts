@@ -58,8 +58,8 @@ async function main() {
     if (error instanceof EmbeddingProviderError) {
       console.log(`\n  ✗ embedText() threw EmbeddingProviderError (as intended): ${error.detail}`);
       console.log(
-        "    A match run now skips the stored-channel stage and continues on the live search,\n" +
-          "    recording that the catalog was unavailable instead of returning a thin result silently.",
+        "    A match run skips the stored-channel stage, continues on the live search, and logs\n" +
+          "    this reason. Nothing on screen changes: the cause is only in the logs.",
       );
       await reportStoredModels(null);
       return;
@@ -67,11 +67,7 @@ async function main() {
     throw error;
   }
 
-  if (await hasEmbeddingColumn()) {
-    await reportStoredModels(health.model);
-  } else {
-    console.log("\n  The Creator.embedding column does not exist here: the vector path is off entirely.");
-  }
+  await reportStoredModels(health.model);
 }
 
 /**

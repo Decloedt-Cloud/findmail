@@ -177,11 +177,6 @@ export async function runMatchIcpChannels(processingJobId: string) {
     }
     let reused = Math.max(0, settled.linked - linkedBefore);
     let remaining = Math.max(0, target - reused);
-    /* The catalog stage can be unavailable for a reason that has nothing to do
-       with the site (index down, or its vectors in another model). The run
-       continues on the live search, but a thin result must not be read as a
-       thin catalog, so the cause travels with the finished run. */
-    let catalogUnavailable = settled.unavailable ?? null;
     if (remaining > 0) {
       const catalogClient = await openMatchClient(countries.length > 0);
       await resumeUnreadCreators(
@@ -207,7 +202,6 @@ export async function runMatchIcpChannels(processingJobId: string) {
         });
         reused = Math.max(0, filled.linked - linkedBefore);
         remaining = Math.max(0, target - reused);
-        catalogUnavailable = catalogUnavailable ?? filled.unavailable ?? null;
       }
     }
     // A catalog that did not fill this batch has not answered the site. The next
@@ -420,20 +414,17 @@ export async function runMatchIcpChannels(processingJobId: string) {
     const channelCount = await prisma.icpChannelMatch.count({ where: { brandIcpId: brand.id } });
     if (channelCount === 0) {
       const noRelevance = deepseekSelected === 0 && selectedFresh.length === 0;
-      const outcomeNote = noRelevance
-        ? countries.length
-          ? "No YouTube channel clearly matched this ICP in the requested countries."
-          : "No YouTube channel clearly matched this ICP."
-        : countries.length
-          ? "Matching channels were found, but none had public contact details in the requested countries."
-          : "Matching channels were found, but none had public contact details (email, Instagram, X, or TikTok).";
       await completeMatchWithNoChannels({
         brandId: brand.id,
         processingJobId,
         inspected: reused + found.inspected,
-        note: [outcomeNote, catalogUnavailable ? catalogNoteLine(catalogUnavailable) : ""]
-          .filter(Boolean)
-          .join(" "),
+        note: noRelevance
+          ? countries.length
+            ? "No YouTube channel clearly matched this ICP in the requested countries."
+            : "No YouTube channel clearly matched this ICP."
+          : countries.length
+            ? "Matching channels were found, but none had public contact details in the requested countries."
+            : "Matching channels were found, but none had public contact details (email, Instagram, X, or TikTok).",
       });
       return;
     }
@@ -442,9 +433,7 @@ export async function runMatchIcpChannels(processingJobId: string) {
       data: {
         status: "COMPLETED",
         matchedChannelCount: channelCount,
-        /* A finished run keeps a note only when something limited it. Clearing
-           it suppresses a stale reason from an earlier attempt. */
-        errorSummary: catalogUnavailable ? catalogNoteLine(catalogUnavailable).slice(0, 800) : null,
+        errorSummary: null,
       },
     });
     await prisma.processingJob.updateMany({
@@ -549,15 +538,6 @@ function emptyMatchNote(
     found.missed.country ? `${found.missed.country} could not be placed in the requested countries.` : "",
     found.unread.length ? `${found.unread.length} could not be read.` : "",
   ].filter(Boolean).join(" ");
-}
-
-/**
- * The stored-channel stage could not run, so this batch came from the live
- * search alone. Said without internals: the reader needs to know the catalog
- * was skipped, not which HTTP status caused it (that stays in the logs).
- */
-function catalogNoteLine(unavailable: string): string {
-  return `${unavailable} This result comes from the live search only.`;
 }
 
 /** Empty match is a finished search, not a failed job. A new search needs a

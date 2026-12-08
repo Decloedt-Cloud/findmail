@@ -99,9 +99,10 @@ describe("embedTexts when the provider is configured", () => {
     const providerError = error as EmbeddingProviderError;
     expect(providerError.detail).toContain("429");
     expect(providerError.detail).toContain("daily free allocation");
-    /* The message is shown to a person: no status code, no provider jargon. */
+    /* Both strings end up in a log line, never on a screen: the message names
+       the effect, the detail carries the provider's own words. */
+    expect(providerError.message).toContain("stored channels cannot be searched");
     expect(providerError.message).not.toContain("429");
-    expect(providerError.message).toContain("We couldn't search the stored channels");
   });
 
   it("accepts a healthy response", async () => {

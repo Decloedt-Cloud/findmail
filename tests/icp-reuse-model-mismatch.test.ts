@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   embedText: vi.fn(),
   nearest: vi.fn(),
   select: vi.fn(),
+  loggerError: vi.fn(),
 }));
 
 vi.mock("@/lib/db", () => ({
@@ -13,6 +14,10 @@ vi.mock("@/lib/db", () => ({
     creator: { findMany: mocks.findMany },
     icpChannelMatch: { count: mocks.count },
   },
+}));
+
+vi.mock("@/lib/logger", () => ({
+  logger: { info: vi.fn(), warn: vi.fn(), error: mocks.loggerError },
 }));
 
 vi.mock("@/lib/icp/embed", async (importOriginal) => {
@@ -27,10 +32,7 @@ vi.mock("@/lib/icp/vector-search", async (importOriginal) => {
 
 vi.mock("@/lib/icp/select-creators", () => ({ selectCreatorsForIcp: mocks.select }));
 
-import {
-  EmbeddingModelMismatchError,
-  EmbeddingProviderError,
-} from "@/lib/icp/embed";
+import { EmbeddingProviderError } from "@/lib/icp/embed";
 import { reuseStoredCreators } from "@/lib/icp/reuse";
 import type { DomainProfile } from "@/lib/icp/domain-types";
 
@@ -64,37 +66,41 @@ describe("reuseStoredCreators when the catalog cannot be compared", () => {
     mocks.count.mockResolvedValue(0);
   });
 
-  it("skips the stage and reports why, instead of scanning stored channels", async () => {
+  it("contributes nothing and leaves the work to the live search, without scanning", async () => {
     /* The container lost its Cloudflare variables while the catalog is BGE.
-       Scanning here answers with a few keyword matches for a catalog of
-       thousands — the result that looks like a strict classifier. The live
-       search is the honest path, and the caller is told the stage was skipped. */
+       The keyword scan would pick channels on shared words rather than
+       meaning, so this stage steps aside instead of guessing. */
     mocks.nearest.mockResolvedValue({ status: "model-mismatch", foreign: 12961 });
 
     const result = await reuseStoredCreators(input());
 
-    expect(result.unavailable).toContain("We couldn't search the stored channels");
     expect(result.eligible).toBe(0);
     expect(mocks.findMany).not.toHaveBeenCalled();
     expect(mocks.select).not.toHaveBeenCalled();
   });
 
-  it("keeps the technical cause out of the message and in the logs only", async () => {
+  it("logs the cause once, because the screen does not show it", async () => {
     mocks.nearest.mockResolvedValue({ status: "model-mismatch", foreign: 12961 });
 
-    const result = await reuseStoredCreators(input());
+    await reuseStoredCreators(input());
 
-    expect(result.unavailable).not.toContain("12961");
-    expect(result.unavailable).not.toContain("vector");
+    expect(mocks.loggerError).toHaveBeenCalledWith(
+      "icp catalog reuse skipped",
+      expect.objectContaining({ brandIcpId: "brand-1" }),
+    );
+    const payload = mocks.loggerError.mock.calls[0][1] as Record<string, unknown>;
+    expect(String(payload.reason)).toContain("12961");
   });
 
-  it("degrades on a provider failure without failing the run", async () => {
+  it("keeps a provider failure from failing the run", async () => {
     mocks.embedText.mockRejectedValue(new EmbeddingProviderError("provider down", "HTTP 429"));
 
     const result = await reuseStoredCreators(input());
 
-    expect(result.unavailable).toContain("We couldn't search the stored channels");
+    expect(result.eligible).toBe(0);
     expect(mocks.findMany).not.toHaveBeenCalled();
+    const payload = mocks.loggerError.mock.calls[0][1] as Record<string, unknown>;
+    expect(String(payload.reason)).toContain("429");
   });
 
   it("still falls back to the scan when pgvector itself is unavailable", async () => {
@@ -102,10 +108,10 @@ describe("reuseStoredCreators when the catalog cannot be compared", () => {
        a real fallback and behaviour must not change for it. */
     mocks.nearest.mockResolvedValue({ status: "unavailable" });
 
-    const result = await reuseStoredCreators(input());
+    await reuseStoredCreators(input());
 
-    expect(result.unavailable).toBeUndefined();
     expect(mocks.findMany).toHaveBeenCalledTimes(1);
+    expect(mocks.loggerError).not.toHaveBeenCalled();
   });
 
   it("uses the vector path when the catalog is comparable", async () => {
@@ -119,17 +125,8 @@ describe("reuseStoredCreators when the catalog cannot be compared", () => {
     ]);
     mocks.select.mockResolvedValue({ creatorIds: ["c1"], audits: [], classifiedIds: ["c1"] });
 
-    const result = await reuseStoredCreators(input());
+    await reuseStoredCreators(input());
 
-    expect(result.unavailable).toBeUndefined();
     expect(mocks.select).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe("EmbeddingModelMismatchError", () => {
-  it("separates the user-facing message from the operator detail", () => {
-    const error = new EmbeddingModelMismatchError("We couldn't search the stored channels.", "12961 vectors differ");
-    expect(error.message).toBe("We couldn't search the stored channels.");
-    expect(error.detail).toContain("12961");
   });
 });

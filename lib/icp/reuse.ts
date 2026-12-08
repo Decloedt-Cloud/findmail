@@ -194,16 +194,14 @@ function channelTopicText(creator: {
   return [creator.channelName, creator.description, creator.keywords.join(" "), icp.join(" ")].filter(Boolean).join(" ");
 }
 
+/**
+ * What the stored-channel stage contributed. Nothing here reports *why* it
+ * contributed nothing: an unreachable index is logged once, where the cause is
+ * still known, and the run continues on the live search.
+ */
 export type ReuseResult = {
   eligible: number;
   linked: number;
-  /**
-   * Set when the catalog could not be searched at all, so this stage found
-   * nothing for a reason that has nothing to do with the site. The caller keeps
-   * going with the live search and must record this, otherwise a thin result
-   * reads as a thin catalog.
-   */
-  unavailable?: string;
 };
 
 export async function reuseStoredCreators(input: {
@@ -283,7 +281,7 @@ export async function reuseStoredCreators(input: {
            here would answer with a few keyword matches for a catalog of
            thousands — the exact result that looks like a strict classifier. */
         throw new EmbeddingModelMismatchError(
-          "We couldn't search the stored channels because the search index is being updated.",
+          "The stored vectors belong to another embedding model, so stored channels cannot be searched.",
           `${nearest.foreign} stored vector(s) belong to another model than ${embedded.model}`,
         );
       }
@@ -291,16 +289,16 @@ export async function reuseStoredCreators(input: {
       if (error instanceof EmbeddingProviderError || error instanceof EmbeddingModelMismatchError) {
         /* The catalog cannot be compared with this request: the provider is
            down, or its vectors live in another space. The keyword scan is not a
-           substitute — it answers with a handful of channels out of thousands,
-           which reads as a strict classifier with no cause shown. The live
-           search is the honest path, and returning lets the caller record why
-           this stage was skipped. */
+           substitute — it chooses channels on shared words rather than meaning,
+           so its result cannot be trusted to be on-topic. This stage contributes
+           nothing, the live search answers, and the cause is logged here, once. */
         logger.error("icp catalog reuse skipped", {
           brandIcpId: input.brandIcpId,
           reason: error.detail,
+          message: error.message,
         });
         const linked = await prisma.icpChannelMatch.count({ where: { brandIcpId: input.brandIcpId } });
-        return { eligible: 0, linked, unavailable: error.message };
+        return { eligible: 0, linked };
       }
       /* A pgvector failure is recoverable: the rows are readable in SQL, so the
          scan below is a real fallback and behaviour stays as it was. */

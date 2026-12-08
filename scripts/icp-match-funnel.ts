@@ -232,7 +232,7 @@ async function brandDistance(brandIcpId: string, eligible: Prisma.Sql, model: st
       console.log(
         `\n  ✗ the brand domain could not be embedded: ${error.detail}\n` +
           "    The query vector is therefore unavailable. A match run would skip the stored-channel\n" +
-          "    stage, continue on the live search, and record that the catalog was unavailable.",
+          "    stage, continue on the live search, and log this reason.",
       );
       return;
     }
