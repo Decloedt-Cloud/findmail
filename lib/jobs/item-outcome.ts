@@ -37,6 +37,8 @@ type ResultBag = {
   emails?: number;
   notes?: string[];
   rows?: number;
+  /** MATCH_ICP_CHANNELS: the funnel's own verdict for this channel. */
+  outcome?: string;
   input?: { channelName?: string; channelUrl?: string; email?: string };
 };
 
@@ -208,6 +210,21 @@ export function describeJobItem(jobType: string, item: RawItem): JobItemOutcomeV
       outcome: found ? "Email found" : "No public email",
       reason: emailFindReason(result),
       tone: found ? "green" : "amber",
+      itemStatus: item.status,
+    };
+  }
+
+  if (jobType === "MATCH_ICP_CHANNELS") {
+    const outcome = result.outcome?.trim() || "Inspected";
+    const tone: JobItemOutcomeTone =
+      outcome === "Matched" ? "green" : outcome === "In band" || outcome === "Already proposed" ? "muted" : "amber";
+    return {
+      id: item.id,
+      subject: result.input?.channelName || creatorName || item.externalKey,
+      subjectHref: creatorHref,
+      outcome,
+      reason: result.reason?.trim() || "Checked against this brand's ICP.",
+      tone,
       itemStatus: item.status,
     };
   }

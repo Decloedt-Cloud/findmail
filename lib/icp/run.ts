@@ -28,6 +28,7 @@ import { contentCountryList, readContentCountries, storedCountriesCover } from "
 import { channelLanguageRead, isSpecificLanguageChoice, storedLanguageCovers } from "@/lib/youtube/spoken-language";
 import { icpSearchPausedUntil, youtubeQuotaDayStart } from "@/lib/youtube/quota-day";
 import { isRecentlyActive } from "@/lib/youtube/qualify";
+import { matchEvidenceView, type MatchEvidence } from "@/lib/icp/match-evidence";
 import { FILL_REQUEST_GAP_MS, INVIDIOUS_MATCH_GAP_MS, paceYouTubeFetch } from "@/lib/jobs/fill-pool";
 import { isCancelled, JobCancelled, throwIfCancelled } from "@/lib/jobs/progress";
 import type { RecentPublicVideoEvidence } from "@/lib/icp/domain-types";
@@ -214,6 +215,7 @@ export async function runMatchIcpChannels(processingJobId: string) {
       quotaStopped: false,
       kept: 0,
       read: 0,
+      evidence: new Map<string, MatchEvidence>(),
       readBudgetSpent: false,
       missed: { inactive: 0, language: 0, country: 0 },
       filtered: {
@@ -268,6 +270,8 @@ export async function runMatchIcpChannels(processingJobId: string) {
     const blocked = new Set(excludedCreatorIds);
     const freshCreators = [];
     const createdCandidateIds: string[] = [];
+    /** Channel id → stored creator, so the job's record details link to the channel. */
+    const creatorIdByChannel = new Map<string, string>();
     for (const channel of found.channels) {
       await stop();
       let saved;
@@ -296,6 +300,7 @@ export async function runMatchIcpChannels(processingJobId: string) {
         continue;
       }
       const { creator, created } = saved;
+      creatorIdByChannel.set(channel.channel.id, creator.id);
       if (blocked.has(creator.id)) continue;
       if (created) createdCandidateIds.push(creator.id);
       freshCreators.push(creator);
@@ -316,6 +321,7 @@ export async function runMatchIcpChannels(processingJobId: string) {
           channel.contentCountries,
           channel.recentPublicVideos,
         );
+        creatorIdByChannel.set(channel.channel.id, saved.creator.id);
         if (saved.created) createdCandidateIds.push(saved.creator.id);
       } catch (error) {
         logger.warn("icp unread channel skipped", {
@@ -325,6 +331,20 @@ export async function runMatchIcpChannels(processingJobId: string) {
         });
       }
     }
+    /* Everything the search and the read already decided, written before the
+       domain gate: a run that keeps nothing still has to explain the 140. */
+    const gatedChannelIds = new Set(found.channels.map((row) => row.channel.id));
+    await recordMatchEvidence(
+      processingJobId,
+      [...found.evidence.entries()]
+        .filter(([channelId]) => !gatedChannelIds.has(channelId))
+        .map(([channelId, row]) => ({
+          channelId,
+          name: row.name,
+          kind: row.kind,
+          creatorId: creatorIdByChannel.get(channelId) ?? null,
+        })),
+    );
     const freshSelection = await selectCreatorsForIcp({
       brandName: brand.brandName,
       snapshot: brand.snapshot,
@@ -344,6 +364,17 @@ export async function runMatchIcpChannels(processingJobId: string) {
     const selectedFresh = freshSelection.creatorIds;
     const deepseekSelected = selectedFresh.length;
     const selectedSet = new Set(selectedFresh);
+    /* The domain gate is the last cut, and the one that decides 3 out of 140.
+       Every channel it saw is written with its verdict. */
+    await recordMatchEvidence(
+      processingJobId,
+      freshCreators.map((creator) => ({
+        channelId: creator.youtubeChannelId,
+        name: creator.channelName,
+        kind: selectedSet.has(creator.id) ? ("matched" as const) : ("not_domain_match" as const),
+        creatorId: creator.id,
+      })),
+    );
     const freshAudits = new Map(freshSelection.audits.map((audit) => [audit.classifier.creatorId, audit]));
     for (const creatorId of selectedFresh) {
       const audit = freshAudits.get(creatorId);
@@ -673,8 +704,53 @@ async function pruneUnusableMatches(brandIcpId: string) {
   }
 }
 
-function snapshotRequestId(snapshot: unknown) {
-  if (!snapshot || typeof snapshot !== "object") return "";
+/**
+ * Per-channel reasons for the job page. Without these the page could only say
+ * "3 matched, 140 inspected" — the six different reasons behind those 137 were
+ * counted in memory and thrown away, so nobody could tune the search.
+ *
+ * Capped and best effort: the run's matches are already stored, and a failed
+ * diagnostic write must not turn a completed match into a failed job.
+ */
+const EVIDENCE_ROW_CAP = 200;
+
+async function recordMatchEvidence(
+  jobId: string,
+  entries: Array<{
+    channelId: string;
+    name: string;
+    kind: MatchEvidence["kind"];
+    creatorId?: string | null;
+  }>,
+) {
+  if (entries.length === 0) return;
+  const rows = entries.slice(0, EVIDENCE_ROW_CAP).map((entry) => {
+    const view = matchEvidenceView(entry.kind);
+    return {
+      jobId,
+      externalKey: entry.channelId,
+      creatorId: entry.creatorId ?? null,
+      status: "COMPLETED" as const,
+      attempts: 1,
+      result: {
+        outcome: view.outcome,
+        reason: view.reason,
+        input: { channelName: entry.name },
+      } as Prisma.InputJsonValue,
+    };
+  });
+  try {
+    await prisma.jobItem.createMany({ data: rows, skipDuplicates: true });
+  } catch (error) {
+    logger.warn("icp match evidence skipped", {
+      jobId,
+      rows: rows.length,
+      message: error instanceof Error ? error.message.slice(0, 300) : "unknown",
+    });
+  }
+}
+
+function snapshotRequestId(snapshot: unknown) {  if (!snapshot || typeof snapshot !== "object") return "";
   const id = (snapshot as { requestId?: unknown }).requestId;
   return typeof id === "string" ? id : "";
 }
@@ -804,6 +880,11 @@ async function findAudienceChannels(
     recentPublicVideos: RecentPublicVideoEvidence[];
   }>();
   let inspected = 0;
+  /** One reason per channel, so the job page can say why 140 became 3. */
+  const evidence = new Map<string, MatchEvidence>();
+  const note = (id: string, name: string, kind: MatchEvidence["kind"]) => {
+    evidence.set(id, { name, kind });
+  };
   const filtered = {
     missingCountry: 0,
     outsideRegion: 0,
@@ -894,27 +975,33 @@ async function findAudienceChannels(
               ICP_MAX_SUBSCRIBERS,
             );
             const strict = declaredMatch && inBand;
-            if (skipChannelIds.has(channel.id)) continue;
-            if (strict) kept.set(channel.id, {
-              channel,
-              publishedAt: null,
-              averageViews: null,
-              publishesLongForm: null,
-              publishesShorts: null,
-              searchRegion: null,
-              languageSettled: false,
-              languageOk: false,
-              awaitContentCountry: false,
-              contentCountries: null,
-              textsReady: false,
-              recentPublicVideos: [],
-            });
-            else if (
+            if (skipChannelIds.has(channel.id)) {
+              note(channel.id, channel.title, "already_proposed");
+              continue;
+            }
+            if (strict) {
+              note(channel.id, channel.title, "in_band");
+              kept.set(channel.id, {
+                channel,
+                publishedAt: null,
+                averageViews: null,
+                publishesLongForm: null,
+                publishesShorts: null,
+                searchRegion: null,
+                languageSettled: false,
+                languageOk: false,
+                awaitContentCountry: false,
+                contentCountries: null,
+                textsReady: false,
+                recentPublicVideos: [],
+              });
+            } else if (
               inBand
               && !declaredMatch
               && unplaced.size < 12
               && !unplaced.has(channel.id)
             ) {
+              note(channel.id, channel.title, "in_band");
               unplaced.set(channel.id, {
                 channel,
                 publishedAt: null,
@@ -934,12 +1021,24 @@ async function findAudienceChannels(
                or not its country is readable. Invidious has no country field at
                all, so testing country first labelled every rejection "no
                country" — 72 of 120 hits, with zero reported as out of band. */
-            else if (channel.subscriberVisibility !== "PUBLIC" || channel.subscriberCount == null) filtered.hiddenSubscribers += 1;
-            else if ((channel.subscriberCount ?? 0) < ICP_MIN_SUBSCRIBERS) filtered.belowMinimum += 1;
-            else if ((channel.subscriberCount ?? 0) > ICP_MAX_SUBSCRIBERS) filtered.aboveMaximum += 1;
+            else if (channel.subscriberVisibility !== "PUBLIC" || channel.subscriberCount == null) {
+              filtered.hiddenSubscribers += 1;
+              note(channel.id, channel.title, "hidden_subscribers");
+            } else if ((channel.subscriberCount ?? 0) < ICP_MIN_SUBSCRIBERS) {
+              filtered.belowMinimum += 1;
+              note(channel.id, channel.title, "below_minimum");
+            } else if ((channel.subscriberCount ?? 0) > ICP_MAX_SUBSCRIBERS) {
+              filtered.aboveMaximum += 1;
+              note(channel.id, channel.title, "above_maximum");
+            }
             /* Country only rejects when a country was actually requested. */
-            else if (countries.length > 0 && !channel.country) filtered.missingCountry += 1;
-            else filtered.outsideRegion += 1;
+            else if (countries.length > 0 && !channel.country) {
+              filtered.missingCountry += 1;
+              note(channel.id, channel.title, "missing_country");
+            } else {
+              filtered.outsideRegion += 1;
+              note(channel.id, channel.title, "outside_region");
+            }
           }
           logger.info("icp channel filter", {
             regionCode: regionCode ?? null,
@@ -1088,20 +1187,31 @@ async function findAudienceChannels(
   /* Why a kept channel did not survive the read. Counted, because a silent
      `false` here is what made an empty match unreadable. */
   const missed = { inactive: 0, language: 0, country: 0 };
-  const matching = selected.filter((entry) => {
+  const matching: typeof selected = [];
+  for (const entry of selected) {
     if (!isRecentlyActive(entry.publishedAt)) {
       missed.inactive += 1;
-      return false;
+      note(entry.channel.id, entry.channel.title, "inactive");
+      continue;
     }
     if (!entry.languageOk) {
       missed.language += 1;
-      return false;
+      note(entry.channel.id, entry.channel.title, "language");
+      continue;
     }
-    if (!entry.awaitContentCountry || countries.length === 0) return true;
-    if (storedCountriesCover(entry.contentCountries, countries)) return true;
-    missed.country += 1;
-    return false;
-  });
+    if (entry.awaitContentCountry && countries.length > 0 && !storedCountriesCover(entry.contentCountries, countries)) {
+      missed.country += 1;
+      note(entry.channel.id, entry.channel.title, "country");
+      continue;
+    }
+    note(entry.channel.id, entry.channel.title, "in_band");
+    matching.push(entry);
+  }
+  /* A channel that could not be read at all is reported as that, not as the
+     inactivity its missing date produced. */
+  for (const entry of selected) {
+    if (!entry.textsReady) note(entry.channel.id, entry.channel.title, "unread");
+  }
   const matched = new Set(matching);
   return {
     channels: matching.slice(0, target),
@@ -1118,6 +1228,8 @@ async function findAudienceChannels(
     missed,
     /** Why a search hit never reached `kept`. Zero everywhere means nothing was read. */
     filtered,
+    /** One reason per inspected channel, for the job's record details. */
+    evidence,
   };
 }
 
