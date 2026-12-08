@@ -69,16 +69,18 @@ async function targets(): Promise<Target[]> {
       orderBy: { updatedAt: "desc" },
     }).then((rows) => rows.map((row) => ({ ...row, hasVector: true })));
   }
-  const ids = await prisma.$queryRaw<{ id: string }[]>`
-    SELECT id FROM "Creator"
+  const rows = await prisma.$queryRaw<{ id: string; hasVector: boolean }[]>`
+    SELECT id, embedding IS NOT NULL AS "hasVector"
+    FROM "Creator"
     WHERE embedding IS NULL
        OR "embeddingModel" IS DISTINCT FROM ${model}
        OR "embeddingHash" IS NULL
     ORDER BY "updatedAt" DESC
   `;
-  if (ids.length === 0) return [];
-  const wanted = ids.map((row) => row.id);
-  const rows = await prisma.creator.findMany({
+  if (rows.length === 0) return [];
+  const wanted = rows.map((row) => row.id);
+  const vectorById = new Map(rows.map((row) => [row.id, row.hasVector]));
+  const creators = await prisma.creator.findMany({
     where: { id: { in: wanted } },
     select: {
       id: true,
@@ -91,14 +93,20 @@ async function targets(): Promise<Target[]> {
     },
   });
   const order = new Map(wanted.map((id, index) => [id, index]));
-  return rows
-    .sort((left, right) => (order.get(left.id) ?? 0) - (order.get(right.id) ?? 0))
-    .map((row) => ({ ...row, hasVector: false }));
+  return creators
+    .sort((left, right) => (order.get(left.id) ?? -1) - (order.get(right.id) ?? -1))
+    .map((row) => ({ ...row, hasVector: vectorById.get(row.id) ?? false }));
 }
 
 function reasonFor(row: Target): string {
-  if (!row.hasVector) return row.embeddingModel ? `vector missing (${row.embeddingModel})` : "vector missing";
-  if (row.embeddingModel !== model) return `model ${row.embeddingModel ?? "none"} → ${model}`;
+  const stored = row.embeddingModel?.trim() || null;
+  /* A vector in another space is not a missing vector: the row is readable in
+     SQL and only the model column says why the reuse query skips it. Reporting
+     both as "missing" hid the one fact this backfill exists to fix. */
+  if (!row.hasVector) {
+    return stored ? `no vector stored (${stored})` : "no vector stored";
+  }
+  if (stored !== model) return `other model: ${stored ?? "none"} → ${model}`;
   return "forced by --rebuild";
 }
 
@@ -116,7 +124,7 @@ async function main() {
   }
   const reasons = new Map<string, number>();
   for (const row of creators) {
-    const reason = reasonFor(row).replace(/\(.*\)/, "(…)");
+    const reason = reasonFor(row);
     reasons.set(reason, (reasons.get(reason) ?? 0) + 1);
   }
   for (const [reason, count] of [...reasons.entries()].sort((left, right) => right[1] - left[1])) {
