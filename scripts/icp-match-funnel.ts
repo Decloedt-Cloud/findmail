@@ -12,6 +12,15 @@ import { isSpecificLanguageChoice, LANGUAGE_READ_VERSION } from "../lib/youtube/
  * Usage:
  *   npx tsx scripts/icp-match-funnel.ts
  *   npx tsx scripts/icp-match-funnel.ts --countries=FR,BE --languages=fr
+ *   npx tsx scripts/icp-match-funnel.ts --brand-icp=cmxevcx5a0004pp0j6t7n4q7h
+ *
+ * `--brand-icp` measures the one number a run never printed: how far the
+ * brand's own domain embedding is from the catalog it searched. `catalogWhere`
+ * drops every channel beyond `MAX_DOMAIN_DISTANCE` (0.6 cosine), so a brand
+ * whose nearest channel sits at 0.7 gets no catalog reuse at all — and the run
+ * then looks like a strict classifier when it is an unreachable threshold.
+ * That comparison only holds while the brand text and the channel vectors come
+ * from the same embedding model, so both are reported.
  *
  * A match run reports "3 matched, 140 inspected". Those two numbers cannot be
  * compared to the catalog: the 140 are one search's window, and every row
@@ -178,6 +187,111 @@ async function count(where: Prisma.Sql): Promise<number> {
   return Number(rows[0]?.count ?? 0);
 }
 
+/**
+ * How far this brand's domain text is from the catalog it would search.
+ *
+ * `MAX_DOMAIN_DISTANCE` is a hard cutoff inside the SQL, so a brand beyond it
+ * gets `status: "none"` and zero reuse — with no error anywhere. Measuring the
+ * distance distribution is the only way to separate "the classifier is too
+ * strict" from "the catalog was never reachable from this brand".
+ */
+async function brandDistance(brandIcpId: string, eligible: Prisma.Sql, model: string) {
+  const { readDomainProfile } = await import("../lib/icp/domain-types");
+  const { catalogQueryText } = await import("../lib/icp/reuse");
+  const { embedText } = await import("../lib/icp/embed");
+  const { MAX_DOMAIN_DISTANCE } = await import("../lib/icp/vector-search");
+
+  const row = await prisma.brandIcp.findUnique({
+    where: { id: brandIcpId },
+    select: { id: true, brandName: true, domainProfile: true, searchQueries: true, matchedChannelCount: true },
+  });
+  if (!row) {
+    console.log(`\n  --brand-icp ${brandIcpId}: no BrandIcp row with that id.`);
+    return;
+  }
+  const domain = readDomainProfile(row.domainProfile);
+  console.log(`\n  brand: ${row.brandName} — matched ${row.matchedChannelCount}, ${row.searchQueries.length} stored query/queries`);
+  if (row.searchQueries.length > 0) {
+    for (const query of row.searchQueries.slice(0, 8)) console.log(`    query: ${query}`);
+  }
+  if (!domain) {
+    console.log(
+      "  no readable domain profile on this row: the run had no advertiser domain, so the\n" +
+        "  vector path could not have been used at all. Check `domainProfile` / `domainInputHash`.",
+    );
+    return;
+  }
+  console.log(`  domain: ${domain.path} (${domain.label}) at confidence ${domain.confidence}`);
+
+  const text = catalogQueryText(domain);
+  const embedded = await embedText(text);
+  console.log(`  domain embedded with: ${embedded.model}`);
+  if (embedded.model !== model) {
+    console.log(
+      `  ⚠ the catalog vectors are ${model} and this text was embedded as ${embedded.model}: the two are not\n` +
+        "    comparable, so every distance below is meaningless. Fix the embedding provider before reading further.",
+    );
+    return;
+  }
+
+  const vector = `[${embedded.vector.map((value) => (Number.isFinite(value) ? value.toFixed(8) : "0")).join(",")}]`;
+  const stats = await prisma.$queryRaw<
+    {
+      total: number;
+      at: number;
+      min_d: number | null;
+      p10: number | null;
+      p50: number | null;
+    }[]
+  >(Prisma.sql`
+    WITH dist AS (
+      SELECT (c.embedding <=> CAST(${vector} AS vector)) AS d
+      FROM "Creator" c
+      WHERE ${eligible}
+    )
+    SELECT count(*)::int AS total,
+           count(*) FILTER (WHERE d <= ${MAX_DOMAIN_DISTANCE})::int AS at,
+           min(d)::float8 AS min_d,
+           percentile_cont(0.10) WITHIN GROUP (ORDER BY d)::float8 AS p10,
+           percentile_cont(0.50) WITHIN GROUP (ORDER BY d)::float8 AS p50
+    FROM dist
+  `);
+  const stat = stats[0];
+  if (!stat || stat.total === 0) {
+    console.log("  no eligible channel carries a comparable vector: nothing to measure.");
+    return;
+  }
+  console.log(
+    `\n  nearest eligible channel: ${stat.min_d?.toFixed(3)}   median: ${stat.p50?.toFixed(3)}` +
+      `   (cutoff ${MAX_DOMAIN_DISTANCE})`,
+  );
+  const band = await prisma.$queryRaw<{ d: number; within: number }[]>(Prisma.sql`
+    SELECT cutoff::float8 AS d, count(*) FILTER (WHERE dist.d <= cutoff)::int AS within
+    FROM (
+      SELECT (c.embedding <=> CAST(${vector} AS vector)) AS d
+      FROM "Creator" c
+      WHERE ${eligible}
+    ) dist
+    CROSS JOIN (VALUES (0.4), (0.5), (0.6), (0.7), (0.8), (0.9)) AS bounds(cutoff)
+    GROUP BY cutoff
+    ORDER BY cutoff
+  `);
+  for (const row of band) {
+    const mark = Math.abs(row.d - MAX_DOMAIN_DISTANCE) < 1e-9 ? "  ← current cutoff" : "";
+    console.log(`    ≤ ${row.d.toFixed(1)}  ${padLeft(row.within.toLocaleString("en-US"), 7)}${mark}`);
+  }
+  if (stat.at === 0) {
+    console.log(
+      "\n  ⚠ NOT ONE channel is under the cutoff. `catalogWhere` returns nothing, reuse is 0, and the run\n" +
+        "    falls back to the live YouTube search. This is the 140 — not the domain gate, not the classifier.",
+    );
+  } else if (stat.at < 50) {
+    console.log(
+      `\n  Only ${stat.at} channel(s) reach the vector path: the neighborhood is thinner than the cutoff allows.`,
+    );
+  }
+}
+
 function pad(value: string, width: number) {
   return value.length >= width ? value : value + " ".repeat(width - value.length);
 }
@@ -250,6 +364,17 @@ async function main() {
       `  ${modelLoss.toLocaleString("en-US")} channel(s) have a vector from another model: the reuse path cannot see them.` +
         " Run the backfill for the current model.",
     );
+  }
+
+  const brandIcpId = flag("brand-icp");
+  if (brandIcpId) {
+    if (!hasEmbedding) {
+      console.log("\n  --brand-icp ignored: there is no vector column to measure distances against.");
+    } else {
+      /* The last stage is the pool `catalogWhere` actually queries, so the
+         distribution is measured on the same rows the run would have seen. */
+      await brandDistance(brandIcpId, plan[plan.length - 1].sql, model);
+    }
   }
 }
 
