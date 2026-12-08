@@ -58,8 +58,8 @@ async function main() {
     if (error instanceof EmbeddingProviderError) {
       console.log(`\n  ✗ embedText() threw EmbeddingProviderError (as intended): ${error.detail}`);
       console.log(
-        "    A match run now FAILS here instead of silently searching with a hash vector that\n" +
-          "    cannot be compared to the catalog.",
+        "    A match run now skips the stored-channel stage and continues on the live search,\n" +
+          "    recording that the catalog was unavailable instead of returning a thin result silently.",
       );
       await reportStoredModels(null);
       return;

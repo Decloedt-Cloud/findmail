@@ -194,6 +194,18 @@ function channelTopicText(creator: {
   return [creator.channelName, creator.description, creator.keywords.join(" "), icp.join(" ")].filter(Boolean).join(" ");
 }
 
+export type ReuseResult = {
+  eligible: number;
+  linked: number;
+  /**
+   * Set when the catalog could not be searched at all, so this stage found
+   * nothing for a reason that has nothing to do with the site. The caller keeps
+   * going with the live search and must record this, otherwise a thin result
+   * reads as a thin catalog.
+   */
+  unavailable?: string;
+};
+
 export async function reuseStoredCreators(input: {
   brandIcpId: string;
   brandName: string;
@@ -214,7 +226,7 @@ export async function reuseStoredCreators(input: {
   settledLanguage?: boolean;
   /** False once a newer search owns this profile. Links are not written. */
   stillCurrent?: () => Promise<boolean>;
-}): Promise<{ eligible: number; linked: number }> {
+}): Promise<ReuseResult> {
   if (input.limit <= 0) return { eligible: 0, linked: 0 };
   const requested = input.countries?.length ? input.countries : null;
   const excluded = input.excludeCreatorIds?.filter(Boolean) ?? [];
@@ -271,16 +283,27 @@ export async function reuseStoredCreators(input: {
            here would answer with a few keyword matches for a catalog of
            thousands — the exact result that looks like a strict classifier. */
         throw new EmbeddingModelMismatchError(
-          "This match cannot run because the search index and the request were prepared with different models. Please try again later.",
+          "We couldn't search the stored channels because the search index is being updated.",
           `${nearest.foreign} stored vector(s) belong to another model than ${embedded.model}`,
         );
       }
     } catch (error) {
-      /* A pgvector failure is recoverable (the scan below is a real fallback).
-         An embedding failure is not: without a comparable vector the scan
-         reports a handful of matches for a catalog of thousands, and the run
-         looks strict when it is broken. Those must fail the job. */
-      if (error instanceof EmbeddingProviderError || error instanceof EmbeddingModelMismatchError) throw error;
+      if (error instanceof EmbeddingProviderError || error instanceof EmbeddingModelMismatchError) {
+        /* The catalog cannot be compared with this request: the provider is
+           down, or its vectors live in another space. The keyword scan is not a
+           substitute — it answers with a handful of channels out of thousands,
+           which reads as a strict classifier with no cause shown. The live
+           search is the honest path, and returning lets the caller record why
+           this stage was skipped. */
+        logger.error("icp catalog reuse skipped", {
+          brandIcpId: input.brandIcpId,
+          reason: error.detail,
+        });
+        const linked = await prisma.icpChannelMatch.count({ where: { brandIcpId: input.brandIcpId } });
+        return { eligible: 0, linked, unavailable: error.message };
+      }
+      /* A pgvector failure is recoverable: the rows are readable in SQL, so the
+         scan below is a real fallback and behaviour stays as it was. */
       logger.warn("icp vector search unavailable", {
         message: error instanceof Error ? error.message.slice(0, 300) : "unknown",
       });

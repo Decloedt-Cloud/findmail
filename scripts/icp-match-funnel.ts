@@ -231,8 +231,8 @@ async function brandDistance(brandIcpId: string, eligible: Prisma.Sql, model: st
     if (error instanceof EmbeddingProviderError) {
       console.log(
         `\n  ✗ the brand domain could not be embedded: ${error.detail}\n` +
-          "    The query vector is therefore unavailable, and a match run would have failed here\n" +
-          "    instead of silently falling back to a keyword scan (EmbeddingProviderError).",
+          "    The query vector is therefore unavailable. A match run would skip the stored-channel\n" +
+          "    stage, continue on the live search, and record that the catalog was unavailable.",
       );
       return;
     }

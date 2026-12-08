@@ -88,7 +88,7 @@ describe("embedTexts when the provider is configured", () => {
     await expect(embedTexts(["artificial intelligence"])).rejects.toBeInstanceOf(EmbeddingProviderError);
   });
 
-  it("keeps the provider's detail on the error, and a readable message for the job screen", async () => {
+  it("keeps the provider's detail on the error, and human copy for the operator", async () => {
     configure();
     vi.stubGlobal(
       "fetch",
@@ -99,8 +99,9 @@ describe("embedTexts when the provider is configured", () => {
     const providerError = error as EmbeddingProviderError;
     expect(providerError.detail).toContain("429");
     expect(providerError.detail).toContain("daily free allocation");
+    /* The message is shown to a person: no status code, no provider jargon. */
     expect(providerError.message).not.toContain("429");
-    expect(providerError.message).toContain("Please try again later");
+    expect(providerError.message).toContain("We couldn't search the stored channels");
   });
 
   it("accepts a healthy response", async () => {

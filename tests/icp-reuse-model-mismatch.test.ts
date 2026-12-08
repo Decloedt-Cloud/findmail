@@ -64,32 +64,36 @@ describe("reuseStoredCreators when the catalog cannot be compared", () => {
     mocks.count.mockResolvedValue(0);
   });
 
-  it("fails instead of scanning when the stored vectors use another model", async () => {
+  it("skips the stage and reports why, instead of scanning stored channels", async () => {
     /* The container lost its Cloudflare variables while the catalog is BGE.
        Scanning here answers with a few keyword matches for a catalog of
-       thousands — the result that looks like a strict classifier. */
+       thousands — the result that looks like a strict classifier. The live
+       search is the honest path, and the caller is told the stage was skipped. */
     mocks.nearest.mockResolvedValue({ status: "model-mismatch", foreign: 12961 });
 
-    await expect(reuseStoredCreators(input())).rejects.toBeInstanceOf(EmbeddingModelMismatchError);
+    const result = await reuseStoredCreators(input());
+
+    expect(result.unavailable).toContain("We couldn't search the stored channels");
+    expect(result.eligible).toBe(0);
     expect(mocks.findMany).not.toHaveBeenCalled();
     expect(mocks.select).not.toHaveBeenCalled();
   });
 
-  it("keeps a readable message for the job screen and the count in the detail", async () => {
+  it("keeps the technical cause out of the message and in the logs only", async () => {
     mocks.nearest.mockResolvedValue({ status: "model-mismatch", foreign: 12961 });
 
-    const error = await reuseStoredCreators(input()).catch((thrown: unknown) => thrown);
-    expect(error).toBeInstanceOf(EmbeddingModelMismatchError);
-    const mismatch = error as EmbeddingModelMismatchError;
-    expect(mismatch.message).toContain("Please try again later");
-    expect(mismatch.message).not.toContain("12961");
-    expect(mismatch.detail).toContain("12961");
+    const result = await reuseStoredCreators(input());
+
+    expect(result.unavailable).not.toContain("12961");
+    expect(result.unavailable).not.toContain("vector");
   });
 
-  it("lets a provider failure reach the job instead of turning it into a scan", async () => {
+  it("degrades on a provider failure without failing the run", async () => {
     mocks.embedText.mockRejectedValue(new EmbeddingProviderError("provider down", "HTTP 429"));
 
-    await expect(reuseStoredCreators(input())).rejects.toBeInstanceOf(EmbeddingProviderError);
+    const result = await reuseStoredCreators(input());
+
+    expect(result.unavailable).toContain("We couldn't search the stored channels");
     expect(mocks.findMany).not.toHaveBeenCalled();
   });
 
@@ -98,7 +102,34 @@ describe("reuseStoredCreators when the catalog cannot be compared", () => {
        a real fallback and behaviour must not change for it. */
     mocks.nearest.mockResolvedValue({ status: "unavailable" });
 
-    await reuseStoredCreators(input());
+    const result = await reuseStoredCreators(input());
+
+    expect(result.unavailable).toBeUndefined();
     expect(mocks.findMany).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses the vector path when the catalog is comparable", async () => {
+    mocks.embedText.mockResolvedValue({
+      model: "@cf/baai/bge-base-en-v1.5",
+      vector: new Array(768).fill(0.1),
+    });
+    mocks.nearest.mockResolvedValue({ status: "hits", ids: ["c1"], farthest: 0.42 });
+    mocks.findMany.mockResolvedValue([
+      { id: "c1", channelName: "AI Weekly", description: null, keywords: [], channelIcp: null, channelDomain: null, recentPublicVideos: [] },
+    ]);
+    mocks.select.mockResolvedValue({ creatorIds: ["c1"], audits: [], classifiedIds: ["c1"] });
+
+    const result = await reuseStoredCreators(input());
+
+    expect(result.unavailable).toBeUndefined();
+    expect(mocks.select).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("EmbeddingModelMismatchError", () => {
+  it("separates the user-facing message from the operator detail", () => {
+    const error = new EmbeddingModelMismatchError("We couldn't search the stored channels.", "12961 vectors differ");
+    expect(error.message).toBe("We couldn't search the stored channels.");
+    expect(error.detail).toContain("12961");
   });
 });
