@@ -212,6 +212,17 @@ export async function runMatchIcpChannels(processingJobId: string) {
       dropped: [],
       inspected: 0,
       quotaStopped: false,
+      kept: 0,
+      read: 0,
+      readBudgetSpent: false,
+      missed: { inactive: 0, language: 0, country: 0 },
+      filtered: {
+        missingCountry: 0,
+        outsideRegion: 0,
+        hiddenSubscribers: 0,
+        belowMinimum: 0,
+        aboveMaximum: 0,
+      },
     };
     if (remaining > 0) {
       if (!(await stillCurrent())) {
@@ -249,9 +260,7 @@ export async function runMatchIcpChannels(processingJobId: string) {
         brandId: brand.id,
         processingJobId,
         inspected: found.inspected,
-        note: countries.length
-          ? "No public YouTube channel was found in the requested countries for this ICP."
-          : "No public channel between 5,000 and 1,000,000 subscribers was found for this ICP.",
+        note: emptyMatchNote(found, countries),
       });
       return;
     }
@@ -450,6 +459,48 @@ async function finishCancelledMatch(brandId: string, processingJobId: string) {
     where: { id: processingJobId, status: { in: ["QUEUED", "RUNNING"] } },
     data: { status: "CANCELLED", cancelRequested: true, completedAt: new Date() },
   });
+}
+
+/**
+ * Why an empty match is empty, in the words of the funnel that produced it.
+ *
+ * The screen used to show one fixed sentence — "no public channel between
+ * 5,000 and 1,000,000 subscribers" — whatever the search did. That sentence is
+ * true of two very different runs: one where the band rejected every hit, and
+ * one where the band let them through and the per-channel reads (activity,
+ * language) dropped them. The first repair is widening the search; the second
+ * is reading the channels. A job that cannot tell them apart sends the reader
+ * down the wrong path, so the counters are spelled out here.
+ */
+function emptyMatchNote(
+  found: Awaited<ReturnType<typeof findAudienceChannels>>,
+  countries: string[],
+) {
+  const where = countries.length ? ` in ${countries.join(", ")}` : "";
+  if (found.kept === 0) {
+    const filtered = found.filtered;
+    const parts = [
+      filtered.hiddenSubscribers ? `${filtered.hiddenSubscribers} with a hidden subscriber count` : "",
+      filtered.belowMinimum ? `${filtered.belowMinimum} under ${ICP_MIN_SUBSCRIBERS}` : "",
+      filtered.aboveMaximum ? `${filtered.aboveMaximum} over ${ICP_MAX_SUBSCRIBERS}` : "",
+      filtered.missingCountry ? `${filtered.missingCountry} with no readable country` : "",
+      filtered.outsideRegion ? `${filtered.outsideRegion} outside the requested countries` : "",
+    ].filter(Boolean);
+    return [
+      `${found.inspected} search result(s)${where} inspected; none is a public channel between ${ICP_MIN_SUBSCRIBERS} and ${ICP_MAX_SUBSCRIBERS} subscribers.`,
+      parts.length ? `Left out: ${parts.join(", ")}.` : "",
+    ].filter(Boolean).join(" ");
+  }
+  return [
+    `${found.kept} channel(s)${where} were inside the subscriber band; none passed the activity and language check.`,
+    found.readBudgetSpent
+      ? `The channel read ran out of time after ${found.read} of them.`
+      : "",
+    found.missed.inactive ? `${found.missed.inactive} had no readable recent upload.` : "",
+    found.missed.language ? `${found.missed.language} did not read as the requested language.` : "",
+    found.missed.country ? `${found.missed.country} could not be placed in the requested countries.` : "",
+    found.unread.length ? `${found.unread.length} could not be read.` : "",
+  ].filter(Boolean).join(" ");
 }
 
 /** Empty match is a finished search, not a failed job. A new search needs a
@@ -657,6 +708,29 @@ const UPLOAD_SAMPLE = 200;
 /** Live Invidious/YouTube fill after the catalog. Beyond this the match finishes with what it has. */
 const LIVE_SEARCH_BUDGET_MS = 90 * 1000;
 
+/**
+ * Budget for reading the channels the search kept: one uploads page each, then
+ * the comments that carry the language signal.
+ *
+ * Separate from the search budget on purpose. One shared deadline made the read
+ * inherit whatever the search left, and the search alone can spend the whole
+ * 90 s — the logs show six pages over 86 s. With the budget already gone at the
+ * first read, the uploads loop broke before fetching anything, no channel got a
+ * publication date, and the activity filter then rejected every channel the band
+ * had kept: an empty match that reads like "nothing in the band" while dozens
+ * were in it.
+ */
+const LIVE_READ_BUDGET_BASE_MS = 30 * 1000;
+const LIVE_READ_BUDGET_PER_CHANNEL_MS = 3 * 1000;
+const LIVE_READ_BUDGET_MAX_MS = 5 * 60 * 1000;
+
+function readBudgetMs(channels: number) {
+  return Math.min(
+    LIVE_READ_BUDGET_MAX_MS,
+    LIVE_READ_BUDGET_BASE_MS + LIVE_READ_BUDGET_PER_CHANNEL_MS * channels,
+  );
+}
+
 async function openMatchClient(readCountry = true) {
   if ((await readCatalogSource()) === "invidious") {
     const origin = invidiousInstance(process.env.INVIDIOUS_INSTANCE);
@@ -856,11 +930,16 @@ async function findAudienceChannels(
                 recentPublicVideos: [],
               });
             }
-            else if (!channel.country) filtered.missingCountry += 1;
-            else if (!declaredMatch) filtered.outsideRegion += 1;
+            /* The band first: a channel outside it is out for that reason whether
+               or not its country is readable. Invidious has no country field at
+               all, so testing country first labelled every rejection "no
+               country" — 72 of 120 hits, with zero reported as out of band. */
             else if (channel.subscriberVisibility !== "PUBLIC" || channel.subscriberCount == null) filtered.hiddenSubscribers += 1;
             else if ((channel.subscriberCount ?? 0) < ICP_MIN_SUBSCRIBERS) filtered.belowMinimum += 1;
-            else filtered.aboveMaximum += 1;
+            else if ((channel.subscriberCount ?? 0) > ICP_MAX_SUBSCRIBERS) filtered.aboveMaximum += 1;
+            /* Country only rejects when a country was actually requested. */
+            else if (countries.length > 0 && !channel.country) filtered.missingCountry += 1;
+            else filtered.outsideRegion += 1;
           }
           logger.info("icp channel filter", {
             regionCode: regionCode ?? null,
@@ -876,9 +955,22 @@ async function findAudienceChannels(
   }
   const pool = isSpecificLanguageChoice(languages) ? target * 2 : target;
   const selected = [...[...kept.values()].slice(0, pool), ...unplaced.values()];
+  /* The read phase gets its own clock. `liveOver` belongs to the search, and a
+     search that used its whole budget must not cancel the reads: the activity
+     and language filters depend on them, so cancelling them rejects everything. */
+  const readDeadline = Date.now() + readBudgetMs(selected.length);
+  let readBudgetSpent = false;
   const uploadIds = new Map<string, string[]>();
+  const readOver = () => {
+    if (Date.now() < readDeadline) return false;
+    if (!readBudgetSpent) {
+      readBudgetSpent = true;
+      logger.warn("icp live read budget spent", { selected: selected.length, read: uploadIds.size });
+    }
+    return true;
+  };
   for (const entry of selected) {
-    if (quotaStopped || liveOver()) break;
+    if (quotaStopped || readOver()) break;
     await stop();
     const playlistId = entry.channel.uploadsPlaylistId;
     if (!playlistId) continue;
@@ -905,7 +997,7 @@ async function findAudienceChannels(
   const videoIds = [...new Set([...uploadIds.values()].flat())];
   try {
     for (let index = 0; index < videoIds.length; index += 50) {
-      if (quotaStopped || liveOver()) break;
+      if (quotaStopped || readOver()) break;
       await stop();
       const batch = await searchClient.listVideos(videoIds.slice(index, index + 50));
       for (const video of batch) details.set(video.id, video);
@@ -993,11 +1085,22 @@ async function findAudienceChannels(
     if (!textsReady) continue;
     entry.languageOk = !isSpecificLanguageChoice(languages) || storedLanguageCovers(spoken, languages);
   }
+  /* Why a kept channel did not survive the read. Counted, because a silent
+     `false` here is what made an empty match unreadable. */
+  const missed = { inactive: 0, language: 0, country: 0 };
   const matching = selected.filter((entry) => {
-    if (!isRecentlyActive(entry.publishedAt)) return false;
-    if (!entry.languageOk) return false;
+    if (!isRecentlyActive(entry.publishedAt)) {
+      missed.inactive += 1;
+      return false;
+    }
+    if (!entry.languageOk) {
+      missed.language += 1;
+      return false;
+    }
     if (!entry.awaitContentCountry || countries.length === 0) return true;
-    return storedCountriesCover(entry.contentCountries, countries);
+    if (storedCountriesCover(entry.contentCountries, countries)) return true;
+    missed.country += 1;
+    return false;
   });
   const matched = new Set(matching);
   return {
@@ -1006,6 +1109,15 @@ async function findAudienceChannels(
     dropped: selected.filter((entry) => entry.textsReady && entry.languageSettled && !matched.has(entry)),
     inspected,
     quotaStopped,
+    /** Channels the subscriber band let through, before the per-channel reads. */
+    kept: kept.size,
+    /** How many of them were actually read, and whether the read ran out of time. */
+    read: uploadIds.size,
+    readBudgetSpent,
+    /** Why a read channel was rejected, one reason per channel. */
+    missed,
+    /** Why a search hit never reached `kept`. Zero everywhere means nothing was read. */
+    filtered,
   };
 }
 
