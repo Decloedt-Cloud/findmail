@@ -4,7 +4,6 @@ import { resolveHarvestCountry } from "@/lib/creators/harvest-country";
 import { hasUsableContact, probeContact } from "@/lib/creators/contact-probe";
 import { prisma } from "@/lib/db";
 import { ICP_MAX_SUBSCRIBERS, ICP_MIN_SUBSCRIBERS } from "@/lib/icp/audience";
-import { publishedAfterIso } from "@/lib/icp/queries";
 import { JobCancelled, isCancelled, markRunning, throwIfCancelled } from "@/lib/jobs/progress";
 import { enqueueProcessingJob, removeQueuedBullJob } from "@/lib/jobs/queue";
 import { namedHarvestSlice, selectHarvestTarget, SLICE_COUNTRIES, type HarvestHistoryEntry } from "@/lib/jobs/harvest-slice";
@@ -438,7 +437,20 @@ export async function runHarvestIcp(jobId: string) {
     const passes = harvestSearchPasses();
     const terms = searchTerms(domain.query, country);
     const language = searchLanguage(country);
-    const publishedAfter = publishedAfterIso();
+    /* No `publishedAfter` here, deliberately.
+       `publishedAfterIso` is the Discover window: it answers "what is worth
+       showing now". Reusing it in the harvest made it filter the *search hits*
+       instead, and Invidious ignores the date on its side, so the filter ran in
+       `mapSearchHit` — twenty rows arrived and three survived. A measured slice
+       spent thirteen calls, saw 39 videos, and stopped itself as dry; the six
+       `missingCountry` and six `outOfBand` were all it ever got to look at.
+       It also answered the wrong question: it dates a *video*, so a channel that
+       published yesterday was dropped when the row the search returned was eight
+       months old. The activity bar belongs to `qualifiesForStorage` /
+       `isRecentlyActive`, which read the channel's own latest upload (six months,
+       `ACTIVE_WINDOW_MONTHS`) and are the single source for both storage and
+       matching. Searching the whole back catalogue and letting the channel read
+       decide is the version that cannot disagree with the catalog. */
     const searches = harvestSearchPlan(terms, passes, payload.pages);
     /* Terms whose regional search answered with almost nothing. */
     const starved = new Set<string>();
@@ -462,7 +474,6 @@ export async function runHarvestIcp(jobId: string) {
           order: search.pass.order,
           regionCode,
           relevanceLanguage: language,
-          publishedAfter: search.pass.type === "video" ? publishedAfter : undefined,
           maxResults: 50,
           pageToken: pageTokens.get(key),
         });
