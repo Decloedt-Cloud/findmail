@@ -177,10 +177,10 @@ function domainReplyRow(value: unknown): { path?: unknown; label?: unknown; evid
 /**
  * The ways a reply can be unreadable, named one by one.
  *
- * All four used to read "the reply was not JSON", which is how a reply cut off by
- * the output ceiling got mistaken for a parser bug. These are diagnostics, not
- * copy: `UNREADABLE_REPLY_REASONS` decides the retry, and the log prints the one
- * that happened.
+ * Every one of them used to read "the reply was not JSON", which is how a reply
+ * cut off by the output ceiling got mistaken for a parser bug. These are
+ * diagnostics, not copy: `UNREADABLE_REPLY_REASONS` decides the retry, and the log
+ * prints the one that happened.
  */
 export const UNREADABLE_REPLY_REASONS = [
   "the reply contained no JSON object",
