@@ -132,6 +132,9 @@ async function main() {
         description: creator.description,
         channelUrl: creator.channelUrl,
         existingWebsite: creator.officialWebsiteUrl,
+        /* Without the name the ownership check cannot fire, and an address
+           harvested from a venue's page about the creator stays `HIGH`. */
+        channelName: creator.channelName,
       });
       await applyEmailOutcome(creator.id, outcome.website, outcome.emails, outcome.socials);
 

@@ -103,6 +103,7 @@ async function main() {
       outcome = await probeContact({
         description: description || null,
         channelUrl: `https://www.youtube.com/channel/${channel.id}`,
+        channelName: channel.title,
         links,
       });
     } catch (error) {
