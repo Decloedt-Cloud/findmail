@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { matchEvidenceView, MATCH_EVIDENCE_BAND } from "@/lib/icp/match-evidence";
 import { describeJobItem } from "@/lib/jobs/item-outcome";
+import { ACTIVE_WINDOW_LABEL } from "@/lib/youtube/qualify";
 
 describe("matchEvidenceView", () => {
   it("marks a matched channel green and names the gate", () => {
@@ -18,6 +19,13 @@ describe("matchEvidenceView", () => {
   it("never reports an unreadable channel as inactive", () => {
     expect(matchEvidenceView("unread").outcome).toBe("Could not read");
     expect(matchEvidenceView("inactive").outcome).toBe("Inactive");
+  });
+
+  it("names the activity window it actually applied", () => {
+    /* The number used to be typed into the sentence. A window of six months with
+       copy that says three makes the job page accuse a channel wrongly. */
+    expect(matchEvidenceView("inactive").reason).toBe(`No public upload in the last ${ACTIVE_WINDOW_LABEL}.`);
+    expect(ACTIVE_WINDOW_LABEL).toBe("6 months");
   });
 
   it("gives every kind an outcome and a reason", () => {

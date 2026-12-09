@@ -1,7 +1,17 @@
 import type { SubscriberVisibility } from "@/lib/youtube/client";
 
-/** Latest public upload must fall inside this window. */
-export const ACTIVE_WINDOW_MONTHS = 3;
+/**
+ * Latest public upload must fall inside this window.
+ *
+ * Six months. A channel that paused for a quarter and came back was being
+ * dropped, and the same constant decides both whether a channel is worth storing
+ * (`qualifiesForStorage`) and whether it can be proposed (`catalogWhere`), so the
+ * two answers cannot disagree.
+ */
+export const ACTIVE_WINDOW_MONTHS = 6;
+
+/** The window in words. A label or an error reads this, so neither can drift. */
+export const ACTIVE_WINDOW_LABEL = `${ACTIVE_WINDOW_MONTHS} months`;
 
 /** Recheck a stored channel once its last video is this close to the activity window. */
 export const RECHECK_MARGIN_DAYS = 14;
@@ -24,7 +34,7 @@ export function activityRecheckBefore(now = new Date()) {
   return cutoff;
 }
 
-/** A recent video can wait. A missing date, or one near the three-month line, is read again. */
+/** A recent video can wait. A missing date, or one near the window's edge, is read again. */
 export function needsActivityRecheck(lastActiveAt: Date | null | undefined, now = new Date()) {
   if (!lastActiveAt || Number.isNaN(lastActiveAt.getTime())) return true;
   return lastActiveAt.getTime() < activityRecheckBefore(now).getTime();

@@ -1,4 +1,5 @@
 import { ICP_MAX_SUBSCRIBERS, ICP_MIN_SUBSCRIBERS } from "@/lib/icp/audience";
+import { ACTIVE_WINDOW_LABEL } from "@/lib/youtube/qualify";
 
 /**
  * Why one channel did or did not become a match.
@@ -48,7 +49,7 @@ export function matchEvidenceView(kind: MatchEvidenceKind): MatchEvidenceView {
     case "unread":
       return { outcome: "Could not read", reason: "The channel read did not finish, so activity and language are unknown.", tone: "amber" };
     case "inactive":
-      return { outcome: "Inactive", reason: "No public upload in the last 3 months.", tone: "amber" };
+      return { outcome: "Inactive", reason: `No public upload in the last ${ACTIVE_WINDOW_LABEL}.`, tone: "amber" };
     case "language":
       return { outcome: "Other language", reason: "The channel's texts did not read as the requested language.", tone: "amber" };
     case "country":

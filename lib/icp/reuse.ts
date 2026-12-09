@@ -308,7 +308,17 @@ export async function reuseStoredCreators(input: {
       }
     }
   }
-  if (mode === "domain") {
+  /* The catalog answers two different questions, and they are not alternatives:
+     the vector asks "who reads like this brief", the stored taxonomy asks "who is
+     already classified in this branch". Taking the vector alone dropped a
+     151-channel branch — 100 of them active — because the embedding index returned
+     24 rows, and the classified channels were never read. The distance is a guess;
+     `channelDomain` is the classifier's own verdict. So both run, and the
+     classified branch leads.
+     `scan` stays exclusive: it is the last resort when neither meaning-based path
+     is available, and its word overlap must not be mixed into a real answer. */
+  let domainPool = 0;
+  if (mode !== "scan") {
     /* Already classified in this domain, straight from the stored taxonomy — no
        embedding, no model call downstream for the confident ones. */
     const ids = await storedDomainCreatorIds({
@@ -319,13 +329,16 @@ export async function reuseStoredCreators(input: {
       excludeCreatorIds: excluded,
       limit: DOMAIN_NEIGHBORHOOD,
     });
+    domainPool = ids.length;
     if (ids.length > 0) {
       const rows = await prisma.creator.findMany({
         where: { id: { in: ids } },
         select: creatorSelect,
       });
       const order = new Map(ids.map((id, index) => [id, index]));
-      candidates = rows.sort((left, right) => (order.get(left.id) ?? 0) - (order.get(right.id) ?? 0));
+      const classified = rows.sort((left, right) => (order.get(left.id) ?? 0) - (order.get(right.id) ?? 0));
+      const seen = new Set(classified.map((creator) => creator.id));
+      candidates = [...classified, ...candidates.filter((creator) => !seen.has(creator.id))];
     }
   }
   if (mode === "scan") {
@@ -366,6 +379,7 @@ export async function reuseStoredCreators(input: {
       brandIcpId: input.brandIcpId,
       mode,
       pool: candidates.length,
+      poolDomain: domainPool,
       farthest,
       eligible: matched.length,
       sent: 0,
@@ -407,6 +421,7 @@ export async function reuseStoredCreators(input: {
       brandIcpId: input.brandIcpId,
       mode,
       pool: candidates.length,
+      poolDomain: domainPool,
       farthest,
       eligible: matched.length,
       sent: domainCandidates.length,
@@ -430,6 +445,7 @@ export async function reuseStoredCreators(input: {
     brandIcpId: input.brandIcpId,
     mode,
     pool: candidates.length,
+    poolDomain: domainPool,
     farthest,
     eligible: matched.length,
     sent: domainCandidates.length,

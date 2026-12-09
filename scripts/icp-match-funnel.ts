@@ -3,7 +3,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "../lib/db";
 import { ICP_MAX_SUBSCRIBERS, ICP_MIN_SUBSCRIBERS } from "../lib/icp/audience";
 import { preferredEmbedModel } from "../lib/icp/embed";
-import { activeSince } from "../lib/youtube/qualify";
+import { ACTIVE_WINDOW_LABEL, activeSince } from "../lib/youtube/qualify";
 import { isSpecificLanguageChoice, LANGUAGE_READ_VERSION } from "../lib/youtube/spoken-language";
 
 /**
@@ -142,7 +142,7 @@ function stages(model: string, hasEmbedding: boolean): Stage[] {
     { label: "channel ICP", sql: withIcp, note: "channelIcp was written" },
     { label: "usable contact", sql: withContact, note: "email / Instagram / X / TikTok" },
     {
-      label: "active 3 months",
+      label: `active ${ACTIVE_WINDOW_LABEL}`,
       sql: active,
       note: `lastActiveAt >= ${activeSince().toISOString().slice(0, 10)}`,
     },

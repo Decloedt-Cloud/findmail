@@ -31,8 +31,9 @@ FROM "Creator"
 WHERE hidden = false;
 
 -- 3. The intersection the domain fallback actually queries: domain defined,
---    ICP defined, and recent activity (3 months) — otherwise `catalogWhere`
---    filters it out.
+--    ICP defined, and recent activity (6 months, `ACTIVE_WINDOW_MONTHS`) —
+--    otherwise `catalogWhere` filters it out. Keep this in step with that
+--    constant; SQL cannot read it.
 SELECT count(*) AS domain_fallback_pool
 FROM "Creator" c
 WHERE c.hidden = false
@@ -41,7 +42,7 @@ WHERE c.hidden = false
   AND c."subscriberCount" <= 1000000
   AND c."channelIcp" IS NOT NULL
   AND c."channelDomain" IS NOT NULL
-  AND c."lastActiveAt" >= now() - interval '3 months';
+  AND c."lastActiveAt" >= now() - interval '6 months';
 
 -- 4. Domain coverage by top-level branch. A branch with no channels cannot be
 --    answered from the catalog at all.

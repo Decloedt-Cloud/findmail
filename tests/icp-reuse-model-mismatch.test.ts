@@ -146,20 +146,92 @@ describe("reuseStoredCreators when the catalog cannot be compared", () => {
     expect(mocks.findMany.mock.calls[0][0].where.subscriberVisibility).toBe("PUBLIC");
   });
 
-  it("uses the vector path when the catalog is comparable", async () => {
+  it("reads the stored branch as well as the vector instead of choosing one", async () => {
+    /* The production case: the embedding index returned a small pool and the
+       151-channel classified branch was never read, because the domain question
+       ran only when the vector path failed. The distance is a guess;
+       `channelDomain` is the classifier's own verdict. So both run, the
+       classified rows lead, and duplicates collapse. */
     mocks.embedText.mockResolvedValue({
       model: "@cf/baai/bge-base-en-v1.5",
       vector: new Array(768).fill(0.1),
     });
-    mocks.nearest.mockResolvedValue({ status: "hits", ids: ["c1"], farthest: 0.42 });
+    mocks.nearest.mockResolvedValue({ status: "hits", ids: ["c9"], farthest: 0.42 });
+    mocks.storedDomain.mockResolvedValue(["c1", "c2"]);
+    const row = (id: string) => ({
+      id,
+      channelName: id,
+      description: null,
+      keywords: [],
+      channelIcp: null,
+      channelDomain: null,
+      recentPublicVideos: [],
+    });
+    mocks.findMany
+      .mockResolvedValueOnce([row("c9")])
+      .mockResolvedValueOnce([row("c1"), row("c2")]);
+    mocks.select.mockResolvedValue({ creatorIds: ["c1"], audits: [], classifiedIds: ["c1"] });
+
+    await reuseStoredCreators(input());
+
+    expect(mocks.storedDomain).toHaveBeenCalledTimes(1);
+    const sent = (mocks.select.mock.calls[0][0] as { candidates: { id: string }[] }).candidates;
+    expect(sent.map((candidate) => candidate.id)).toEqual(["c1", "c2", "c9"]);
+  });
+
+  it("drops a channel both paths returned, keeping the classified copy", async () => {
+    mocks.embedText.mockResolvedValue({
+      model: "@cf/baai/bge-base-en-v1.5",
+      vector: new Array(768).fill(0.1),
+    });
+    mocks.nearest.mockResolvedValue({ status: "hits", ids: ["c1", "c9"], farthest: 0.42 });
+    mocks.storedDomain.mockResolvedValue(["c1"]);
+    const row = (id: string) => ({
+      id,
+      channelName: id,
+      description: null,
+      keywords: [],
+      channelIcp: null,
+      channelDomain: null,
+      recentPublicVideos: [],
+    });
+    mocks.findMany
+      .mockResolvedValueOnce([row("c1"), row("c9")])
+      .mockResolvedValueOnce([row("c1")]);
+    mocks.select.mockResolvedValue({ creatorIds: [], audits: [], classifiedIds: [] });
+
+    await reuseStoredCreators(input());
+
+    const sent = (mocks.select.mock.calls[0][0] as { candidates: { id: string }[] }).candidates;
+    expect(sent.map((candidate) => candidate.id)).toEqual(["c1", "c9"]);
+  });
+
+  it("still reads the stored branch when the vector index has no neighbour", async () => {
+    /* `status: "none"` used to leave the run with no candidate at all: the scan is
+       skipped for a comparable catalog, and the domain branch was never asked. */
+    mocks.embedText.mockResolvedValue({
+      model: "@cf/baai/bge-base-en-v1.5",
+      vector: new Array(768).fill(0.1),
+    });
+    mocks.nearest.mockResolvedValue({ status: "none" });
+    mocks.storedDomain.mockResolvedValue(["c1"]);
     mocks.findMany.mockResolvedValue([
-      { id: "c1", channelName: "AI Weekly", description: null, keywords: [], channelIcp: null, channelDomain: null, recentPublicVideos: [] },
+      {
+        id: "c1",
+        channelName: "Classified channel",
+        description: null,
+        keywords: [],
+        channelIcp: null,
+        channelDomain: null,
+        recentPublicVideos: [],
+      },
     ]);
     mocks.select.mockResolvedValue({ creatorIds: ["c1"], audits: [], classifiedIds: ["c1"] });
 
     await reuseStoredCreators(input());
 
-    expect(mocks.storedDomain).not.toHaveBeenCalled();
-    expect(mocks.select).toHaveBeenCalledTimes(1);
+    expect(mocks.storedDomain).toHaveBeenCalledTimes(1);
+    const sent = (mocks.select.mock.calls[0][0] as { candidates: { id: string }[] }).candidates;
+    expect(sent.map((candidate) => candidate.id)).toEqual(["c1"]);
   });
 });
