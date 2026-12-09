@@ -12,6 +12,10 @@
  *   - `lib/jobs/hf-ingest.ts` writes them to the `ProcessingJob` row and honours
  *     cancellation between candidates.
  *
+ * Every candidate that settles is reported on its own (`onCandidateDone`), with
+ * the bucket it fell into. The job persists that verdict per channel, so a run
+ * killed by a redeploy resumes instead of browsing the same rejections again.
+ *
  * Nothing here reads `process.argv` or the database schema: it enriches a list
  * and returns what happened.
  */
@@ -43,6 +47,9 @@ export type HfIngestCounters = {
 
 export type HfStopReason = "quota" | "rate-limit" | "budget" | "yielded" | null;
 
+/** What settled one candidate. Persisted, so a resumed run does not redo it. */
+export type HfCandidateOutcome = "kept" | "duplicate" | "outOfBand" | "noContact" | "unreadable" | "error";
+
 export type EnrichHfInput = {
   candidates: HfChannel[];
   /** Channels already in the catalog, read once by the caller. */
@@ -62,11 +69,13 @@ export type EnrichHfInput = {
    * catalog source back, without failing the run or losing what was stored.
    */
   shouldStop?: () => boolean | Promise<boolean>;
+  /** Called after each candidate settles, with its index and its verdict. */
+  onCandidateDone?: (index: number, outcome: HfCandidateOutcome) => void | Promise<void>;
   /** Called after each candidate. */
   onProgress?: (counters: HfIngestCounters) => void | Promise<void>;
 };
 
-function emptyCounters(): HfIngestCounters {
+export function emptyCounters(): HfIngestCounters {
   return { kept: 0, duplicates: 0, outOfBand: 0, noContact: 0, unreadable: 0, errors: 0, checked: 0 };
 }
 
@@ -81,15 +90,20 @@ export async function enrichHfCandidates(
   const startedAt = Date.now();
   let stopped: HfStopReason = null;
 
-  const ingest = async (candidate: HfChannel) => {
-    if (stopped) return;
+  /**
+   * Returns the bucket this candidate fell into, or null when it was left
+   * untouched for a later run (the batch stopped before reaching it). Null is
+   * the signal the caller must not mark the channel as settled.
+   */
+  const ingest = async (candidate: HfChannel): Promise<HfCandidateOutcome | null> => {
+    if (stopped) return null;
     if (Date.now() - startedAt > input.maxRunMs) {
       stopped = "budget";
-      return;
+      return null;
     }
     if (input.shouldStop && (await input.shouldStop())) {
       stopped = "yielded";
-      return;
+      return null;
     }
     await input.beforeCandidate?.();
 
@@ -97,7 +111,7 @@ export async function enrichHfCandidates(
       live.duplicates += 1;
       live.checked += 1;
       await input.onProgress?.(live);
-      return;
+      return "duplicate";
     }
 
     let channel: YouTubeChannel | null = null;
@@ -110,14 +124,14 @@ export async function enrichHfCandidates(
            walking into the wall for hours. */
         stopped = "quota";
         logger.warn("hf ingest quota reached", { channelId: candidate.channelId });
-        return;
+        return null;
       }
       if (isRetryable(error)) {
         /* One rate limit stops the batch: seven more workers would crawl into
            the same wall and fill the log with the same warning. */
         stopped = "rate-limit";
         logger.warn("hf ingest browse rate limited", { channelId: candidate.channelId });
-        return;
+        return null;
       }
       live.errors += 1;
       live.checked += 1;
@@ -126,14 +140,14 @@ export async function enrichHfCandidates(
         message: error instanceof Error ? error.message.slice(0, 300) : "unknown",
       });
       await input.onProgress?.(live);
-      return;
+      return "error";
     }
 
     if (!channel || isAutoTopicChannel(channel.title)) {
       live.unreadable += 1;
       live.checked += 1;
       await input.onProgress?.(live);
-      return;
+      return "unreadable";
     }
 
     /* The dataset's band is a snapshot. The count read now is the truth. */
@@ -148,7 +162,7 @@ export async function enrichHfCandidates(
       live.outOfBand += 1;
       live.checked += 1;
       await input.onProgress?.(live);
-      return;
+      return "outOfBand";
     }
 
     /* Invidious alone does not give the declared country unless asked; the
@@ -181,19 +195,25 @@ export async function enrichHfCandidates(
       live.noContact += 1;
       live.checked += 1;
       await input.onProgress?.(live);
-      return;
+      return "noContact";
     }
 
+    let settled: HfCandidateOutcome = "kept";
     try {
       const stored = await storeHarvestedChannel(
         { channel, outcome, region: candidate.country || null, keyword: "hf-channel-dataset" },
         input.client,
         { commentVideos: input.commentVideos },
       );
-      if (stored.dropped || !stored.creatorId) live.noContact += 1;
-      else live.kept += 1;
+      if (stored.dropped || !stored.creatorId) {
+        live.noContact += 1;
+        settled = "noContact";
+      } else {
+        live.kept += 1;
+      }
     } catch (error) {
       live.errors += 1;
+      settled = "error";
       logger.warn("hf ingest store failed", {
         channelId: candidate.channelId,
         message: error instanceof Error ? error.message.slice(0, 300) : "unknown",
@@ -201,10 +221,12 @@ export async function enrichHfCandidates(
     }
     live.checked += 1;
     await input.onProgress?.(live);
+    return settled;
   };
 
-  await mapPool(input.candidates, input.concurrency, async (candidate) => {
-    await ingest(candidate);
+  await mapPool(input.candidates, input.concurrency, async (candidate, index) => {
+    const outcome = await ingest(candidate);
+    if (outcome) await input.onCandidateDone?.(index, outcome);
   });
 
   return { counters: live, stopped };

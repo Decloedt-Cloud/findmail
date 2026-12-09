@@ -11,14 +11,26 @@ import type { YouTubeFetch } from "@/lib/youtube/client";
  *
  * The gap is read from the start of the previous call, not from its answer: a
  * slow channel page does not add to the rate, it only occupies one worker.
+ *
+ * `gapMs` may be a function, read on every call, so a caller can slow itself
+ * down while another sweep is running instead of stopping. A fixed gap is the
+ * normal case and keeps its early exit.
  */
-export function createCallPacer(fetchImpl: YouTubeFetch, gapMs: number): YouTubeFetch {
-  if (!(gapMs > 0)) return fetchImpl;
+export function createCallPacer(
+  fetchImpl: YouTubeFetch,
+  gapMs: number | (() => number),
+): YouTubeFetch {
+  const fixedGap = typeof gapMs === "number" ? gapMs : null;
+  if (fixedGap !== null && !(fixedGap > 0)) return fetchImpl;
+  /* `fixedGap` is a const, so its narrowing survives inside the arrow; reading
+     the parameter there would widen back to `number | (() => number)`. */
+  const readGap: () => number = fixedGap === null ? (gapMs as () => number) : () => fixedGap;
   let nextSlot = 0;
   return async (url, init) => {
     const now = Date.now();
+    const gap = Math.max(0, readGap());
     const slot = Math.max(now, nextSlot);
-    nextSlot = slot + gapMs;
+    nextSlot = slot + gap;
     if (slot > now) await new Promise((resolve) => setTimeout(resolve, slot - now));
     return fetchImpl(url, init);
   };

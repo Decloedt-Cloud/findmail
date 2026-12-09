@@ -31,9 +31,15 @@ import {
   hfSamplingBudgetMs,
 } from "@/lib/hf/budget";
 import { HF_INGEST_DEFAULT_CRON, hfIngestCron } from "@/lib/hf/cron";
-import { enrichHfCandidates, type HfIngestCounters } from "@/lib/hf/enrich";
+import { enrichHfCandidates, emptyCounters, type HfIngestCounters, type HfStopReason } from "@/lib/hf/enrich";
 import { sampleHfChannels } from "@/lib/hf/sample";
-import { isHarvestPaused } from "@/lib/jobs/harvest-icp";
+import {
+  clearHfCandidates,
+  markHfCandidateDone,
+  readHfResumeState,
+  readPendingHfCandidates,
+  saveHfCandidates,
+} from "@/lib/jobs/hf-candidates";
 import { SLICE_COUNTRIES } from "@/lib/jobs/harvest-slice";
 import { createCallPacer } from "@/lib/jobs/harvest-pace";
 import { isStaleHarvestRun } from "@/lib/jobs/harvest-stale";
@@ -112,6 +118,8 @@ const CONCURRENCY = numberFromEnv("HF_INGEST_CONCURRENCY", 8);
 const COMMENT_VIDEOS = numberFromEnv("HF_INGEST_COMMENT_VIDEOS", 0);
 /** Ids per `IN (...)` when checking which sampled channels are already stored. */
 const EXISTING_CHUNK = 2_000;
+/** Candidates read and browsed per pass. Bounds the memory a resumed run loads. */
+const PENDING_PAGE = 500;
 /** Calls a candidate costs before the contact crawl: one browse, up to two pages. */
 const CALLS_PER_CANDIDATE = 3;
 /**
@@ -138,28 +146,30 @@ export function hfIngestMsPerChannel(): number {
  */
 const MIN_GAP_MS = numberFromEnv("HF_INGEST_MIN_GAP_MS", 30 * 60 * 1000);
 /**
- * Whether a running ingest steps aside when the *harvest* takes the catalog
- * source back. On by default: both are continuous sweeps pacing at 4 requests
- * per second each, and reading one instance at 8/s walks into a 429. A run that
- * yields is marked `PARTIALLY_COMPLETED` and continues on the next tick — the
- * channels already stored are skipped for free.
+ * Extra gap one ingest takes while the harvest is reading the same instance.
  *
- * A person's job never triggers this: see `harvestHoldsSource`.
- *
- * Set `HF_INGEST_YIELD=0` to let one long ingest overlap the harvest (pause the
- * harvest instead if you want a clean, uninterrupted pull).
+ * Two sweeps at 4 requests/s each walks into a 429, and a 429 ends a run. So the
+ * ingest does not stop any more: it drops to one request per `SLOW_GAP_MS` for as
+ * long as the harvest is running, then takes its normal pace back. Stopping was
+ * the wrong answer — the run ended and the 30-minute minimum gap kept it dead
+ * long after the harvest was over.
  */
-const YIELD_TO_SWEEP = !/^(0|false|no|off)$/i.test((process.env.HF_INGEST_YIELD ?? "").trim());
+const SLOW_GAP_MS = numberFromEnv("HF_INGEST_SLOW_GAP_MS", 1_000);
+/**
+ * Opt-in: end the run instead of slowing down when the harvest takes the source.
+ *
+ * Off by default. It used to be on, which made a scheduled run die a few minutes
+ * in almost every time, because the harvest cron (`HARVEST_CRON`) runs every 30
+ * minutes. Set `HF_INGEST_YIELD_STOP=1` to get the hard stop back.
+ */
+const STOP_FOR_HARVEST = /^(1|true|yes|on)$/i.test((process.env.HF_INGEST_YIELD_STOP ?? "").trim());
 
 /**
- * Whether a long background sweep is holding the catalog source.
+ * Whether the harvest is holding the catalog source right now.
  *
- * Only the harvest counts. A person's Discover search or ICP match is short and
- * has somebody waiting on it, but it is a burst against the instance, not a
- * second continuous sweep: stopping the ingest for it cost far more than the
- * overlap does (the run ends, and the minimum gap keeps it dead for 30 minutes
- * before a three-minute match is even over). The ingest paces itself
- * (`HF_INGEST_CALL_GAP_MS`), so it simply keeps going underneath.
+ * Only the harvest counts. A person's Discover search or ICP match is a short
+ * burst with somebody waiting on it, and blocking on it cost far more than the
+ * overlap does.
  */
 async function harvestHoldsSource(): Promise<boolean> {
   const harvest = await prisma.processingJob.findFirst({
@@ -189,6 +199,14 @@ export type HfIngestPayload = {
   countries: string[];
   live?: HfIngestLive;
   summary?: string;
+  /**
+   * The sample was fully written to `JobCandidate`.
+   *
+   * Only a complete sample is resumable: a kill in the middle of the insert
+   * leaves a short list, and continuing it would silently browse fewer channels
+   * than the target asked for. A run without this flag samples again.
+   */
+  sampled?: boolean;
 };
 
 export type { HfIngestCounters };
@@ -219,6 +237,7 @@ function readPayload(raw: unknown): HfIngestPayload | null {
     countries: countries.length > 0 ? countries.map((code) => code.trim().toUpperCase()) : [...SLICE_COUNTRIES],
     live: row.live,
     summary: row.summary,
+    sampled: row.sampled === true,
   };
 }
 
@@ -268,22 +287,22 @@ export async function hfIngestBlockedReason(): Promise<string | null> {
 /**
  * Why the *scheduler* must not queue a slice now, on top of the manual gate.
  *
- * The harvest is the primary sweep and reads the same catalog source, so the
- * two never run together: an ingest that queued itself in front of a harvest
- * would double the rate against one instance. A person's Discover search or ICP
- * match is not a reason to skip the tick — it is a short burst, and the ingest
- * paces itself; refusing here would cost a full cron interval for nothing.
+ * A running harvest is not a reason any more: the ingest drops to
+ * `HF_INGEST_SLOW_GAP_MS` while it runs instead of standing still, so refusing
+ * the tick only cost a whole cron interval.
+ *
+ * The harvest pause switch is not a reason either. It is labelled "Pause
+ * harvest" and stops the harvest slider; inheriting it here made the scheduled
+ * ingest dead for as long as the harvest stayed parked, which is exactly when
+ * the ingest has the instance to itself and should be running.
+ *
+ * What still stops the tick: the manual gate (no source, a run already in
+ * flight) and the minimum gap after the previous run.
  */
 export async function hfIngestSweepBlockedReason(now = new Date()): Promise<string | null> {
   if (!hfIngestCron()) return "The scheduled ingest is off.";
   const manual = await hfIngestBlockedReason();
   if (manual) return manual;
-  if (await isHarvestPaused()) return "Background filling is paused with the harvest.";
-  const harvest = await prisma.processingJob.findFirst({
-    where: { type: { in: HARVEST_SWEEP_TYPES }, status: { in: SWEEP_OPEN_STATUSES } },
-    select: { id: true },
-  });
-  if (harvest) return "The harvest run is in the way; the ingest waits for it.";
 
   const last = await prisma.processingJob.findFirst({
     where: { type: "INGEST_HF_CHANNELS" },
@@ -327,6 +346,9 @@ export async function recoverStaleHfIngestRuns(now = new Date()): Promise<number
       },
     });
     await removeQueuedBullJob(row.bullJobId).catch(() => undefined);
+    /* Nothing will resume this run any more: the process is gone and the row is
+       closed. Its sample would sit in the table for good. */
+    await clearHfCandidates(row.id).catch(() => undefined);
   }
   if (stale.length > 0) logger.warn("hf ingest stale runs recovered", { count: stale.length });
   return stale.length;
@@ -411,6 +433,34 @@ export async function ensureHfIngestJob(now = new Date()): Promise<string | null
   return id;
 }
 
+const COUNTER_KEYS = ["kept", "duplicates", "outOfBand", "noContact", "unreadable", "errors", "checked"] as const;
+
+/** `live` = what this run settled before + this page, so a resume keeps its totals. */
+function mergeCounters(live: HfIngestLive, base: HfIngestCounters, page: HfIngestCounters) {
+  for (const key of COUNTER_KEYS) live[key] = base[key] + page[key];
+}
+
+function addCounters(into: HfIngestCounters, page: HfIngestCounters) {
+  for (const key of COUNTER_KEYS) into[key] += page[key];
+}
+
+/**
+ * Channels already in the catalog, read in batches: a 50,000-channel target
+ * would otherwise be one `IN (...)` with 50,000 parameters, which is past what
+ * Postgres will bind.
+ */
+async function existingChannelIds(ids: string[]): Promise<Set<string>> {
+  const existing = new Set<string>();
+  for (let index = 0; index < ids.length; index += EXISTING_CHUNK) {
+    const rows = await prisma.creator.findMany({
+      select: { youtubeChannelId: true },
+      where: { youtubeChannelId: { in: ids.slice(index, index + EXISTING_CHUNK) } },
+    });
+    for (const row of rows) existing.add(row.youtubeChannelId);
+  }
+  return existing;
+}
+
 export async function runHfIngest(jobId: string) {
   const job = await prisma.processingJob.findUnique({ where: { id: jobId } });
   if (!job) throw new Error("Hugging Face ingest job is missing");
@@ -426,16 +476,32 @@ export async function runHfIngest(jobId: string) {
     );
   }
 
+  /* This function starts an execution, which may be a resume. The stale guard
+     reads `startedAt`, so an hour-old row that resumes now has to look alive —
+     otherwise the next recovery pass cancels it under the running worker. */
+  await prisma.processingJob.update({ where: { id: jobId }, data: { startedAt: new Date() } });
+
   const live = emptyLive(payload.target);
   const startedAt = Date.now();
   const budgetMs = hfRunBudgetMs(payload.target, { msPerChannel: BUDGET_MS_PER_CHANNEL });
+  /* Absolute, so a resumed run gets a fresh budget while each paged batch is
+     handed only the time that is actually left. */
+  const deadline = startedAt + budgetMs;
   const pages = hfMaxPages(payload.target);
   let lastWrite = 0;
   let sampled = 0;
-  /* Set when the harvest (or a person's search) takes the catalog source back
-     from this run; the enrich loop then stops starting new candidates. */
+  /* Set only by the opt-in hard stop (`HF_INGEST_YIELD_STOP`). */
   let yielded = false;
   let lastYieldCheck = 0;
+
+  /* A resumed execution carries the counters of the one the redeploy killed.
+     `settled` also says whether the sample was already taken, which decides
+     between resuming the browse and reading the dataset again. */
+  const settled = await readHfResumeState(jobId);
+  const base = settled.counters;
+  const resuming = payload.sampled === true && settled.total > 0;
+  live.total = resuming ? settled.total : payload.target;
+  mergeCounters(live, base, emptyCounters());
 
   const publish = async (phase: HfIngestLive["phase"] = live.phase, force = false) => {
     const now = Date.now();
@@ -470,126 +536,203 @@ export async function runHfIngest(jobId: string) {
     source: availability.source,
     budgetMinutes: Math.round(budgetMs / 60_000),
     pages,
+    resuming,
+    pending: settled.pending,
   });
 
-  /* A run longer than the harvest's tick would otherwise read the same instance
-     at the same time as the sweep. Checked at most every 10s: a query per
-     candidate would cost more than the crawl it protects. */
-  const shouldYield = async () => {
+  /* The harvest reads the same instance, so this run slows down while it does
+     instead of stopping. Checked at most every 10s: a query per candidate would
+     cost more than the crawl it protects. */
+  let harvestActive = false;
+  const checkHarvest = async () => {
     if (yielded) return true;
-    if (!YIELD_TO_SWEEP) return false;
     const nowTs = Date.now();
-    if (nowTs - lastYieldCheck < 10_000) return false;
+    if (nowTs - lastYieldCheck < 10_000) return harvestActive;
     lastYieldCheck = nowTs;
-    yielded = await harvestHoldsSource();
-    return yielded;
+    harvestActive = await harvestHoldsSource();
+    return harvestActive;
   };
+  /* Read it once before the first call, and start the throttle window here:
+     without this the first ten seconds run at full pace whatever is happening. */
+  harvestActive = await harvestHoldsSource().catch(() => false);
+  lastYieldCheck = Date.now();
 
   try {
     await throwIfCancelled(jobId);
 
-    const sample = await sampleHfChannels({
-      target: payload.target,
-      maxPages: pages,
-      markets: payload.countries,
-      shouldStop: async () => (await isCancelled(jobId)) || (await shouldYield()),
-      onProgress: (state) => {
-        sampled = state.kept;
-        void publish("sample").catch((error) => {
-          logger.warn("hf ingest progress write failed", {
-            jobId,
-            message: error instanceof Error ? error.message.slice(0, 300) : "unknown",
+    if (resuming) {
+      logger.info("hf ingest resuming", {
+        jobId,
+        sampled: settled.total,
+        pending: settled.pending,
+        kept: base.kept,
+      });
+    } else {
+      /* A sample that was cut short is not resumable: the batches that never
+         landed are channels this run was meant to browse. Start it over, and
+         drop the counters those rows had already produced so the totals are not
+         counted twice. */
+      if (settled.total > 0) {
+        await clearHfCandidates(jobId);
+        for (const key of COUNTER_KEYS) base[key] = 0;
+        mergeCounters(live, base, emptyCounters());
+      }
+
+      const sample = await sampleHfChannels({
+        target: payload.target,
+        maxPages: pages,
+        markets: payload.countries,
+        shouldStop: async () => {
+          if (await isCancelled(jobId)) return true;
+          if (!STOP_FOR_HARVEST) return false;
+          if (!(await checkHarvest())) return false;
+          yielded = true;
+          return true;
+        },
+        onProgress: (state) => {
+          sampled = state.kept;
+          void checkHarvest().catch(() => undefined);
+          void publish("sample").catch((error) => {
+            logger.warn("hf ingest progress write failed", {
+              jobId,
+              message: error instanceof Error ? error.message.slice(0, 300) : "unknown",
+            });
           });
-        });
-      },
-    });
-    /* Sampling answers `shouldStop` by returning what it has; a cancel still
-       leaves the run cancelled instead of moving on to the enrich phase. */
-    await throwIfCancelled(jobId);
-
-    if (sample.fatal && sample.channels.length === 0) {
-      throw new Error(sample.fatal);
-    }
-    sampled = sample.channels.length;
-    live.total = sample.channels.length;
-
-    /* The harvest took the source back while sampling: stop here and let the
-       next tick continue, instead of crawling channels at the same time as the
-       sweep. Nothing was browsed, so the summary says why rather than "0 kept". */
-    if (yielded) {
-      const summary =
-        `Yielded to the harvest after sampling ${sample.channels.length} channel(s); the next run continues.`;
-      await prisma.processingJob.update({
-        where: { id: jobId },
-        data: {
-          status: "PARTIALLY_COMPLETED",
-          progress: 100,
-          processedRecords: 0,
-          totalRecords: Math.max(payload.target, 1),
-          errorSummary: summary,
-          completedAt: new Date(),
-          payload: { ...payload, live, summary },
         },
       });
-      logger.info("hf ingest yielded during sampling", { jobId, sampled: sample.channels.length });
-      return;
+      /* Sampling answers `shouldStop` by returning what it has; a cancel still
+         leaves the run cancelled instead of moving on to the enrich phase. */
+      await throwIfCancelled(jobId);
+
+      if (sample.fatal && sample.channels.length === 0) {
+        throw new Error(sample.fatal);
+      }
+      sampled = sample.channels.length;
+      live.total = sample.channels.length;
+
+      /* The harvest took the source back while sampling: stop here and let the
+         next tick continue, instead of crawling channels at the same time as the
+         sweep. Nothing was browsed, so the summary says why rather than "0 kept". */
+      if (yielded) {
+        const summary =
+          `Yielded to the harvest after sampling ${sample.channels.length} channel(s); the next run continues.`;
+        await prisma.processingJob.update({
+          where: { id: jobId },
+          data: {
+            status: "PARTIALLY_COMPLETED",
+            progress: 100,
+            processedRecords: 0,
+            totalRecords: Math.max(payload.target, 1),
+            errorSummary: summary,
+            completedAt: new Date(),
+            payload: { ...payload, live, summary },
+          },
+        });
+        logger.info("hf ingest yielded during sampling", { jobId, sampled: sample.channels.length });
+        return;
+      }
+
+      if (sample.channels.length === 0) {
+        const summary = `No channel sampled from ${payload.target} target. Raise the target or widen the markets.`;
+        await prisma.processingJob.update({
+          where: { id: jobId },
+          data: {
+            status: "COMPLETED",
+            progress: 100,
+            processedRecords: 0,
+            totalRecords: Math.max(payload.target, 1),
+            completedAt: new Date(),
+            payload: { ...payload, live, summary },
+          },
+        });
+        logger.info("hf ingest completed with nothing sampled", { jobId });
+        return;
+      }
+
+      /* Written down before the first browse: a run killed by a redeploy must
+         find its list, or it reads the dataset again and browses every channel
+         it had already rejected. */
+      await saveHfCandidates(jobId, sample.channels);
+      payload.sampled = true;
+      await prisma.processingJob.update({
+        where: { id: jobId },
+        data: { payload: { ...payload, live } },
+      });
     }
 
     live.phase = "enrich";
     await publish("enrich", true);
 
-    if (sample.channels.length === 0) {
-      const summary = `No channel sampled from ${payload.target} target. Raise the target or widen the markets.`;
-      await prisma.processingJob.update({
-        where: { id: jobId },
-        data: {
-          status: "COMPLETED",
-          progress: 100,
-          processedRecords: 0,
-          totalRecords: Math.max(payload.target, 1),
-          completedAt: new Date(),
-          payload: { ...payload, live, summary },
+    const client = await createCatalogClient(
+      /* Slow down while the harvest is reading the same instance; take the
+         normal pace back as soon as it releases it. */
+      createCallPacer(fetch, () => (harvestActive ? SLOW_GAP_MS : CALL_GAP_MS)),
+      { readCountry: false },
+    );
+
+    /* Page the sample instead of holding it whole: a 50,000-channel target would
+       otherwise sit in memory before the first browse. Each settled candidate is
+       written down as it lands, so a kill costs at most the page in flight, and
+       the next execution starts from the first row that is still pending. */
+    let stopped: HfStopReason = null;
+    for (;;) {
+      const batch = await readPendingHfCandidates(jobId, PENDING_PAGE);
+      if (batch.length === 0) break;
+
+      /* The deadline covers sampling and browsing together. Each page gets the
+         time that is left, so a long sample cannot overrun the whole budget. */
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        stopped = "budget";
+        break;
+      }
+
+      const { counters, stopped: pageStop } = await enrichHfCandidates({
+        candidates: batch.map((row) => row.channel),
+        existing: await existingChannelIds(batch.map((row) => row.channel.channelId)),
+        client,
+        commentVideos: COMMENT_VIDEOS,
+        concurrency: CONCURRENCY,
+        maxRunMs: remaining,
+        beforeCandidate: () => throwIfCancelled(jobId),
+        shouldStop: STOP_FOR_HARVEST
+          ? async () => {
+              if (!(await checkHarvest())) return false;
+              yielded = true;
+              return true;
+            }
+          : undefined,
+        /* The row's position, never the page index: the loop restarts at zero on
+           every page, and the wrong number settles somebody else's channel.
+           A failed write is logged and skipped — losing one bookmark costs a
+           re-browse, while throwing would fail a run that is otherwise healthy. */
+        onCandidateDone: (index, outcome) =>
+          markHfCandidateDone(jobId, batch[index].position, outcome).catch((error) => {
+            logger.warn("hf ingest candidate write failed", {
+              jobId,
+              channelId: batch[index].channel.channelId,
+              message: error instanceof Error ? error.message.slice(0, 300) : "unknown",
+            });
+          }),
+        /* The counters belong to the loop, not to this function's `live`. Adding
+           the page onto `base` is what makes the card move *and* keeps the totals
+           a resumed run opened with: without it, each throttled write sent
+           `checked: 0, kept: 0` for the whole enrich phase. */
+        onProgress: (pageCounters) => {
+          mergeCounters(live, base, pageCounters);
+          void checkHarvest().catch(() => undefined);
+          return publish("enrich");
         },
       });
-      logger.info("hf ingest completed with nothing sampled", { jobId });
-      return;
+
+      addCounters(base, counters);
+      mergeCounters(live, base, emptyCounters());
+      if (pageStop) {
+        stopped = pageStop;
+        break;
+      }
     }
 
-    /* Read once, in batches: a 50,000-channel target would otherwise be one
-       `IN (...)` with 50,000 parameters, which is past what Postgres will bind. */
-    const existing = new Set<string>();
-    const ids = sample.channels.map((channel) => channel.channelId);
-    for (let index = 0; index < ids.length; index += EXISTING_CHUNK) {
-      const rows = await prisma.creator.findMany({
-        select: { youtubeChannelId: true },
-        where: { youtubeChannelId: { in: ids.slice(index, index + EXISTING_CHUNK) } },
-      });
-      for (const row of rows) existing.add(row.youtubeChannelId);
-    }
-
-    const client = await createCatalogClient(createCallPacer(fetch, CALL_GAP_MS), { readCountry: false });
-
-    const { counters, stopped } = await enrichHfCandidates({
-      candidates: sample.channels,
-      existing,
-      client,
-      commentVideos: COMMENT_VIDEOS,
-      concurrency: CONCURRENCY,
-      maxRunMs: budgetMs,
-      beforeCandidate: () => throwIfCancelled(jobId),
-      shouldStop: shouldYield,
-      /* The counters belong to the loop, not to this function's `live`. Copying
-         them on every callback is what makes the card move: without it, each
-         throttled write sent `checked: 0, kept: 0` for the whole enrich phase,
-         so a run that was browsing thousands of channels showed 0/target and
-         "0 kept" until the loop ended and the final object was assigned. */
-      onProgress: (counters) => {
-        Object.assign(live, counters);
-        return publish("enrich");
-      },
-    });
-
-    Object.assign(live, counters);
     live.phase = "done";
     await publish("done", true);
 
@@ -600,7 +743,9 @@ export async function runHfIngest(jobId: string) {
       `${MIN_CREATOR_SUBSCRIBERS}–${MAX_CREATOR_SUBSCRIBERS} · ${live.noContact} no usable contact · ` +
       `${live.unreadable} unreadable · ${live.duplicates} already in the catalog · ${live.errors} errors` +
       (stopped === "quota"
-        ? " — stopped: the catalog source spent its quota."
+        ? live.checked === 0
+          ? " — stopped: the day's YouTube budget (YOUTUBE_DAILY_QUOTA) was already spent when this run started, so it browsed nothing. It resumes after midnight Pacific; switching the catalog source to Invidious in Settings removes the budget entirely."
+          : " — stopped: the day's YouTube budget (YOUTUBE_DAILY_QUOTA) ran out during this run. It resumes after midnight Pacific; switching the catalog source to Invidious in Settings removes the budget entirely."
         : stopped === "rate-limit"
           ? " — stopped: the catalog source is rate-limiting; retry later."
           : stopped === "yielded"
@@ -659,5 +804,23 @@ export async function runHfIngest(jobId: string) {
       data: { status: "FAILED", errorSummary: message.slice(0, 800), completedAt: new Date() },
     });
     throw error;
+  } finally {
+    /* The sample exists so a *killed* execution can resume. Once the row is in
+       an end state nothing reads it again, and the sweep runs every hour: a
+       50,000-row sample left behind by each run would pile up without bound.
+       A row still RUNNING means the process is being killed right now — that is
+       exactly the sample the next execution needs, so it is left alone. */
+    await dropSampleIfFinished(jobId);
   }
+}
+
+async function dropSampleIfFinished(jobId: string) {
+  const row = await prisma.processingJob.findUnique({ where: { id: jobId }, select: { status: true } });
+  if (!row || row.status === "QUEUED" || row.status === "RUNNING") return;
+  await clearHfCandidates(jobId).catch((error) => {
+    logger.warn("hf ingest sample cleanup failed", {
+      jobId,
+      message: error instanceof Error ? error.message.slice(0, 300) : "unknown",
+    });
+  });
 }

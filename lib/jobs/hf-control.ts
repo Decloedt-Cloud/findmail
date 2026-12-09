@@ -47,6 +47,8 @@ export type HfIngestLastRun = {
   kept: number;
   errors: number;
   completedAt: string | null;
+  /** Why the run ended the way it did: the counters, and the wall it hit. */
+  summary: string | null;
 };
 
 export type HfIngestState = {
@@ -112,6 +114,7 @@ async function readLastRun(): Promise<HfIngestLastRun | null> {
       successCount: true,
       failureCount: true,
       completedAt: true,
+      errorSummary: true,
     },
   });
   if (!job) return null;
@@ -123,6 +126,7 @@ async function readLastRun(): Promise<HfIngestLastRun | null> {
     kept: job.successCount,
     errors: job.failureCount,
     completedAt: job.completedAt?.toISOString() ?? null,
+    summary: job.errorSummary,
   };
 }
 

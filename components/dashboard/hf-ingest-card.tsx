@@ -28,6 +28,8 @@ type LastRun = {
   kept: number;
   errors: number;
   completedAt: string | null;
+  /** The counters, then " — " and the wall the run hit, when there was one. */
+  summary: string | null;
 };
 
 type State = {
@@ -43,6 +45,22 @@ type State = {
   lastRun: LastRun | null;
   canControl: boolean;
 };
+
+/**
+ * The reason a run ended, without the counters the line above already prints.
+ *
+ * A completed run's summary is just the counters, so this returns null and the
+ * card stays quiet. A stopped run appends " — stopped: …" / " — yielded: …";
+ * only that tail is new information. When there is no tail, the summary is a
+ * sentence of its own (a yield during sampling, a cancellation, an error), so it
+ * is shown as is.
+ */
+function stopReasonText(run: LastRun): string | null {
+  if (!run.summary) return null;
+  const at = run.summary.indexOf(" — ");
+  if (at !== -1) return run.summary.slice(at + 3);
+  return run.status === "COMPLETED" ? null : run.summary;
+}
 
 const POLL_MS_RUNNING = 5_000;
 const POLL_MS_IDLE = 20_000;
@@ -174,6 +192,7 @@ export function HfIngestCard() {
 
   const tone = running ? "blue" : "muted";
   const label = running ? (state.activeRun?.status === "QUEUED" ? "Queued" : "Running") : "Waiting";
+  const lastReason = state.lastRun ? stopReasonText(state.lastRun) : null;
 
   return (
     <Card>
@@ -200,7 +219,7 @@ export function HfIngestCard() {
           <p className="text-[13px] text-muted-foreground">
             Reads channels through {state.source ? SOURCE_LABEL[state.source] : "the catalog source"}.
             {state.schedule.enabled
-              ? " The worker repeats the run on a schedule, and yields to the harvest, a Discover search or an ICP match."
+              ? " The worker repeats the run on a schedule. A run slows down while the harvest reads the same instance, and never stops for a Discover search or an ICP match."
               : " Scheduled runs are off (HF_INGEST_CRON); start one here or with npm run ingest:hf."}
           </p>
         )}
@@ -225,11 +244,16 @@ export function HfIngestCard() {
         )}
 
         {state.lastRun?.completedAt ? (
-          <p className="text-[13px] text-muted-foreground">
-            {`Last run ${formatDateTime(state.lastRun.completedAt)} · ${formatNumber(state.lastRun.kept)} kept / ${formatNumber(state.lastRun.checked)} browsed`}
-            {state.lastRun.status === "PARTIALLY_COMPLETED" ? " · stopped early" : ""}
-            {state.lastRun.status === "FAILED" ? " · failed" : ""}
-          </p>
+          <div className="space-y-1">
+            <p className="text-[13px] text-muted-foreground">
+              {`Last run ${formatDateTime(state.lastRun.completedAt)} · ${formatNumber(state.lastRun.kept)} kept / ${formatNumber(state.lastRun.checked)} browsed`}
+              {state.lastRun.status === "PARTIALLY_COMPLETED" ? " · stopped early" : ""}
+              {state.lastRun.status === "FAILED" ? " · failed" : ""}
+            </p>
+            {/* "stopped early" alone says nothing: the run always writes which
+                wall it hit, and that is the line the operator needs. */}
+            {lastReason ? <p className="text-[13px] text-muted-foreground">{lastReason}</p> : null}
+          </div>
         ) : null}
 
         {actionError ? <p className="text-[13px] text-destructive">{actionError}</p> : null}

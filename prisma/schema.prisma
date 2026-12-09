@@ -297,6 +297,7 @@ model ProcessingJob {
   updatedAt           DateTime      @updatedAt
   errors              JobError[]
   items               JobItem[]
+  candidates          JobCandidate[]
   searchJob           SearchJob?
   importBatch         ImportBatch?
   exportRecord        ExportRecord?
@@ -336,6 +337,33 @@ model JobError {
   createdAt DateTime      @default(now())
 
   @@index([jobId])
+}
+
+/// One channel a Hugging Face ingest sampled, and what became of it.
+///
+/// It lives in its own table rather than the job payload for two reasons. The
+/// payload is rewritten on every progress tick, so a 20,000-channel array would
+/// be sent to Postgres every two seconds; and a run has to survive a redeploy
+/// (`docker compose up -d` kills the worker after ten seconds). Without this row
+/// a restarted run re-read the dataset and re-browsed every channel it had
+/// already rejected — the majority, since most candidates have no usable contact.
+model JobCandidate {
+  id        String        @id @default(cuid())
+  jobId     String
+  job       ProcessingJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  /// Place in the sample, so a resumed run keeps the dataset's order.
+  position  Int
+  channelId String
+  /// The `HfChannel` row: country and the declared links the run still needs.
+  data      Json
+  /// Set once this candidate is settled. NULL means still to browse.
+  doneAt    DateTime?
+  /// How it ended: kept · duplicate · outOfBand · noContact · unreadable · error.
+  outcome   String?
+  createdAt DateTime      @default(now())
+
+  @@unique([jobId, position])
+  @@index([jobId, doneAt])
 }
 
 model ImportBatch {
