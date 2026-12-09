@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { readContentCountries } from "@/lib/youtube/content-country";
+import { MARKET_LANGUAGES } from "@/lib/youtube/market-aliases";
 import { channelLanguageRead, channelSpokenLanguage, isSpecificLanguageChoice, languageFromTitle } from "@/lib/youtube/spoken-language";
 
 describe("spoken language", () => {
@@ -11,6 +12,51 @@ describe("spoken language", () => {
     expect(languageFromTitle("مراجعة أفضل كاميرا للمبتدئين")).toBe("ar");
     expect(languageFromTitle("Najlepsze triki na łowienie")).toBe("pl");
     expect(languageFromTitle("iPhone 16 unboxing")).toBeNull();
+  });
+
+  it("reads a French title whose only mark is an accent", () => {
+    expect(languageFromTitle("Publicité Facebook - réussir malgré iOS14 et iOS15")).toBe("fr");
+    expect(languageFromTitle("Publicité, créativité et idées")).toBe("fr");
+    /* One accent is a loanword, not a language. */
+    expect(languageFromTitle("Formation en marketing numérique")).toBeNull();
+    /* The same two accented characters belong to Italian, Spanish and Portuguese. */
+    expect(languageFromTitle("Perché è così")).toBe("it");
+    expect(languageFromTitle("Después también")).toBe("es");
+    expect(languageFromTitle("Você também")).toBe("pt");
+  });
+
+  it("reads Swedish, and does not mistake it for German", () => {
+    expect(languageFromTitle("Så bygger du ett starkt varumärke")).toBe("sv");
+    expect(languageFromTitle("Marknadsföring för små företag")).toBe("sv");
+    expect(languageFromTitle("Vad är SEO egentligen")).toBe("sv");
+    /* An umlaut is not a language: with no German word to back it, the title
+       stays unread rather than being labelled German. */
+    expect(languageFromTitle("Digital marknadsföring 2026")).toBeNull();
+    expect(languageFromTitle("Zimmer ä ö")).toBeNull();
+    expect(languageFromTitle("Wie ich nicht aufgeben kann")).toBe("de");
+  });
+
+  it("can produce every language the harvest asks a market for", () => {
+    const samples: Record<string, string> = {
+      fr: "Comment gérer votre budget",
+      nl: "Hoe ik een bedrijf opbouw",
+      de: "Wie ich nicht aufgeben kann",
+      it: "Perché questo non funziona",
+      es: "Cómo preparar una tarta para niños",
+      pt: "Como não perder tempo",
+      pl: "Jak nie tracić czasu",
+      sv: "Så bygger du ett starkt varumärke",
+      ar: "مراجعة أفضل كاميرا للمبتدئين",
+      en: "How to grow with this strategy",
+    };
+    for (const languages of Object.values(MARKET_LANGUAGES)) {
+      for (const code of languages) {
+        /* A code a market relies on but the reader cannot return is a dead
+           fallback — `sv` sat in this table unreadable. */
+        expect(samples[code], `no sample title for market language "${code}"`).toBeDefined();
+        expect(languageFromTitle(samples[code]), `"${code}" is unreadable`).toBe(code);
+      }
+    }
   });
 
   it("keeps a channel whose recent titles agree", () => {

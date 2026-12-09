@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { matchCriteriaPatch, needsMatchRead, type StoredMatchCriteria } from "@/lib/jobs/import-criteria";
 import type { SpokenLanguageRead } from "@/lib/icp/confirm-spoken";
+import { LANGUAGE_READ_VERSION } from "@/lib/youtube/spoken-language";
 
 const settled: StoredMatchCriteria = {
   languageCheckedAt: new Date("2026-11-01T00:00:00.000Z"),
-  languageReadVersion: 2,
+  languageReadVersion: LANGUAGE_READ_VERSION,
   contentCountries: "FR",
   averageViews: 100,
   lastActiveAt: new Date("2026-11-01T00:00:00.000Z"),
@@ -30,7 +31,7 @@ describe("CSV import match criteria", () => {
     expect(needsMatchRead(settled)).toBe(false);
     expect(needsMatchRead({ ...settled, recentPublicVideos: null })).toBe(true);
     expect(needsMatchRead({ ...settled, publishesLongForm: null, publishesShorts: null })).toBe(true);
-    expect(needsMatchRead({ ...settled, languageReadVersion: 1 })).toBe(true);
+    expect(needsMatchRead({ ...settled, languageReadVersion: LANGUAGE_READ_VERSION - 1 })).toBe(true);
     expect(needsMatchRead({ ...settled, contentCountries: null })).toBe(true);
   });
 
@@ -38,7 +39,7 @@ describe("CSV import match criteria", () => {
     const patch = matchCriteriaPatch(spoken, true);
     expect(patch).toEqual(expect.objectContaining({
       language: "fr",
-      languageReadVersion: 2,
+      languageReadVersion: LANGUAGE_READ_VERSION,
       contentCountries: "FR",
       averageViews: 400,
       publishesLongForm: true,

@@ -902,8 +902,13 @@ export function marketSearch(country: string | null | undefined): MarketSearch |
  *
  * Used by the harvest to accept a channel whose own titles are written in the
  * market's language — see `resolveHarvestCountry`.
+ *
+ * Exported so a test can assert every code here is one `languageFromTitle` can
+ * actually return: `sv` was listed for years while the detector had no Swedish
+ * words, so the Swedish fallback could never fire. A market language the reader
+ * cannot produce is a dead branch, not a configuration.
  */
-const MARKET_LANGUAGES: Record<string, string[]> = {
+export const MARKET_LANGUAGES: Record<string, string[]> = {
   FR: ["fr"],
   BE: ["nl", "fr"],
   DE: ["de"],

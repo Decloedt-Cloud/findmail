@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { catalogCreatorIds, catalogQueryText, languageReuseFilter, rankChannelsForModel, sharesAdvertiserTopic } from "@/lib/icp/reuse";
+import { LANGUAGE_READ_VERSION } from "@/lib/youtube/spoken-language";
 
 describe("catalogQueryText", () => {
   it("searches the advertiser domain, not the video brief", () => {
@@ -88,7 +89,7 @@ describe("languageReuseFilter", () => {
         { language: { startsWith: "en-", mode: "insensitive" } },
         { language: { contains: ",en-", mode: "insensitive" } },
         { languageCheckedAt: null },
-        { languageReadVersion: { lt: 2 } },
+        { languageReadVersion: { lt: LANGUAGE_READ_VERSION } },
       ],
     });
   });
@@ -107,7 +108,7 @@ describe("languageReuseFilter", () => {
           ],
         },
         { languageCheckedAt: { not: null } },
-        { languageReadVersion: { gte: 2 } },
+        { languageReadVersion: { gte: LANGUAGE_READ_VERSION } },
       ],
     });
   });

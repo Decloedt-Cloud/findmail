@@ -5,6 +5,7 @@ import { readSpokenLanguage } from "@/lib/icp/confirm-spoken";
 import { importRow, importRowError } from "@/lib/jobs/import";
 import { writeChannelIcpDetailed } from "@/lib/icp/channel-icp";
 import { createYouTubeClient } from "@/lib/youtube/client";
+import { LANGUAGE_READ_VERSION } from "@/lib/youtube/spoken-language";
 
 const db = vi.hoisted(() => ({
   prisma: {
@@ -152,7 +153,7 @@ beforeEach(() => {
 
 const completeCriteria = {
   languageCheckedAt: new Date("2026-11-01T00:00:00.000Z"),
-  languageReadVersion: 2,
+  languageReadVersion: LANGUAGE_READ_VERSION,
   contentCountries: "FR",
   averageViews: 1200,
   lastActiveAt: new Date("2026-11-01T00:00:00.000Z"),

@@ -4,7 +4,7 @@ export function isSpecificLanguageChoice(codes: string[]): boolean {
 }
 
 /** Bump this when the reading rules change, so a stored language is read again. */
-export const LANGUAGE_READ_VERSION = 2;
+export const LANGUAGE_READ_VERSION = 3;
 
 type WordScore = { lang: string; points: number };
 
@@ -36,6 +36,12 @@ addWords("nl", 2, ["niet", "het", "een", "deze", "wordt", "naar", "voor", "zijn"
 addWords("nl", 1, ["van", "met", "dat", "ook", "maar", "wat", "over", "aan", "bij", "uit", "nog"]);
 addWords("pl", 2, ["sie", "jest", "tylko", "przez", "dlaczego", "ktory", "ktora", "tego", "zeby", "oraz"]);
 addWords("pl", 1, ["nie", "jak", "ale", "czy", "dla", "juz", "tym", "jego"]);
+/* Swedish. `å ä ö` are not proof on their own (Danish and Norwegian share
+   `å`, German shares `ä`/`ö`), so the grammar words carry the vote. Accented
+   forms are stored folded: `för`→`for`, `små`→`sma`, `också`→`ocksa`. Two-letter
+   words are dropped by the token filter, which is why `är` and `på` are absent. */
+addWords("sv", 2, ["och", "att", "for", "med", "det", "ett", "inte", "som", "vad", "hur", "varfor", "till"]);
+addWords("sv", 1, ["kan", "man", "den", "har", "detta", "denna", "mycket", "bara", "ocksa", "jag", "sma"]);
 addWords("tr", 2, ["icin", "degil", "cok", "gibi", "olarak", "bunu", "daha"]);
 addWords("tr", 1, ["bir", "ile", "ama", "olan", "her"]);
 addWords("id", 2, ["yang", "untuk", "dengan", "tidak", "adalah", "kami", "saya"]);
@@ -63,12 +69,25 @@ function scriptLanguage(text: string): string | null {
 function letterScores(text: string, scores: Map<string, number>) {
   const add = (lang: string, points: number) => scores.set(lang, (scores.get(lang) ?? 0) + points);
   if (/[àùûîœæ]/i.test(text)) add("fr", 2);
-  if (/[èêëï]/i.test(text)) add("fr", 1);
+  /* `é` was missing from the French set, so a French title whose only mark is an
+     accent went unread — "Publicité Facebook - réussir malgré iOS14" scored
+     nothing. Counted rather than tested, because one accent is a loanword and
+     three carry the line. Three, not two: "Perché è così" is Italian, and two
+     accented characters are exactly what a short Italian line gives. */
+  const soft = (text.match(/[éèêëï]/gi) ?? []).length;
+  if (soft >= 3) add("fr", 2);
+  else if (soft >= 1) add("fr", 1);
   if (/ñ|¿|¡/i.test(text)) add("es", 3);
   if (/[ãõ]/i.test(text)) add("pt", 3);
   if (/[ąćęłńśźż]/i.test(text)) add("pl", 3);
   if (/ß/.test(text)) add("de", 3);
-  if (/[äö]/i.test(text)) add("de", 2);
+  /* `ä`/`ö` alone are not German: Swedish writes both. At the old weight of 2 a
+     single umlaut won the vote by itself, so every Swedish title was stored as
+     German — and the Swedish harvest, whose market language is `sv`, could never
+     match. A hint now; a real German function word decides. */
+  if (/[äö]/i.test(text)) add("de", 1);
+  /* `å` is Swedish, but Danish and Norwegian write it too. A hint, never a vote. */
+  if (/å/i.test(text)) add("sv", 1);
   if (/[ğış]/i.test(text)) add("tr", 3);
   if (/ü/i.test(text)) {
     add("de", 1);
