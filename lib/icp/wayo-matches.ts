@@ -81,7 +81,7 @@ export async function listWayoIcpMatches(input: {
     }
   }
   if (!brand) {
-    return { id: null, status: "MISSING" as const, creators: [] };
+    return { id: null, status: "MISSING" as const, found: 0, creators: [] };
   }
   const alreadyProposed = await creatorsProposedOnOtherRequests(rows, brand.id, input.requestId ?? "");
   const countries = (input.countries || "")
@@ -226,6 +226,9 @@ if (
     id: brand.id,
     status: brand.status,
     errorSummary: brand.errorSummary,
+    /* Counted as the enrichment settles, so a search still running shows a number
+       that moves instead of only the four phrases it is cycling through. */
+    found: brand.matchedChannelCount,
     queries: brand.searchQueries.filter((query) => query.trim()).slice(0, 4),
     phase: snapshotSearchPhase(brand.snapshot),
     creators,

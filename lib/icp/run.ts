@@ -8,16 +8,17 @@ import {
 } from "@/lib/icp/audience";
 import { icpSearchPasses } from "@/lib/icp/search-plan";
 import { DISCOVERY_DOMAINS } from "@/lib/discovery-catalog";
-import { discardCreatorIfUnreachable, hasPublicContact, USABLE_CONTACT } from "@/lib/creators/contact";
-import { writeChannelDomain } from "@/lib/icp/channel-domain";
-import { writeChannelIcp } from "@/lib/icp/channel-icp";
+import { discardCreatorIfUnreachable, hasPublicContact } from "@/lib/creators/contact";
 import { ensureAdvertiserDomain } from "@/lib/icp/advertiser-domain";
-import { discoverPublicEmail } from "@/lib/icp/public-email";
+import { attachPublicEmails, createEnrichmentReporter, storeSurplusChannels, writeMissingChannelIcps } from "@/lib/icp/enrich";
+import { ensureChannelIcpBackfillJob } from "@/lib/jobs/channel-icp-backfill";
 import { UnrecoverableError } from "bullmq";
 import { searchQueriesForIcp } from "@/lib/icp/deepseek";
 import { snapshotSearchLanguages } from "@/lib/icp/search-language";
 import { confirmSpokenCreatorIds, resumeUnreadCreators, skipSettledCountryMisses, skipSettledLanguageMisses } from "@/lib/icp/confirm-spoken";
 import { reuseStoredCreators } from "@/lib/icp/reuse";
+import { earlierDeadline, startMatchClock, budgetLabel } from "@/lib/icp/match-clock";
+import { createStepTimer } from "@/lib/icp/step-timer";
 import { selectCreatorsForIcp } from "@/lib/icp/select-creators";
 import { upsertMatchedChannel } from "@/lib/icp/store";
 import { YouTubeApiError, createYouTubeClient, matchesSubscriberRange, type CatalogClient, type YouTubeChannel, type YouTubeVideoDetails } from "@/lib/youtube/client";
@@ -29,7 +30,7 @@ import { channelLanguageRead, isSpecificLanguageChoice, storedLanguageCovers } f
 import { icpSearchPausedUntil, youtubeQuotaDayStart } from "@/lib/youtube/quota-day";
 import { isRecentlyActive } from "@/lib/youtube/qualify";
 import { matchEvidenceView, type MatchEvidence } from "@/lib/icp/match-evidence";
-import { FILL_REQUEST_GAP_MS, INVIDIOUS_MATCH_GAP_MS, paceYouTubeFetch } from "@/lib/jobs/fill-pool";
+import { INVIDIOUS_MATCH_GAP_MS, paceYouTubeFetch } from "@/lib/jobs/fill-pool";
 import { isCancelled, JobCancelled, throwIfCancelled } from "@/lib/jobs/progress";
 import type { RecentPublicVideoEvidence } from "@/lib/icp/domain-types";
 
@@ -122,6 +123,10 @@ export async function runMatchIcpChannels(processingJobId: string) {
 
   const stop = () => throwIfCancelled(processingJobId);
   const stillCurrent = () => matchStillOwned(brand.id, processingJobId);
+  /* One clock for the whole run: the step budgets below are sized per step and
+     add up, so this is the only thing that bounds the wait the advertiser sees. */
+  const clock = startMatchClock();
+  const steps = createStepTimer(brand.id);
 
   try {
     if (!(await stillCurrent())) {
@@ -163,6 +168,7 @@ export async function runMatchIcpChannels(processingJobId: string) {
       language: languages[0] ?? null,
       languages,
     };
+    steps.lap("setup", { target, countries: countries.length });
     // Settled channels only. A full catalog match does not call YouTube.
     const settled = await reuseStoredCreators({
       ...catalogInput,
@@ -186,6 +192,7 @@ export async function runMatchIcpChannels(processingJobId: string) {
         skipChannelIds,
         stop,
         remaining,
+        clock.at,
       );
       // The read only enriches candidates. The strict domain gate below owns every link.
       if (remaining > 0) {
@@ -197,13 +204,14 @@ export async function runMatchIcpChannels(processingJobId: string) {
           ...catalogInput,
           limit: remaining,
           excludeCreatorIds: [...new Set([...excludedCreatorIds, ...linkedIds.map((row) => row.creatorId)])],
-          confirmIds: (ids) => confirmSpokenCreatorIds(catalogClient, ids, languages, stop),
+          confirmIds: (ids) => confirmSpokenCreatorIds(catalogClient, ids, languages, stop, undefined, clock.at),
           stillCurrent,
         });
         reused = Math.max(0, filled.linked - linkedBefore);
         remaining = Math.max(0, target - reused);
       }
     }
+    steps.lap("catalog", { reused });
     // A catalog that did not fill this batch has not answered the site. The next
     // search is written for this ICP. Reusing "whoever was stored last" is not a result.
     let queries = brand.searchQueries;
@@ -211,6 +219,7 @@ export async function runMatchIcpChannels(processingJobId: string) {
       channels: [],
       unread: [],
       dropped: [],
+      surplus: [],
       inspected: 0,
       quotaStopped: false,
       kept: 0,
@@ -226,7 +235,7 @@ export async function runMatchIcpChannels(processingJobId: string) {
         aboveMaximum: 0,
       },
     };
-    if (remaining > 0) {
+    if (remaining > 0 && !clock.spent()) {
       if (!(await stillCurrent())) {
         await releaseSupersededJob(processingJobId);
         return;
@@ -250,19 +259,47 @@ export async function runMatchIcpChannels(processingJobId: string) {
         data: { searchQueries: concepts, analysisNote: analyzed.note || null },
       });
       await markSearchPhase(brand.id, processingJobId, "youtube");
-      found = await findAudienceChannels(concepts, remaining, countries, skipChannelIds, languages, stop);
+      steps.lap("writer", { queries: concepts.length });
+      found = await findAudienceChannels(
+        concepts,
+        remaining,
+        countries,
+        skipChannelIds,
+        languages,
+        stop,
+        clock.at,
+      );
     }
+    steps.lap("youtube", {
+      inspected: found.inspected,
+      kept: found.kept,
+      read: found.read,
+      quotaStopped: found.quotaStopped,
+      budgetSpent: found.readBudgetSpent,
+    });
     if (reused === 0 && found.channels.length === 0) {
       if (found.quotaStopped) {
         throw new UnrecoverableError(
           "The daily YouTube quota was reached before a matching channel was found.",
         );
       }
+      /* A run that kept nothing must still explain the 140 it looked at. Without
+         these rows the job page said only "no match", and the reasons that
+         matter most — the band, the country, the activity filter — survived
+         nowhere but a log line nobody keeps. */
+      await recordMatchEvidence(
+        processingJobId,
+        [...found.evidence.entries()].map(([channelId, row]) => ({
+          channelId,
+          name: row.name,
+          kind: row.kind,
+        })),
+      );
       await completeMatchWithNoChannels({
         brandId: brand.id,
         processingJobId,
         inspected: found.inspected,
-        note: emptyMatchNote(found, countries),
+        note: emptyMatchNote(found, countries, clock.spent(), clock.budgetMs),
       });
       return;
     }
@@ -345,6 +382,7 @@ export async function runMatchIcpChannels(processingJobId: string) {
           creatorId: creatorIdByChannel.get(channelId) ?? null,
         })),
     );
+    steps.lap("store", { candidates: freshCreators.length, created: createdCandidateIds.length });
     const freshSelection = await selectCreatorsForIcp({
       brandName: brand.brandName,
       snapshot: brand.snapshot,
@@ -364,6 +402,11 @@ export async function runMatchIcpChannels(processingJobId: string) {
     const selectedFresh = freshSelection.creatorIds;
     const deepseekSelected = selectedFresh.length;
     const selectedSet = new Set(selectedFresh);
+    steps.lap("gate", {
+      selected: selectedFresh.length,
+      gateFailed: freshSelection.gateFailed,
+      classified: freshSelection.classifiedIds.length,
+    });
     /* The domain gate is the last cut, and the one that decides 3 out of 140.
        Every channel it saw is written with its verdict — and a channel the cap
        kept out of the model is not reported as a rejection. */
@@ -391,7 +434,9 @@ export async function runMatchIcpChannels(processingJobId: string) {
         update: { domainMatch: audit as unknown as Prisma.InputJsonValue },
       });
     }
-    const orphanIds = createdCandidateIds.filter((id) => !selectedSet.has(id));
+    const orphanIds = freshSelection.gateFailed
+      ? []
+      : createdCandidateIds.filter((id) => !selectedSet.has(id));
     if (orphanIds.length > 0) {
       await prisma.jobItem.updateMany({ where: { creatorId: { in: orphanIds } }, data: { creatorId: null } });
       await prisma.creator.deleteMany({
@@ -402,14 +447,60 @@ export async function runMatchIcpChannels(processingJobId: string) {
       });
     }
 
-    await attachPublicEmails(brand.id);
-    await writeMissingChannelIcps(brand.id, found.channels.map((row) => row.channel));
+    const report = createEnrichmentReporter(brand.id, processingJobId);
+    await attachPublicEmails({
+      brandIcpId: brand.id,
+      processingJobId,
+      deadlineAt: clock.at,
+      progress: { from: 0, to: 0.5 },
+      report,
+    });
+    steps.lap("email");
+    await writeMissingChannelIcps({
+      brandIcpId: brand.id,
+      processingJobId,
+      deadlineAt: clock.at,
+      progress: { from: 0.5, to: 1 },
+      report,
+      youtubeChannels: found.channels.map((row) => row.channel),
+    });
+    steps.lap("icp", { queued: found.channels.length });
     await pruneUnusableMatches(brand.id);
-    // New catalog rows from this run must not stay without contact or channel ICP.
-    for (const creatorId of createdCandidateIds) {
-      await discardCreatorIfUnreachable(creatorId);
+    /* New catalog rows from this run must not stay without contact or channel ICP.
+       A gate that never answered leaves no verdict at all: those channels are kept
+       for a later search and their profile is written by the backfill, exactly
+       like the in-band surplus this run did not read. */
+    if (!freshSelection.gateFailed) {
+      for (const creatorId of createdCandidateIds) {
+        await discardCreatorIfUnreachable(creatorId);
+      }
+    } else {
+      logger.warn("icp domain gate unanswered", {
+        brandIcpId: brand.id,
+        processingJobId,
+        candidates: freshCreators.length,
+      });
+      await ensureChannelIcpBackfillJob().catch((error) => {
+        logger.warn("channel icp backfill not queued", {
+          brandIcpId: brand.id,
+          message: error instanceof Error ? error.message : "unknown",
+        });
+      });
+    }
+    /* The in-band channels this run never read stay in the catalog. They are not
+       discarded: `runChannelIcpBackfill` writes their profile on a later tick,
+       which is what lets a future search reuse them instead of searching again. */
+    const surplusStored = await storeSurplusChannels(found.surplus.map((entry) => entry.channel));
+    if (surplusStored > 0) {
+      await ensureChannelIcpBackfillJob().catch((error) => {
+        logger.warn("channel icp backfill not queued", {
+          brandIcpId: brand.id,
+          message: error instanceof Error ? error.message : "unknown",
+        });
+      });
     }
 
+    steps.lap("prune");
     await stop();
     const channelCount = await prisma.icpChannelMatch.count({ where: { brandIcpId: brand.id } });
     if (channelCount === 0) {
@@ -418,32 +509,60 @@ export async function runMatchIcpChannels(processingJobId: string) {
         brandId: brand.id,
         processingJobId,
         inspected: reused + found.inspected,
-        note: noRelevance
-          ? countries.length
-            ? "No YouTube channel clearly matched this ICP in the requested countries."
-            : "No YouTube channel clearly matched this ICP."
-          : countries.length
-            ? "Matching channels were found, but none had public contact details in the requested countries."
-            : "Matching channels were found, but none had public contact details (email, Instagram, X, or TikTok).",
+        note: freshSelection.gateFailed
+          ? `The domain check did not answer, so ${freshCreators.length} channel(s) found by this search have no verdict yet. They stay in the catalog and are checked on a later search.`
+          : noRelevance
+            ? countries.length
+              ? "No YouTube channel clearly matched this ICP in the requested countries."
+              : "No YouTube channel clearly matched this ICP."
+            : countries.length
+              ? "Matching channels were found, but none had public contact details in the requested countries."
+              : "Matching channels were found, but none had public contact details (email, Instagram, X, or TikTok).",
+      });
+      steps.done({
+        channels: 0,
+        target,
+        reused,
+        inspected: found.inspected,
+        gateFailed: freshSelection.gateFailed,
+        budgetMs: clock.budgetMs,
+        overBudgetMs: Math.max(0, Date.now() - clock.at),
       });
       return;
     }
+    /* A batch cut short by the run's clock is not a complete one. Saying so keeps
+       the Findmail job page honest and lets the next "search again" pick up the
+       rest instead of describing a finished list that stopped at 8 of 20. */
+    const cutShort = clock.spent() && channelCount < target;
+    steps.done({
+      channels: channelCount,
+      target,
+      reused,
+      cutShort,
+      budgetMs: clock.budgetMs,
+      overBudgetMs: Math.max(0, Date.now() - clock.at),
+    });
     await prisma.brandIcp.updateMany({
       where: { id: brand.id, processingJobId, status: "RUNNING" },
       data: {
-        status: "COMPLETED",
+        status: cutShort ? "PARTIALLY_COMPLETED" : "COMPLETED",
         matchedChannelCount: channelCount,
-        errorSummary: null,
+        errorSummary: cutShort
+          ? `The search stopped after ${budgetLabel(clock.budgetMs)} with ${channelCount} of ${target} channel(s). Search again for the rest.`
+          : null,
       },
     });
     await prisma.processingJob.updateMany({
       where: { id: processingJobId, status: "RUNNING" },
       data: {
-        status: "COMPLETED",
+        status: cutShort ? "PARTIALLY_COMPLETED" : "COMPLETED",
         progress: 100,
         totalRecords: reused + found.inspected,
         processedRecords: reused + found.inspected,
         successCount: channelCount,
+        errorSummary: cutShort
+          ? `Stopped after ${budgetLabel(clock.budgetMs)} with ${channelCount} of ${target} channel(s).`
+          : null,
         completedAt: new Date(),
       },
     });
@@ -512,8 +631,17 @@ async function finishCancelledMatch(brandId: string, processingJobId: string) {
 function emptyMatchNote(
   found: Awaited<ReturnType<typeof findAudienceChannels>>,
   countries: string[],
+  /** The run's clock, not a step budget, is what ended it. */
+  outOfTime = false,
+  budgetMs = 0,
 ) {
   const where = countries.length ? ` in ${countries.join(", ")}` : "";
+  /* A run cut short must not read as "the band rejected everything": nothing was
+     inspected, so the counters below would all be zero and the sentence a lie. */
+  if (outOfTime && found.inspected === 0) {
+    return `The search stopped after ${budgetLabel(budgetMs)} before it could check any channel. Channels already found stay on this request.`;
+  }
+  const stopped = outOfTime ? `The search stopped after ${budgetLabel(budgetMs)}.` : "";
   if (found.kept === 0) {
     const filtered = found.filtered;
     const parts = [
@@ -524,11 +652,13 @@ function emptyMatchNote(
       filtered.outsideRegion ? `${filtered.outsideRegion} outside the requested countries` : "",
     ].filter(Boolean);
     return [
+      stopped,
       `${found.inspected} search result(s)${where} inspected; none is a public channel between ${ICP_MIN_SUBSCRIBERS} and ${ICP_MAX_SUBSCRIBERS} subscribers.`,
       parts.length ? `Left out: ${parts.join(", ")}.` : "",
     ].filter(Boolean).join(" ");
   }
   return [
+    stopped,
     `${found.kept} channel(s)${where} were inside the subscriber band; none passed the activity and language check.`,
     found.readBudgetSpent
       ? `The channel read ran out of time after ${found.read} of them.`
@@ -574,91 +704,6 @@ async function completeMatchWithNoChannels(input: {
       completedAt: new Date(),
     },
   });
-}
-
-async function attachPublicEmails(brandIcpId: string) {
-  const pending = await prisma.creator.findMany({
-    where: {
-      // A stored channel already has an email or a social profile. Do not crawl it again.
-      emailSearchStatus: { in: ["NOT_SEARCHED", "NOT_FOUND"] },
-      icpChannels: { some: { brandIcpId } },
-      NOT: USABLE_CONTACT,
-    },
-    select: { id: true },
-  });
-  for (const creator of pending) {
-    try {
-      await prisma.creator.update({
-        where: { id: creator.id },
-        data: { emailSearchStatus: "NOT_SEARCHED" },
-      });
-      await discoverPublicEmail(creator.id);
-    } catch (error) {
-      logger.error("icp public email failed", {
-        creatorId: creator.id,
-        message: error instanceof Error ? error.message : "unknown",
-      });
-    }
-  }
-}
-
-async function writeMissingChannelIcps(brandIcpId: string, youtubeChannels: YouTubeChannel[]) {
-  const byYoutube = new Map(youtubeChannels.map((channel) => [channel.id, channel]));
-  const missing = await prisma.creator.findMany({
-    where: {
-      channelIcp: { equals: Prisma.DbNull },
-      icpChannels: { some: { brandIcpId } },
-    },
-    select: {
-      id: true,
-      youtubeChannelId: true,
-      channelName: true,
-      description: true,
-      keywords: true,
-      country: true,
-    },
-  });
-  for (const creator of missing) {
-    const youtube = byYoutube.get(creator.youtubeChannelId);
-    const source = youtube
-      ? {
-          id: youtube.id,
-          title: youtube.title,
-          description: youtube.description,
-          keywords: youtube.keywords,
-          country: youtube.country,
-        }
-      : {
-          id: creator.youtubeChannelId,
-          title: creator.channelName,
-          description: creator.description || "",
-          keywords: creator.keywords,
-          country: creator.country,
-        };
-    try {
-      const profile = await writeChannelIcp(source);
-      const domain = await writeChannelDomain({ ...source, channelIcp: profile });
-      await prisma.creator.update({
-        where: { id: creator.id },
-        data: {
-          channelIcp: profile,
-          ...(domain ? { channelDomain: domain } : {}),
-        },
-      });
-      const { rememberCreatorEmbedding } = await import("@/lib/icp/vector-search");
-      await rememberCreatorEmbedding(creator.id).catch((error) => {
-        logger.warn("channel embedding skipped", {
-          creatorId: creator.id,
-          message: error instanceof Error ? error.message.slice(0, 300) : "unknown",
-        });
-      });
-    } catch (error) {
-      logger.error("channel icp failed", {
-        creatorId: creator.id,
-        message: error instanceof Error ? error.message : "unknown",
-      });
-    }
-  }
 }
 
 /** Drop matches Wayo cannot propose: no usable contact, or no channel ICP.
@@ -848,6 +893,22 @@ async function openMatchClient(readCountry = true) {
   );
 }
 
+/** One channel the subscriber band kept, plus what the read learns about it. */
+type PoolEntry = {
+  channel: YouTubeChannel;
+  publishedAt: Date | null;
+  averageViews: number | null;
+  publishesLongForm: boolean | null;
+  publishesShorts: boolean | null;
+  searchRegion: string | null;
+  languageSettled: boolean;
+  languageOk: boolean;
+  awaitContentCountry: boolean;
+  contentCountries: string | null;
+  textsReady: boolean;
+  recentPublicVideos: RecentPublicVideoEvidence[];
+};
+
 async function findAudienceChannels(
   concepts: string[],
   target: number,
@@ -855,36 +916,12 @@ async function findAudienceChannels(
   skipChannelIds: Set<string> = new Set(),
   languages: string[] = [],
   stop: () => Promise<void> = async () => {},
+  /** The run's own deadline. Past it the search and the reads stop together. */
+  runDeadlineAt?: number,
 ) {
   const poolTarget = target * 3;
-  const kept = new Map<string, {
-    channel: YouTubeChannel;
-    publishedAt: Date | null;
-    averageViews: number | null;
-    publishesLongForm: boolean | null;
-    publishesShorts: boolean | null;
-    searchRegion: string | null;
-    languageSettled: boolean;
-    languageOk: boolean;
-    awaitContentCountry: boolean;
-    contentCountries: string | null;
-    textsReady: boolean;
-    recentPublicVideos: RecentPublicVideoEvidence[];
-  }>();
-  const unplaced = new Map<string, {
-    channel: YouTubeChannel;
-    publishedAt: Date | null;
-    averageViews: number | null;
-    publishesLongForm: boolean | null;
-    publishesShorts: boolean | null;
-    searchRegion: string | null;
-    languageSettled: boolean;
-    languageOk: boolean;
-    awaitContentCountry: boolean;
-    contentCountries: string | null;
-    textsReady: boolean;
-    recentPublicVideos: RecentPublicVideoEvidence[];
-  }>();
+  const kept = new Map<string, PoolEntry>();
+  const unplaced = new Map<string, PoolEntry>();
   let inspected = 0;
   /** One reason per channel, so the job page can say why 140 became 3. */
   const evidence = new Map<string, MatchEvidence>();
@@ -901,7 +938,7 @@ async function findAudienceChannels(
   const searchClient = await openMatchClient(countries.length > 0);
   let quotaStopped = false;
   let liveBudgetSpent = false;
-  const liveDeadline = Date.now() + LIVE_SEARCH_BUDGET_MS;
+  const liveDeadline = earlierDeadline(Date.now() + LIVE_SEARCH_BUDGET_MS, runDeadlineAt);
   /* One pass per market: its wording, its language, its `regionCode`. A single
      pass can afford a second page; several markets share the same search budget. */
   const passes = icpSearchPasses({
@@ -1059,170 +1096,197 @@ async function findAudienceChannels(
     }
   }
   const pool = isSpecificLanguageChoice(languages) ? target * 2 : target;
-  const selected = [...[...kept.values()].slice(0, pool), ...unplaced.values()];
+  /* Everything the search kept, in the order it kept it — the surplus included.
+     It stays unread unless the first wave misses the target. */
+  const ordered = [...kept.values()];
+  const firstWave: PoolEntry[] = [...ordered.slice(0, pool), ...unplaced.values()];
   /* The read phase gets its own clock. `liveOver` belongs to the search, and a
      search that used its whole budget must not cancel the reads: the activity
      and language filters depend on them, so cancelling them rejects everything. */
-  const readDeadline = Date.now() + readBudgetMs(selected.length);
+  const readDeadline = earlierDeadline(Date.now() + readBudgetMs(firstWave.length), runDeadlineAt);
   let readBudgetSpent = false;
   const uploadIds = new Map<string, string[]>();
+  /** Run-wide, not per wave: the comment reads are the scarce YouTube calls. */
+  let commentCalls = 0;
   const readOver = () => {
     if (Date.now() < readDeadline) return false;
     if (!readBudgetSpent) {
       readBudgetSpent = true;
-      logger.warn("icp live read budget spent", { selected: selected.length, read: uploadIds.size });
+      logger.warn("icp live read budget spent", { queued: ordered.length + unplaced.size, read: uploadIds.size });
     }
     return true;
   };
-  for (const entry of selected) {
-    if (quotaStopped || readOver()) break;
-    await stop();
-    const playlistId = entry.channel.uploadsPlaylistId;
-    if (!playlistId) continue;
-    try {
-      const uploads = await searchClient.listUploads(playlistId, UPLOAD_SAMPLE);
-      uploadIds.set(entry.channel.id, uploads.map((item) => item.videoId));
-      const published = uploads[0]?.publishedAt;
-      const date = published ? new Date(published) : null;
-      if (date && !Number.isNaN(date.getTime())) entry.publishedAt = date;
-    } catch (error) {
-      if (error instanceof JobCancelled) throw error;
-      if (error instanceof YouTubeApiError && (error.code === "QUOTA" || error.code === "RETRYABLE")) {
-        quotaStopped = true;
-        break;
-      }
-      logger.warn("icp latest video skipped", {
-        channelId: entry.channel.id,
-        message: error instanceof Error ? error.message : "unknown",
-      });
+  /** The four gates the read feeds, in the order a rejection is reported. */
+  const survivesRead = (entry: PoolEntry) => {
+    if (!isRecentlyActive(entry.publishedAt)) return "inactive" as const;
+    if (!entry.languageOk) return "language" as const;
+    if (entry.awaitContentCountry && countries.length > 0 && !storedCountriesCover(entry.contentCountries, countries)) {
+      return "country" as const;
     }
-  }
-  const details = new Map<string, YouTubeVideoDetails>();
-  let commentCalls = 0;
-  const videoIds = [...new Set([...uploadIds.values()].flat())];
-  try {
-    for (let index = 0; index < videoIds.length; index += 50) {
+    return "matched" as const;
+  };
+  const countMatches = (entries: PoolEntry[]) =>
+    entries.filter((entry) => survivesRead(entry) === "matched").length;
+  /** Reads one wave: the uploads, their stats, then the texts that carry activity and language. */
+  const readEntries = async (entries: PoolEntry[]) => {
+    for (const entry of entries) {
       if (quotaStopped || readOver()) break;
       await stop();
-      const batch = await searchClient.listVideos(videoIds.slice(index, index + 50));
-      for (const video of batch) details.set(video.id, video);
-    }
-  } catch (error) {
-    if (error instanceof JobCancelled) throw error;
-    if (error instanceof YouTubeApiError && (error.code === "QUOTA" || error.code === "RETRYABLE")) quotaStopped = true;
-    else logger.warn("icp video stats skipped", { message: error instanceof Error ? error.message : "unknown" });
-  }
-  for (const entry of selected) {
-    await stop();
-    const videos = (uploadIds.get(entry.channel.id) ?? [])
-      .map((id) => details.get(id))
-      .filter((video): video is YouTubeVideoDetails => Boolean(video));
-    const activity = await selectRecentPublicVideosWithFormat(videos, aspectReader(searchClient));
-    const videoById = new Map(videos.map((video) => [video.id, video]));
-    entry.recentPublicVideos = activity.retained.flatMap((retained) => {
-      const video = videoById.get(retained.id);
-      return video ? [{
-        id: video.id,
-        title: video.title.slice(0, 300),
-        description: video.description.slice(0, 800),
-        publishedAt: video.publishedAt,
-      }] : [];
-    });
-    if (activity.averageViews != null) entry.averageViews = activity.averageViews;
-    entry.publishesLongForm = activity.publishesLongForm;
-    entry.publishesShorts = activity.publishesShorts;
-    const active = activity.lastActiveAt ? new Date(activity.lastActiveAt) : null;
-    if (active && !Number.isNaN(active.getTime())) entry.publishedAt = active;
-    const recentIds = new Set(activity.retained.map((video) => video.id));
-    const posts = (recentIds.size > 0 ? videos.filter((video) => recentIds.has(video.id)) : videos).map((video) => ({
-      id: video.id,
-      title: video.title,
-      description: video.description,
-      creatorComments: [] as string[],
-      about: false,
-    }));
-    if (entry.channel.description.trim()) {
-      posts.push({ id: "", title: "", description: entry.channel.description, creatorComments: [], about: true });
-    }
-    const placeTexts = posts.map((post) => ({
-      title: post.title,
-      description: post.description,
-      about: post.about,
-    }));
-    if (entry.channel.keywords.length > 0) {
-      placeTexts.push({ title: "", description: entry.channel.keywords.join(" "), about: true });
-    }
-    const listedUploads = uploadIds.has(entry.channel.id) || !entry.channel.uploadsPlaylistId;
-    const expectedUploads = uploadIds.get(entry.channel.id) ?? [];
-    const textsReady = listedUploads && (expectedUploads.length === 0 || videos.length > 0 || !quotaStopped);
-    const hasCommentTarget = posts.some((post) => post.id);
-    let commentsFinished = textsReady && !hasCommentTarget;
-    if (textsReady && hasCommentTarget && !quotaStopped && commentCalls < COMMENT_CALL_BUDGET) {
-      commentsFinished = true;
-      let fetched = 0;
-      for (const post of posts) {
-        await stop();
-        if (!post.id || fetched >= CREATOR_COMMENT_VIDEOS) break;
-        if (commentCalls >= COMMENT_CALL_BUDGET) {
-          commentsFinished = false;
+      const playlistId = entry.channel.uploadsPlaylistId;
+      if (!playlistId) continue;
+      try {
+        const uploads = await searchClient.listUploads(playlistId, UPLOAD_SAMPLE);
+        uploadIds.set(entry.channel.id, uploads.map((item) => item.videoId));
+        const published = uploads[0]?.publishedAt;
+        const date = published ? new Date(published) : null;
+        if (date && !Number.isNaN(date.getTime())) entry.publishedAt = date;
+      } catch (error) {
+        if (error instanceof JobCancelled) throw error;
+        if (error instanceof YouTubeApiError && (error.code === "QUOTA" || error.code === "RETRYABLE")) {
+          quotaStopped = true;
           break;
         }
-        try {
-          post.creatorComments = await searchClient.listCommentTexts(post.id);
-          commentCalls += 1;
-          fetched += 1;
-        } catch (error) {
-          if (error instanceof JobCancelled) throw error;
-          if (error instanceof YouTubeApiError && error.code === "QUOTA") quotaStopped = true;
-          commentsFinished = false;
-          break;
-        }
+        logger.warn("icp latest video skipped", {
+          channelId: entry.channel.id,
+          message: error instanceof Error ? error.message : "unknown",
+        });
       }
     }
-    const read = textsReady ? channelLanguageRead(posts) : { language: null, conclusive: false };
-    const places = textsReady ? readContentCountries(placeTexts) : { countries: [], conclusive: false };
-    entry.contentCountries = contentCountryList(places.countries) ?? (places.conclusive ? "" : null);
-    entry.textsReady = textsReady;
-    // A short sample that names no language is read again later. A finished read is kept.
-    entry.languageSettled = textsReady && commentsFinished && read.conclusive;
-    const spoken = read.language;
-    entry.channel.defaultLanguage = spoken;
-    if (!textsReady) continue;
-    entry.languageOk = !isSpecificLanguageChoice(languages) || storedLanguageCovers(spoken, languages);
+    const details = new Map<string, YouTubeVideoDetails>();
+    const videoIds = [...new Set(entries.flatMap((entry) => uploadIds.get(entry.channel.id) ?? []))];
+    try {
+      for (let index = 0; index < videoIds.length; index += 50) {
+        if (quotaStopped || readOver()) break;
+        await stop();
+        const batch = await searchClient.listVideos(videoIds.slice(index, index + 50));
+        for (const video of batch) details.set(video.id, video);
+      }
+    } catch (error) {
+      if (error instanceof JobCancelled) throw error;
+      if (error instanceof YouTubeApiError && (error.code === "QUOTA" || error.code === "RETRYABLE")) quotaStopped = true;
+      else logger.warn("icp video stats skipped", { message: error instanceof Error ? error.message : "unknown" });
+    }
+    for (const entry of entries) {
+      await stop();
+      const videos = (uploadIds.get(entry.channel.id) ?? [])
+        .map((id) => details.get(id))
+        .filter((video): video is YouTubeVideoDetails => Boolean(video));
+      const activity = await selectRecentPublicVideosWithFormat(videos, aspectReader(searchClient));
+      const videoById = new Map(videos.map((video) => [video.id, video]));
+      entry.recentPublicVideos = activity.retained.flatMap((retained) => {
+        const video = videoById.get(retained.id);
+        return video ? [{
+          id: video.id,
+          title: video.title.slice(0, 300),
+          description: video.description.slice(0, 800),
+          publishedAt: video.publishedAt,
+        }] : [];
+      });
+      if (activity.averageViews != null) entry.averageViews = activity.averageViews;
+      entry.publishesLongForm = activity.publishesLongForm;
+      entry.publishesShorts = activity.publishesShorts;
+      const active = activity.lastActiveAt ? new Date(activity.lastActiveAt) : null;
+      if (active && !Number.isNaN(active.getTime())) entry.publishedAt = active;
+      const recentIds = new Set(activity.retained.map((video) => video.id));
+      const posts = (recentIds.size > 0 ? videos.filter((video) => recentIds.has(video.id)) : videos).map((video) => ({
+        id: video.id,
+        title: video.title,
+        description: video.description,
+        creatorComments: [] as string[],
+        about: false,
+      }));
+      if (entry.channel.description.trim()) {
+        posts.push({ id: "", title: "", description: entry.channel.description, creatorComments: [], about: true });
+      }
+      const placeTexts = posts.map((post) => ({
+        title: post.title,
+        description: post.description,
+        about: post.about,
+      }));
+      if (entry.channel.keywords.length > 0) {
+        placeTexts.push({ title: "", description: entry.channel.keywords.join(" "), about: true });
+      }
+      const listedUploads = uploadIds.has(entry.channel.id) || !entry.channel.uploadsPlaylistId;
+      const expectedUploads = uploadIds.get(entry.channel.id) ?? [];
+      const textsReady = listedUploads && (expectedUploads.length === 0 || videos.length > 0 || !quotaStopped);
+      const hasCommentTarget = posts.some((post) => post.id);
+      let commentsFinished = textsReady && !hasCommentTarget;
+      if (textsReady && hasCommentTarget && !quotaStopped && commentCalls < COMMENT_CALL_BUDGET) {
+        commentsFinished = true;
+        let fetched = 0;
+        for (const post of posts) {
+          await stop();
+          if (!post.id || fetched >= CREATOR_COMMENT_VIDEOS) break;
+          if (commentCalls >= COMMENT_CALL_BUDGET) {
+            commentsFinished = false;
+            break;
+          }
+          try {
+            post.creatorComments = await searchClient.listCommentTexts(post.id);
+            commentCalls += 1;
+            fetched += 1;
+          } catch (error) {
+            if (error instanceof JobCancelled) throw error;
+            if (error instanceof YouTubeApiError && error.code === "QUOTA") quotaStopped = true;
+            commentsFinished = false;
+            break;
+          }
+        }
+      }
+      const read = textsReady ? channelLanguageRead(posts) : { language: null, conclusive: false };
+      const places = textsReady ? readContentCountries(placeTexts) : { countries: [], conclusive: false };
+      entry.contentCountries = contentCountryList(places.countries) ?? (places.conclusive ? "" : null);
+      entry.textsReady = textsReady;
+      // A short sample that names no language is read again later. A finished read is kept.
+      entry.languageSettled = textsReady && commentsFinished && read.conclusive;
+      const spoken = read.language;
+      entry.channel.defaultLanguage = spoken;
+      if (!textsReady) continue;
+      entry.languageOk = !isSpecificLanguageChoice(languages) || storedLanguageCovers(spoken, languages);
+    }
+  };
+  /* The band keeps three times what one run needs to show, but only the first
+     slice used to be read: every rejection during the read — inactive, other
+     language, other country — shrank the result for good while the surplus sat
+     unread, so a run could stop at 8 of 20 with forty in-band channels it never
+     looked at. The surplus is read now, and only once the target was missed. */
+  const attempted: PoolEntry[] = [];
+  const surplus = ordered.slice(pool);
+  let wave: PoolEntry[] = firstWave;
+  for (;;) {
+    if (wave.length === 0) break;
+    attempted.push(...wave);
+    await readEntries(wave);
+    if (countMatches(attempted) >= target) break;
+    if (quotaStopped || readOver()) break;
+    wave = surplus.splice(0, pool);
   }
   /* Why a kept channel did not survive the read. Counted, because a silent
      `false` here is what made an empty match unreadable. */
   const missed = { inactive: 0, language: 0, country: 0 };
-  const matching: typeof selected = [];
-  for (const entry of selected) {
-    if (!isRecentlyActive(entry.publishedAt)) {
-      missed.inactive += 1;
-      note(entry.channel.id, entry.channel.title, "inactive");
-      continue;
-    }
-    if (!entry.languageOk) {
-      missed.language += 1;
-      note(entry.channel.id, entry.channel.title, "language");
-      continue;
-    }
-    if (entry.awaitContentCountry && countries.length > 0 && !storedCountriesCover(entry.contentCountries, countries)) {
-      missed.country += 1;
-      note(entry.channel.id, entry.channel.title, "country");
-      continue;
-    }
-    note(entry.channel.id, entry.channel.title, "in_band");
-    matching.push(entry);
+  const matching: PoolEntry[] = [];
+  for (const entry of attempted) {
+    const verdict = survivesRead(entry);
+    if (verdict === "inactive") missed.inactive += 1;
+    else if (verdict === "language") missed.language += 1;
+    else if (verdict === "country") missed.country += 1;
+    note(entry.channel.id, entry.channel.title, verdict === "matched" ? "in_band" : verdict);
+    if (verdict === "matched") matching.push(entry);
   }
   /* A channel that could not be read at all is reported as that, not as the
      inactivity its missing date produced. */
-  for (const entry of selected) {
+  for (const entry of attempted) {
     if (!entry.textsReady) note(entry.channel.id, entry.channel.title, "unread");
   }
   const matched = new Set(matching);
   return {
     channels: matching.slice(0, target),
-    unread: selected.filter((entry) => !entry.textsReady),
-    dropped: selected.filter((entry) => entry.textsReady && entry.languageSettled && !matched.has(entry)),
+    unread: attempted.filter((entry) => !entry.textsReady),
+    dropped: attempted.filter((entry) => entry.textsReady && entry.languageSettled && !matched.has(entry)),
+    /* In-band channels this run never read: the target was reached, or the clock
+       ran out first. They are stored unread so the next search does not pay for
+       the same discovery again. */
+    surplus,
     inspected,
     quotaStopped,
     /** Channels the subscriber band let through, before the per-channel reads. */

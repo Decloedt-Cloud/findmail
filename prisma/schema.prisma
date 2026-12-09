@@ -95,6 +95,8 @@ enum JobType {
   BUILD_ICP_CSV
   HARVEST_ICP_CHANNELS
   INGEST_HF_CHANNELS
+  /** Writes the audience profile of catalog channels a match run stored but never read. */
+  WRITE_CHANNEL_ICPS
 }
 
 enum ExportScope {

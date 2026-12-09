@@ -133,7 +133,7 @@ async function findBrandCopies(brandName: string, websiteUrl: string) {
   return rows.filter((row) => icpIdentityKey(row.brandName, row.websiteUrl) === key);
 }
 
-export async function acceptWayoIcp(input: IcpInput) {
+async function acceptUnlocked(input: IcpInput) {
   const maxChannels = input.maxChannels ?? (input.stage === "complex" ? 20 : 50);
   const copies = await findBrandCopies(input.brandName, input.websiteUrl);
 
@@ -174,11 +174,43 @@ export async function acceptWayoIcp(input: IcpInput) {
   }
 
   const simplified = copies.filter((row) => snapshotRequestId(row.snapshot) === "");
-  const kept = simplified.find((row) => row.status === "COMPLETED" && row.matchedChannelCount > 0)
+  /* A batch cut short by the run's clock kept the channels it found. It is still
+     a usable answer for a new request, exactly like a complete one. */
+  const kept = simplified.find(
+    (row) =>
+      (row.status === "COMPLETED" || row.status === "PARTIALLY_COMPLETED") &&
+      row.matchedChannelCount > 0,
+  )
     ?? simplified.find((row) => row.status === "QUEUED" || row.status === "RUNNING");
   if (kept) {
     return { id: kept.id, status: kept.status, queued: false as const };
   }
 
   return queueBrand(input, simplified[0]?.id ?? null, buildSnapshot(input, maxChannels, 1));
+}
+
+/**
+ * One accept per target at a time.
+ *
+ * The dedupe below reads, then writes. Two callers that arrive together — the
+ * publish's eager start and the page's repair, or two retries of the same ask —
+ * both read "nothing yet" and both open a YouTube sweep. The `same`-row claim
+ * only helps when a row is already there; a first request has nothing to claim.
+ *
+ * The advisory lock is held for the transaction and keyed on the request, so the
+ * second caller waits, then finds the row the first one created and returns it.
+ * Keyed on the request when there is one, else on the site: unrelated brands
+ * never wait on each other.
+ */
+export async function acceptWayoIcp(input: IcpInput) {
+  const key = `icp-accept:${input.requestId ?? icpHost(input.websiteUrl) ?? input.websiteUrl}`;
+  return prisma.$transaction(
+    async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${key}))`;
+      return acceptUnlocked(input);
+    },
+    /* The critical section is a few writes. The generous ceiling covers a slow
+       database, not a slow search: the YouTube run is a queued job, not this. */
+    { timeout: 30_000, maxWait: 10_000 },
+  );
 }

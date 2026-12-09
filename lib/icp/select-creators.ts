@@ -126,6 +126,12 @@ export type DomainSelectionResult = {
    * would blame the classifier for a cap.
    */
   classifiedIds: string[];
+  /**
+   * True when a model pass never answered, so the candidates it was given have
+   * no verdict. They are "unknown", not "off domain": the run must keep them
+   * instead of deleting the batch for a gate that could not run.
+   */
+  gateFailed: boolean;
 };
 
 type SelectInput = {
@@ -169,50 +175,74 @@ function candidatePayload(candidate: IcpSelectCandidate) {
   };
 }
 
+type DomainDecisionBatch = {
+  model: string;
+  decisions: ChannelDomainDecision[];
+  storeDecisions: ChannelDomainDecision[];
+  /** True when the model never answered, so "no decision" is not "no match". */
+  failed: boolean;
+};
+
+function noDecisions(model = ""): DomainDecisionBatch {
+  return { model, decisions: [], storeDecisions: [], failed: true };
+}
+
 async function classify(
   input: SelectInput,
   candidates: IcpSelectCandidate[],
   role: "classifier" | "verifier",
-) {
+): Promise<DomainDecisionBatch> {
   const apiKey = process.env.DEEPSEEK_API_KEY?.trim();
-  if (!apiKey) {
-    return { model: "", decisions: [] as ChannelDomainDecision[], storeDecisions: [] as ChannelDomainDecision[] };
-  }
+  if (!apiKey) return noDecisions();
   const model = process.env.DEEPSEEK_MODEL?.trim() || "deepseek-chat";
-  const response = await fetch(process.env.DEEPSEEK_API_URL?.trim() || "https://api.deepseek.com/chat/completions", {
-    method: "POST",
-    headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-    body: JSON.stringify({
-      model,
-      temperature: 0,
-      max_tokens: 8000,
-      response_format: { type: "json_object" },
-      messages: [
-        {
-          role: "system",
-          content: domainClassificationInstructions(role, input.advertiserDomain),
-        },
-        {
-          role: "user",
-          content: JSON.stringify({
-            advertiserDomain: input.advertiserDomain,
-            channels: candidates.map(candidatePayload),
-          }),
-        },
-      ],
-    }),
-    signal: AbortSignal.timeout(30_000),
-  });
+  /* The abort below is the only clock this call has. Without this guard a model
+     that times out threw out of the whole match run: the search and the channel
+     reads were already paid for, the links are written after this gate, and the
+     run was marked FAILED with nothing attached to the request. */
+  let response: Response;
+  try {
+    response = await fetch(process.env.DEEPSEEK_API_URL?.trim() || "https://api.deepseek.com/chat/completions", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model,
+        temperature: 0,
+        max_tokens: 8000,
+        response_format: { type: "json_object" },
+        messages: [
+          {
+            role: "system",
+            content: domainClassificationInstructions(role, input.advertiserDomain),
+          },
+          {
+            role: "user",
+            content: JSON.stringify({
+              advertiserDomain: input.advertiserDomain,
+              channels: candidates.map(candidatePayload),
+            }),
+          },
+        ],
+      }),
+      signal: AbortSignal.timeout(30_000),
+    });
+  } catch (error) {
+    logger.warn("icp domain pass failed", {
+      role,
+      candidates: candidates.length,
+      message: error instanceof Error ? error.message : "unknown",
+    });
+    return noDecisions(model);
+  }
   if (!response.ok) {
     logger.warn("icp domain pass skipped", { role, status: response.status });
-    return { model, decisions: [] as ChannelDomainDecision[], storeDecisions: [] as ChannelDomainDecision[] };
+    return noDecisions(model);
   }
   const body = (await response.json().catch(() => ({}))) as { choices?: { message?: { content?: string } }[] };
   const content = body.choices?.[0]?.message?.content ?? "";
   const allowed = new Set(candidates.map((creator) => creator.id));
   const parsed = parseDomainSelection(content, allowed, candidates.length);
   const storeDecisions = parseDomainSelection(content, allowed, candidates.length, { minConfidence: 0 });
-  return { model, decisions: parsed.decisions, storeDecisions: storeDecisions.decisions };
+  return { model, decisions: parsed.decisions, storeDecisions: storeDecisions.decisions, failed: false };
 }
 
 function isStrongFit(advertiserPath: string, decision: ChannelDomainDecision) {
@@ -271,17 +301,19 @@ async function classifyUntil(
   const decisions: ChannelDomainDecision[] = [];
   const storeDecisions: ChannelDomainDecision[] = [];
   let model = "";
+  let failed = false;
   for (let index = 0; index < batches.length; index += MODEL_CALLS_AT_ONCE) {
     const wave = batches.slice(index, index + MODEL_CALLS_AT_ONCE);
     const results = await mapPool(wave, MODEL_CALLS_AT_ONCE, (batch) => classify(input, batch, role));
     for (const result of results) {
       if (result.model) model = result.model;
+      if (result.failed) failed = true;
       decisions.push(...result.decisions);
       storeDecisions.push(...result.storeDecisions);
     }
     if (enough(decisions)) break;
   }
-  return { model, decisions, storeDecisions };
+  return { model, decisions, storeDecisions, failed };
 }
 
 function isAdjacentCandidate(advertiserPath: string, decision: ChannelDomainDecision) {
@@ -291,7 +323,9 @@ function isAdjacentCandidate(advertiserPath: string, decision: ChannelDomainDeci
 
 /** A clear domain agreement is kept. A neighbor disagreement is kept only when recent videos cover the subject. */
 export async function selectCreatorsForIcp(input: SelectInput): Promise<DomainSelectionResult> {
-  if (input.limit <= 0 || input.candidates.length === 0) return { creatorIds: [], audits: [], classifiedIds: [] };
+  if (input.limit <= 0 || input.candidates.length === 0) {
+    return { creatorIds: [], audits: [], classifiedIds: [], gateFailed: false };
+  }
 
   const storedMatched: DomainMatchAudit[] = [];
   const storedAdjacent: Array<{
@@ -302,6 +336,7 @@ export async function selectCreatorsForIcp(input: SelectInput): Promise<DomainSe
   }> = [];
   const needsModel: IcpSelectCandidate[] = [];
   let storedSkipped = 0;
+  let gateFailed = false;
 
   for (const candidate of input.candidates) {
     const stored = readChannelDomain(candidate.channelDomain);
@@ -354,8 +389,11 @@ export async function selectCreatorsForIcp(input: SelectInput): Promise<DomainSe
   let agreed: DomainMatchAudit[] = [];
   let preliminaryCount = 0;
   let modelRescued: DomainMatchAudit[] = [];
+  let classifierMs = 0;
+  let verifierMs = 0;
 
   if (roomAfterStored > 0 && modelQueue.length > 0) {
+    const gateStartedAt = Date.now();
     const first = await classifyUntil(
       input,
       modelQueue,
@@ -363,6 +401,8 @@ export async function selectCreatorsForIcp(input: SelectInput): Promise<DomainSe
       (decisions) =>
         decisions.filter((decision) => isStrongFit(input.advertiserDomain.path, decision)).length >= roomAfterStored,
     );
+    if (first.failed) gateFailed = true;
+    classifierMs = Date.now() - gateStartedAt;
     await rememberChannelDomains(first.storeDecisions, first.model);
     const preliminary = first.decisions.filter((decision) =>
       isStrongFit(input.advertiserDomain.path, decision) || isAdjacentCandidate(input.advertiserDomain.path, decision)
@@ -371,6 +411,7 @@ export async function selectCreatorsForIcp(input: SelectInput): Promise<DomainSe
     if (preliminary.length > 0) {
       const preliminaryIds = new Set(preliminary.map((decision) => decision.creatorId));
       const verifyCandidates = modelQueue.filter((candidate) => preliminaryIds.has(candidate.id));
+      const verifierStartedAt = Date.now();
       const second = await classifyUntil(
         input,
         verifyCandidates,
@@ -384,6 +425,8 @@ export async function selectCreatorsForIcp(input: SelectInput): Promise<DomainSe
             limit: roomAfterStored,
           }).length >= roomAfterStored,
       );
+      if (second.failed) gateFailed = true;
+      verifierMs = Date.now() - verifierStartedAt;
       agreed = agreeDomainAudits({
         advertiserPath: input.advertiserDomain.path,
         classifier: preliminary.filter((decision) => isStrongFit(input.advertiserDomain.path, decision)),
@@ -445,8 +488,16 @@ export async function selectCreatorsForIcp(input: SelectInput): Promise<DomainSe
     classified: preliminaryCount,
     verified: agreed.length,
     rescued: modelRescued.length + storedRescued.length,
+    gateFailed,
+    classifierMs,
+    verifierMs,
   });
-  return { creatorIds: audits.map((audit) => audit.classifier.creatorId), audits, classifiedIds: modelQueue.map((candidate) => candidate.id) };
+  return {
+    creatorIds: audits.map((audit) => audit.classifier.creatorId),
+    audits,
+    classifiedIds: modelQueue.map((candidate) => candidate.id),
+    gateFailed,
+  };
 }
 
 /** A live classification is written so the next search does not pay for it again. */

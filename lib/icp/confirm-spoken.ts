@@ -6,6 +6,7 @@ import { languageReuseFilter, statedCountryClauses } from "@/lib/icp/reuse";
 import { aspectReader, selectRecentPublicVideosWithFormat } from "@/lib/youtube/publish-format";
 import { channelLanguageRead, isSpecificLanguageChoice, LANGUAGE_READ_VERSION, storedLanguageCovers } from "@/lib/youtube/spoken-language";
 import { JobCancelled } from "@/lib/jobs/progress";
+import { logger } from "@/lib/logger";
 import type { RecentPublicVideoEvidence } from "@/lib/icp/domain-types";
 
 type Stop = () => Promise<void>;
@@ -68,6 +69,8 @@ export async function resumeUnreadCreators(
   skipYoutubeIds: Set<string>,
   stop?: Stop,
   limit = STORED_REREAD_LIMIT,
+  /** The run's own deadline. Past it the loop stops and keeps what it read. */
+  deadlineAt?: number,
 ): Promise<string[]> {
   const since = new Date(Date.now() - 60 * 24 * 60 * 60 * 1000);
   const wanted = countries.map((code) => code.toUpperCase()).filter((code) => /^[A-Z]{2}$/.test(code));
@@ -110,8 +113,15 @@ export async function resumeUnreadCreators(
     },
   });
   const kept: string[] = [];
+  let reReadStopped = false;
   for (const row of rows) {
     if (stop) await stop();
+    /* This pass calls YouTube once or twice per stored channel and used to have
+       no clock: a long queue of unread channels held the run open on its own. */
+    if (deadlineAt != null && Date.now() >= deadlineAt) {
+      reReadStopped = true;
+      break;
+    }
     if (!row.youtubeChannelId || skipYoutubeIds.has(row.youtubeChannelId)) continue;
     try {
       const spoken = await readSpokenLanguage(client, row.youtubeChannelId, stop);
@@ -134,6 +144,9 @@ export async function resumeUnreadCreators(
       if (error instanceof JobCancelled) throw error;
       if (error instanceof YouTubeApiError && error.code === "QUOTA") break;
     }
+  }
+  if (reReadStopped) {
+    logger.info("icp stored re-read stopped", { read: kept.length, queued: rows.length });
   }
   return kept;
 }
@@ -236,6 +249,8 @@ export async function confirmSpokenCreatorIds(
   languages: string[],
   stop?: Stop,
   maxReads = STORED_REREAD_LIMIT,
+  /** The run's own deadline. Past it the loop stops and keeps what it read. */
+  deadlineAt?: number,
 ): Promise<string[]> {
   if (!isSpecificLanguageChoice(languages) || ids.length === 0) return ids;
   const rows = await prisma.creator.findMany({
@@ -247,6 +262,9 @@ export async function confirmSpokenCreatorIds(
   let reads = 0;
   for (const id of ids) {
     if (stop) await stop();
+    /* Same rule as the re-read pass: this one calls YouTube per channel, so it
+       must answer to the run's clock instead of extending it. */
+    if (deadlineAt != null && Date.now() >= deadlineAt) break;
     const row = byId.get(id);
     if (!row?.youtubeChannelId) continue;
     if (row.languageCheckedAt && row.languageReadVersion >= LANGUAGE_READ_VERSION) {

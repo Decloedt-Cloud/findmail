@@ -9,6 +9,7 @@ import { runExport } from "@/lib/jobs/export";
 import { runImport } from "@/lib/jobs/import";
 import { runCompanyImport } from "@/lib/jobs/import-companies";
 import { runPruneInactiveChannels } from "@/lib/jobs/prune-inactive";
+import { runChannelIcpBackfill } from "@/lib/jobs/channel-icp-backfill";
 import { runVerify } from "@/lib/jobs/verify";
 
 export async function applyRetention() {
@@ -67,6 +68,9 @@ export async function runProcessingJob(processingJobId: string, executionId?: st
       return;
     case "PRUNE_INACTIVE_CHANNELS":
       await runPruneInactiveChannels(processingJobId);
+      return;
+    case "WRITE_CHANNEL_ICPS":
+      await runChannelIcpBackfill(processingJobId);
       return;
     case "BUILD_ICP_CSV":
       /* Retired: the staged CSV is gone. A row left queued at deploy time is

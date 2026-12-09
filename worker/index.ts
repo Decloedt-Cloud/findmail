@@ -6,6 +6,7 @@ import { ensureFillPoolJob, FILL_CRON } from "@/lib/jobs/fill-pool";
 import { ensureHarvestIcpJob, HARVEST_CRON } from "@/lib/jobs/harvest-icp";
 import { ensureHfIngestJob, hfIngestCron, resumeInterruptedIngest } from "@/lib/jobs/hf-ingest";
 import { ensurePruneInactiveJob } from "@/lib/jobs/prune-inactive";
+import { CHANNEL_ICPS_CRON, ensureChannelIcpBackfillJob } from "@/lib/jobs/channel-icp-backfill";
 import { recordJobFailure } from "@/lib/jobs/failure";
 import { runProcessingJob } from "@/lib/jobs/runner";
 import { QUEUE_NAME, getQueue } from "@/lib/jobs/queue";
@@ -37,6 +38,10 @@ const worker = new Worker(
       await ensureHfIngestJob();
       return;
     }
+    if (job.name === "schedule-channel-icps") {
+      await ensureChannelIcpBackfillJob();
+      return;
+    }
     await runProcessingJob(String(job.data.processingJobId), job.id);
   },
   { connection, concurrency, lockDuration: 10 * 60 * 1000 },
@@ -58,6 +63,10 @@ worker.on("failed", async (job, error) => {
   }
   if (job.name === "schedule-hf-ingest") {
     logger.error("Hugging Face ingest was not queued", { message: error.message });
+    return;
+  }
+  if (job.name === "schedule-channel-icps") {
+    logger.error("channel profile backfill was not queued", { message: error.message });
     return;
   }
   const maxAttempts = job.opts.attempts ?? 1;
@@ -120,6 +129,11 @@ async function start() {
          scheduler firing every few minutes with nothing to do. */
       await queue.removeJobScheduler("hf-ingest-channels").catch(() => undefined);
     }
+    await queue.upsertJobScheduler(
+      "channel-icps-backfill",
+      { pattern: CHANNEL_ICPS_CRON },
+      { name: "schedule-channel-icps", data: {} },
+    );
     await ensurePruneInactiveJob().catch((error) => {
       logger.error("inactive channel sweep was not queued", { message: error instanceof Error ? error.message : "unknown" });
     });
