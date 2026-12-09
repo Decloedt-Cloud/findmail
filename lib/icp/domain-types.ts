@@ -174,6 +174,37 @@ function domainReplyRow(value: unknown): { path?: unknown; label?: unknown; evid
   return root;
 }
 
+/**
+ * The ways a reply can be unreadable, named one by one.
+ *
+ * All four used to read "the reply was not JSON", which is how a reply cut off by
+ * the output ceiling got mistaken for a parser bug. These are diagnostics, not
+ * copy: `UNREADABLE_REPLY_REASONS` decides the retry, and the log prints the one
+ * that happened.
+ */
+export const UNREADABLE_REPLY_REASONS = [
+  "the reply contained no JSON object",
+  "the reply was cut off before its closing brace",
+  "the reply was not valid JSON",
+] as const;
+
+export type UnreadableReplyReason = (typeof UNREADABLE_REPLY_REASONS)[number];
+
+/** A reply cut short — by the ceiling, or by anything else that stopped it. */
+export const TRUNCATED_REPLY_REASON: UnreadableReplyReason = "the reply was cut off before its closing brace";
+
+/** A `{` count that matches its `}` count: the parser had every brace it needed. */
+function bracesBalanced(text: string): boolean {
+  let depth = 0;
+  for (const character of text) {
+    if (character === "{") depth += 1;
+    else if (character === "}") depth -= 1;
+    /* A stray `}` before its `{` is malformed, not truncated. */
+    if (depth < 0) return true;
+  }
+  return depth === 0;
+}
+
 /** Read the classifier reply. A specific path folds into its listed branch. */
 export function domainProfileFromReply(
   raw: string,
@@ -182,16 +213,30 @@ export function domainProfileFromReply(
 ): { profile: DomainProfile | null; reason: string } {
   const minConfidence = options?.minConfidence ?? MIN_DOMAIN_CONFIDENCE;
   const start = raw.indexOf("{");
+  if (start < 0) return { profile: null, reason: "the reply contained no JSON object" };
   const end = raw.lastIndexOf("}");
-  if (start < 0 || end <= start) return { profile: null, reason: "the reply was not JSON" };
+  if (end <= start) return { profile: null, reason: TRUNCATED_REPLY_REASON };
   let value: unknown;
   try {
     value = JSON.parse(raw.slice(start, end + 1));
   } catch {
-    return { profile: null, reason: "the reply was not JSON" };
+    /* Unbalanced braces mean the reply stopped mid-object: an inner `}` closed
+       first, so `lastIndexOf` cut the slice at the wrong one. Balanced braces that
+       still fail to parse are genuinely malformed. A brace inside a string skews
+       the count, but this only runs on a reply that already failed to parse, so it
+       decides which of two failure names the log carries, not the outcome. */
+    return {
+      profile: null,
+      reason: bracesBalanced(raw.slice(start)) ? "the reply was not valid JSON" : TRUNCATED_REPLY_REASON,
+    };
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    /* The slice always starts with `{` and ends with `}`, so a parsed reply is an
+       object: this is a guard, not a diagnosis. */
+    return { profile: null, reason: "the reply was not valid JSON" };
   }
   const row = domainReplyRow(value);
-  if (!row) return { profile: null, reason: "the reply was not JSON" };
+  if (!row) return { profile: null, reason: "the reply was not valid JSON" };
   const path = canonicalizeDomainPath(row.path);
   const evidence = readEvidence(row.evidence).map((item) => item.replace(/\s+/g, " ").trim().slice(0, 300));
   const parsedScore = readConfidence(row.confidence);

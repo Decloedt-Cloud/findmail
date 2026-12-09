@@ -4,6 +4,8 @@ import {
   domainProfileFromReply,
   MIN_DOMAIN_CONFIDENCE,
   readDomainProfile,
+  TRUNCATED_REPLY_REASON,
+  UNREADABLE_REPLY_REASONS,
   type DomainMatchAudit,
   type DomainProfile,
 } from "@/lib/icp/domain-types";
@@ -75,10 +77,33 @@ function channelDomainPayload(channel: ChannelDomainSource) {
 function shouldRetryDomain(reason: string, status: number) {
   if (status === 429 || status >= 500) return true;
   if (!status || status === 200) {
-    return reason === "the reply was not JSON" || reason.startsWith("http-");
+    /* A reply we could not read is worth exactly one more call: temperature 0
+       makes a replay identical, so the retry changes the budget and, for a
+       malformed object, says so in the prompt. */
+    return (
+      reason.startsWith("http-")
+      || (UNREADABLE_REPLY_REASONS as readonly string[]).includes(reason)
+    );
   }
   return false;
 }
+
+/**
+ * The end of a reply. A cut-off object is only diagnosable from its tail: the
+ * opening fields look perfectly valid, which is what made this failure read as a
+ * parser bug for an entire production run.
+ */
+function tail(raw: string, size = 160): string {
+  const flat = raw.replace(/\s+/g, " ").trim();
+  return flat.length <= size ? flat : `…${flat.slice(-size)}`;
+}
+
+/** Output ceiling. The object is small; the retry gets room in case it was cut. */
+const MAX_TOKENS = 3000;
+const MAX_TOKENS_RETRY = 6000;
+
+/** A larger reply takes longer; 25s aborted the runs that needed the room. */
+const REQUEST_TIMEOUT_MS = 40_000;
 
 /** Classifies the channel once. Null means the profile was too thin to store. */
 export async function writeChannelDomain(channel: ChannelDomainSource): Promise<DomainProfile | null> {
@@ -86,40 +111,61 @@ export async function writeChannelDomain(channel: ChannelDomainSource): Promise<
   if (!apiKey) return null;
   const model = process.env.DEEPSEEK_MODEL?.trim() || "deepseek-chat";
   const url = process.env.DEEPSEEK_API_URL?.trim() || "https://api.deepseek.com/chat/completions";
-  const requestBody = JSON.stringify({
-    model,
-    temperature: 0,
-    max_tokens: 2000,
-    response_format: { type: "json_object" },
-    messages: [
-      { role: "system", content: channelDomainInstructions() },
-      { role: "user", content: JSON.stringify(channelDomainPayload(channel)) },
-    ],
-  });
+
+  /* Built per attempt: the retry spends more room, and on a malformed reply it
+     repeats the one instruction that was ignored. */
+  const body = (attempt: number) => {
+    const strict = attempt > 1
+      ? ["Your previous reply could not be parsed. Return one JSON object, nothing before it, nothing after it."]
+      : [];
+    return JSON.stringify({
+      model,
+      temperature: 0,
+      max_tokens: attempt === 1 ? MAX_TOKENS : MAX_TOKENS_RETRY,
+      response_format: { type: "json_object" },
+      messages: [
+        { role: "system", content: [...strict, channelDomainInstructions()].join("\n") },
+        { role: "user", content: JSON.stringify(channelDomainPayload(channel)) },
+      ],
+    });
+  };
 
   for (let attempt = 1; attempt <= 2; attempt += 1) {
     try {
       const response = await fetch(url, {
         method: "POST",
         headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-        body: requestBody,
-        signal: AbortSignal.timeout(25_000),
+        body: body(attempt),
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
-      const body = (await response.json().catch(() => ({}))) as { choices?: { message?: { content?: string } }[] };
-      const content = body.choices?.[0]?.message?.content ?? "";
+      const payload = (await response.json().catch(() => ({}))) as {
+        choices?: { message?: { content?: string }; finish_reason?: string }[];
+      };
+      const choice = payload.choices?.[0];
+      const content = choice?.message?.content ?? "";
+      const finish = choice?.finish_reason ?? "";
       const read = domainProfileFromReply(content, model, { minConfidence: 0 });
       if (response.ok && read.profile) return read.profile;
-      const reason = response.ok ? read.reason || "unreadable" : `http-${response.status}`;
-      if (attempt === 1 && shouldRetryDomain(reason, response.status)) {
-        logger.warn("channel domain retry", { channelId: channel.id, attempt, reason });
-        continue;
-      }
-      logger.warn("channel domain skipped", {
+      const reason = response.ok
+        ? (read.reason || "unreadable")
+        : `http-${response.status}`;
+      /* `finish=length` is the transport confirming what the parser guessed. */
+      const truncated = finish === "length" || reason === TRUNCATED_REPLY_REASON;
+      const detail = {
         channelId: channel.id,
         attempt,
         status: response.status,
+        ...(finish ? { finish } : {}),
+        contentLength: content.length,
+        ...(truncated ? { truncated: true } : {}),
         reason,
-      });
+        preview: tail(content),
+      };
+      if (attempt === 1 && shouldRetryDomain(reason, response.status)) {
+        logger.warn("channel domain retry", detail);
+        continue;
+      }
+      logger.warn("channel domain skipped", detail);
       return null;
     } catch (error) {
       if (attempt === 1) {

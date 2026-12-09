@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
-import { domainInputHash, domainProfileFromReply, MIN_DOMAIN_CONFIDENCE, readDomainProfile, type DomainProfile } from "@/lib/icp/domain-types";
+import { logger } from "@/lib/logger";
+import { domainInputHash, domainProfileFromReply, readDomainProfile, type DomainProfile } from "@/lib/icp/domain-types";
 import { DOMAIN_TAXONOMY_VERSION, domainTaxonomyPrompt } from "@/lib/icp/domain-taxonomy";
 
 type BrandDomainInput = {
@@ -118,7 +119,10 @@ export async function ensureAdvertiserDomain(brand: BrandDomainInput): Promise<D
   const body = (await response.json().catch(() => ({}))) as { choices?: { message?: { content?: string } }[] };
   const read = domainProfileFromReply(body.choices?.[0]?.message?.content ?? "", model);
   if (!read.profile) {
-    throw new Error(`The advertiser domain was not clear enough to match channels safely. ${read.reason}`);
+    /* The reason is a diagnostic; it belongs in the log, not in an error a person
+       reads. */
+    logger.warn("advertiser domain unreadable", { brandId: brand.id, reason: read.reason });
+    throw new Error("The advertiser domain was not clear enough to match channels safely.");
   }
   const profile = read.profile;
   await prisma.brandIcp.update({
