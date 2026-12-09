@@ -7,18 +7,13 @@ import { icpHost } from "@/lib/icp/identity";
 import { snapshotSearchLanguages } from "@/lib/icp/search-language";
 import { isSpecificLanguageChoice } from "@/lib/youtube/spoken-language";
 import { readDomainMatchAudit } from "@/lib/icp/domain-types";
+import { snapshotRequestId } from "@/lib/icp/request-snapshot";
 import { activeSince } from "@/lib/youtube/qualify";
 
 function snapshotSearchPhase(snapshot: unknown): "catalog" | "writing" | "youtube" | null {
   if (!snapshot || typeof snapshot !== "object") return null;
   const phase = (snapshot as { searchPhase?: unknown }).searchPhase;
   return phase === "catalog" || phase === "writing" || phase === "youtube" ? phase : null;
-}
-
-function snapshotRequestId(snapshot: unknown) {
-  if (!snapshot || typeof snapshot !== "object") return "";
-  const id = (snapshot as { requestId?: unknown }).requestId;
-  return typeof id === "string" ? id : "";
 }
 
 function channelIcpName(value: unknown) {

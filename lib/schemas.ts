@@ -104,6 +104,12 @@ export const wayoAdsIcpMatchQuerySchema = z.object({
   website: z.string().trim().max(500).optional(),
 });
 
+/** Stop the search one request asked for. The request id is what scopes it. */
+export const wayoAdsIcpCancelSchema = z.object({
+  onboardingId: z.string().trim().min(4).max(80),
+  requestId: z.string().trim().min(4).max(80),
+});
+
 export const wayoAdsCreatorQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(50),

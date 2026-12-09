@@ -3,17 +3,12 @@ import { normalizeSearchLanguage, normalizeSearchLanguages, snapshotSearchLangua
 import { ApiError } from "@/lib/authz";
 import { prisma } from "@/lib/db";
 import { icpHost, icpIdentityKey } from "@/lib/icp/identity";
+import { snapshotRequestId } from "@/lib/icp/request-snapshot";
 import { enqueueProcessingJob } from "@/lib/jobs/queue";
 import type { wayoAdsIcpSchema } from "@/lib/schemas";
 import type { z } from "zod";
 
 type IcpInput = z.infer<typeof wayoAdsIcpSchema>;
-
-function snapshotRequestId(snapshot: unknown) {
-  if (!snapshot || typeof snapshot !== "object") return "";
-  const id = (snapshot as { requestId?: unknown }).requestId;
-  return typeof id === "string" ? id : "";
-}
 
 function buildSnapshot(input: IcpInput, maxChannels: number, rounds: number) {
   return {
