@@ -252,6 +252,114 @@ describe("about links as metadata", () => {
   });
 });
 
+describe("a platform page is a presence, not the creator's site", () => {
+  /* Measured on 8,797 stored sites: a marketplace shop or a streaming artist
+     page was the largest class wrongly chosen as "the official website". Every
+     one of them was then crawled, handed to the licensed provider as `etsy.com`
+     or `spotify.com`, and used to mark that platform's own addresses as
+     `isOnOfficialDomain`. */
+
+  it("classifies the storefronts, streaming pages and payment pages", () => {
+    expect(classifyUrl("https://www.etsy.com/shop/LargeFamilyLoveShop")).toBe("platform");
+    expect(classifyUrl("https://open.spotify.com/artist/2kQ9Dvm6dEpxYelyRwiowy")).toBe("platform");
+    expect(classifyUrl("https://music.amazon.it/artists/B009QMV9DU/welo")).toBe("platform");
+    expect(classifyUrl("https://paypal.me/angeladnomada")).toBe("platform");
+    expect(classifyUrl("https://www.amazon.com/shop/erikalodes")).toBe("platform");
+  });
+
+  it("still prefers a real site, and keeps the platform link as evidence", () => {
+    const chosen = chooseOfficialWebsite(extractUrls("https://etsy.com/shop/me https://ma-marque.fr"));
+    expect(chosen.website).toBe("https://ma-marque.fr");
+    expect(chosen.crawlable).toBe(true);
+    expect(chosen.platforms).toEqual(["https://etsy.com/shop/me"]);
+  });
+
+  it("keeps the URL when it is all the creator published, but never crawls it", async () => {
+    const fetched: string[] = [];
+    const domains: string[] = [];
+    const service = new EmailDiscoveryService({
+      maxPages: 3,
+      fetchPage: async (url) => {
+        fetched.push(url);
+        return { ok: true, url, status: 200, body: "<title>Etsy</title>" };
+      },
+      fetchText: async (url) => {
+        fetched.push(url);
+        return { ok: true, url, status: 404, body: "" };
+      },
+      licensedLookup: async (domain) => {
+        domains.push(domain);
+        return [];
+      },
+    });
+    const outcome = await service.discover({
+      description: "Ma boutique en ligne.",
+      channelUrl: "https://www.youtube.com/channel/UC_p",
+      links: ["etsy.com/shop/ma-boutique"],
+    });
+    /* The row keeps a reachable path… */
+    expect(outcome.website.officialWebsiteUrl).toBe("https://etsy.com/shop/ma-boutique");
+    /* …but nothing is spent on a page that cannot carry the creator's address,
+       and the licensed provider is never asked about etsy.com. */
+    expect(outcome.website.crawlable).toBe(false);
+    expect(fetched).toEqual([]);
+    expect(domains).toEqual([]);
+  });
+});
+
+describe("a page about the creator on someone else's host", () => {
+  /* The measured mistake: Next Wave published the Casino de Paris ticket page
+     and the venue's box office became the creator's contact. */
+
+  it("downgrades the address it returns, without dropping it", async () => {
+    const service = new EmailDiscoveryService({
+      maxPages: 2,
+      fetchPage: async (url) => {
+        const isRoot = new URL(url).pathname === "/";
+        const body = `<title>${isRoot ? "Bobino — Music-Hall" : "Anne Roumanoff — Bobino"}</title>
+          <a href="mailto:billetterie@bobino.fr">Billetterie</a>`;
+        return { ok: true, url, status: 200, body };
+      },
+      fetchText: async (url) => ({ ok: true, url, status: 404, body: "" }),
+    });
+    const outcome = await service.discover({
+      description: "Anne Roumanoff en spectacle.",
+      channelUrl: "https://www.youtube.com/channel/UC_a",
+      channelName: "Anne Roumanoff",
+      links: ["https://bobino.fr/event-pro/anne-roumanoff"],
+    });
+    const contact = outcome.emails.find((email) => email.normalizedEmail === "billetterie@bobino.fr");
+    expect(contact).toBeDefined();
+    /* It is the venue's address, not the performer's. Kept for a human, no
+       longer claimed as belonging to the creator. */
+    expect(contact?.isOnOfficialDomain).toBe(false);
+    expect(contact?.confidenceStatus).toBe("LOW");
+    expect(contact?.verificationStatus).toBe("NEEDS_REVIEW");
+  });
+
+  it("leaves a producer's own site untouched when the root brand matches", async () => {
+    const service = new EmailDiscoveryService({
+      maxPages: 2,
+      fetchPage: async (url) => {
+        const isRoot = new URL(url).pathname === "/";
+        const body = `<title>${isRoot ? "Four and Half | Property Management Company" : "The Property Management Show"}</title>
+          <a href="mailto:hello@fourandhalf.com">Contact</a>`;
+        return { ok: true, url, status: 200, body };
+      },
+      fetchText: async (url) => ({ ok: true, url, status: 404, body: "" }),
+    });
+    const outcome = await service.discover({
+      description: "Le podcast de la gestion locative.",
+      channelUrl: "https://www.youtube.com/channel/UC_f",
+      channelName: "The Property Management Show",
+      links: ["https://fourandhalf.com/property-management-podcast"],
+    });
+    const contact = outcome.emails.find((email) => email.normalizedEmail === "hello@fourandhalf.com");
+    expect(contact?.isOnOfficialDomain).toBe(true);
+    expect(contact?.confidenceStatus).toBe("HIGH");
+  });
+});
+
 describe("optional providers", () => {
   it("stays unconfigured without credentials and does not claim verification", async () => {
     const provider = verificationProviderFromEnv({ provider: "zerobounce", apiKey: "" });

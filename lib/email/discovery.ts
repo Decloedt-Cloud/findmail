@@ -2,6 +2,7 @@ import { extractEmailsFromHtml, extractEmailsFromText, pageTitle } from "@/lib/e
 import { isSameSite } from "@/lib/email/normalize";
 import { statusAfterSyntaxCheck, type EmailVerificationStatus } from "@/lib/email/status";
 import { candidateContactUrls, chooseOfficialWebsite, domainFromWebsite, extractUrls } from "@/lib/email/website";
+import { isThirdPartyPage, pathNamesCreator } from "@/lib/email/ownership";
 import { mergeSocialProfiles, socialProfilesFromText, type SocialProfiles } from "@/lib/youtube/contacts";
 import { pathAllowedByRobots, parseRobots, type RobotRules } from "@/lib/robots";
 
@@ -29,6 +30,13 @@ export type WebsiteDiscovery = {
   websiteStatus: "FOUND" | "UNAVAILABLE";
   websiteEvidence: string;
   hubs: string[];
+  /**
+   * Whether the stored URL is the creator's own site and safe to crawl.
+   * `false` for a platform page (marketplace, streaming, payment): the URL is
+   * kept as a reachable presence, but the page cannot carry the creator's
+   * address and its host belongs to the platform.
+   */
+  crawlable: boolean;
 };
 
 /** Everything one public crawl of a channel leaves behind. */
@@ -72,6 +80,7 @@ export class EmailDiscoveryService {
       websiteStatus: chosen.website ? "FOUND" : "UNAVAILABLE",
       websiteEvidence: chosen.evidence,
       hubs: chosen.hubs,
+      crawlable: chosen.crawlable,
     };
   }
 
@@ -88,6 +97,8 @@ export class EmailDiscoveryService {
     channelUrl: string;
     existingWebsite?: string | null;
     links?: string[];
+    /** Read only to judge whether the chosen site is really the creator's. */
+    channelName?: string | null;
   }): Promise<EmailDiscoveryOutcome> {
     const notes: string[] = [];
     const metadata = metadataText(input.description, input.links);
@@ -101,12 +112,19 @@ export class EmailDiscoveryService {
       );
     }
 
+    /* A platform page is kept as a presence but never scanned or sent to the
+       licensed provider: it is not the creator's site. */
     const pagesToScan = [...website.hubs];
-    if (website.officialWebsiteUrl) pagesToScan.push(website.officialWebsiteUrl);
+    if (website.crawlable && website.officialWebsiteUrl) pagesToScan.push(website.officialWebsiteUrl);
+
+    /* Robots rules for the chosen site, kept so the ownership check below can
+       read the root without fetching robots.txt twice. */
+    let siteRules: RobotRules | null = null;
 
     for (const startUrl of pagesToScan) {
-      const scanned = await this.scanSite(startUrl, notes);
-      for (const page of scanned) {
+      const { pages, rules } = await this.scanSite(startUrl, notes);
+      if (startUrl === website.officialWebsiteUrl) siteRules = rules;
+      for (const page of pages) {
         const title = pageTitle(page.body);
         socials = mergeSocialProfiles(socials, socialProfilesFromText(page.body));
         for (const found of extractEmailsFromHtml(page.body)) {
@@ -126,7 +144,42 @@ export class EmailDiscoveryService {
       }
     }
 
-    if (website.officialWebsiteUrl && this.options.licensedLookup) {
+    /* Is the chosen site a page about the creator on someone else's host?
+       Asked only when the URL is an inner page that already names them — a root
+       or an ordinary subpage costs no extra request. Deciding needs the host's
+       own brand, which lives at its root; `scanSite` fetches the chosen URL, not
+       the root, so this is the one request the judgement costs. */
+    const aboutCreator =
+      website.crawlable && website.officialWebsiteUrl
+        ? pathNamesCreator({ channelName: input.channelName, websiteUrl: website.officialWebsiteUrl })
+        : false;
+    let rootTitle: string | null = null;
+    if (aboutCreator && siteRules && website.officialWebsiteUrl) {
+      let rootOrigin: string | null = null;
+      try {
+        rootOrigin = new URL(website.officialWebsiteUrl).origin;
+      } catch {
+        rootOrigin = null;
+      }
+      if (rootOrigin && pathAllowedByRobots("/", siteRules)) {
+        const root = await this.options.fetchPage(rootOrigin);
+        if (root.ok && root.status < 400) rootTitle = pageTitle(root.body);
+      }
+    }
+
+    const thirdPartyPage =
+      aboutCreator && website.officialWebsiteUrl
+        ? isThirdPartyPage({
+            channelName: input.channelName,
+            websiteUrl: website.officialWebsiteUrl,
+            rootTitle,
+          })
+        : false;
+    if (thirdPartyPage) {
+      notes.push("Chosen site is a page about the channel on someone else's host; its addresses were downgraded");
+    }
+
+    if (website.crawlable && website.officialWebsiteUrl && this.options.licensedLookup) {
       try {
         const domain = domainFromWebsite(website.officialWebsiteUrl);
         const licensed = await this.options.licensedLookup(domain);
@@ -146,11 +199,22 @@ export class EmailDiscoveryService {
       website,
       socials,
       notes,
-      emails: deduped.map((email) => ({
-        ...email,
-        verificationStatus: statusAfterSyntaxCheck(true, ambiguous && !email.isOnOfficialDomain),
-        confidenceStatus: ambiguous && !email.isOnOfficialDomain ? "AMBIGUOUS" : email.confidenceStatus,
-      })),
+      emails: deduped.map((email) => {
+        /* An address on a host that belongs to somebody else is that somebody's
+           address. Downgraded, never dropped: the row keeps the contact and a
+           reviewer can still see it. */
+        const foreignHost = thirdPartyPage && email.isOnOfficialDomain;
+        return {
+          ...email,
+          isOnOfficialDomain: foreignHost ? false : email.isOnOfficialDomain,
+          verificationStatus: statusAfterSyntaxCheck(true, foreignHost || (ambiguous && !email.isOnOfficialDomain)),
+          confidenceStatus: foreignHost
+            ? "LOW"
+            : ambiguous && !email.isOnOfficialDomain
+              ? "AMBIGUOUS"
+              : email.confidenceStatus,
+        };
+      }),
     };
   }
 
@@ -189,13 +253,23 @@ export class EmailDiscoveryService {
     };
   }
 
-  private async scanSite(startUrl: string, notes: string[]) {
+  /**
+   * Crawl one site, from the URL the creator published.
+   *
+   * Returns the robot rules it read along with the pages, so a caller that needs
+   * the site root later can check it without fetching `robots.txt` again.
+   * `rules: null` means the site was skipped before robots could be read.
+   */
+  private async scanSite(
+    startUrl: string,
+    notes: string[],
+  ): Promise<{ pages: { url: string; body: string }[]; rules: RobotRules | null }> {
     let origin: URL;
     try {
       origin = new URL(startUrl);
     } catch {
       notes.push(`Skipped an invalid website URL`);
-      return [];
+      return { pages: [], rules: null };
     }
     const robotsUrl = `${origin.origin}/robots.txt`;
     const robotsResponse = await this.options.fetchText(robotsUrl);
@@ -203,13 +277,13 @@ export class EmailDiscoveryService {
     if (!robotsResponse.ok) {
       if (!/404/.test(robotsResponse.error)) {
         notes.push(`Skipped ${origin.hostname} because robots.txt could not be read`);
-        return [];
+        return { pages: [], rules: null };
       }
     } else if (robotsResponse.status === 404) {
       rules = { allow: [], disallow: [] };
     } else if (robotsResponse.status >= 400) {
       notes.push(`Skipped ${origin.hostname} because robots.txt returned ${robotsResponse.status}`);
-      return [];
+      return { pages: [], rules: null };
     } else {
       rules = parseRobots(robotsResponse.body, "WayoAdsCreatorEmailFinder");
     }
@@ -250,7 +324,7 @@ export class EmailDiscoveryService {
       if (page.status >= 400 || !page.body) continue;
       pages.push({ url: page.url, body: page.body });
     }
-    return pages;
+    return { pages, rules };
   }
 }
 

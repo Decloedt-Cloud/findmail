@@ -662,6 +662,7 @@ export async function runHarvestIcp(jobId: string) {
         outcome = await probeContact({
           description: channel.description || null,
           channelUrl: channelUrlOf(channel),
+          channelName: channel.title,
           /* The About links were read beside the country, on a page the harvest
              already fetches. Without them a channel that keeps its site in the
              Links section is "no description" and the crawl has no page. */

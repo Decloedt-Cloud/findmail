@@ -72,11 +72,14 @@ export async function probeContact(input: {
   existingWebsite?: string | null;
   /** About-panel links: published by the creator, absent from the description. */
   links?: string[];
+  /** The channel's own name, to judge whether the chosen site is really theirs. */
+  channelName?: string | null;
 }): Promise<EmailDiscoveryOutcome> {
   return contactDiscoveryService().discover({
     description: input.description,
     channelUrl: input.channelUrl,
     existingWebsite: input.existingWebsite ?? null,
     links: input.links ?? [],
+    channelName: input.channelName ?? null,
   });
 }

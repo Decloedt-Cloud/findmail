@@ -48,6 +48,33 @@ function hostOf(value: string) {
   }
 }
 
+/**
+ * Hosts that sell, stream or host a page *about* the creator: a marketplace
+ * shop, a streaming artist page, a payment or gig page.
+ *
+ * These are a real presence and a creator often publishes nothing else, so the
+ * URL is kept. It is not the creator's site: the page belongs to the platform,
+ * never publishes the creator's address, and handing the host to a licensed
+ * provider queries the platform, not the creator. Measured on 8,797 stored
+ * sites: a page like this was the single largest class wrongly chosen as "the
+ * official website", about 70% of everything the URL-shape test flagged.
+ */
+export const PLATFORM_HOSTS = [
+  /* Marketplaces and storefronts. */
+  "etsy.com", "amazon.com", "amazon.fr", "amazon.de", "amazon.co.uk", "amazon.it", "amazon.es",
+  "ebay.com", "ebay.fr", "gumroad.com", "redbubble.com", "spring.com", "teespring.com",
+  "depop.com", "vinted.com", "leboncoin.fr", "fnac.com", "cdiscount.com", "discogs.com",
+  /* Streaming, music and podcast catalogues. */
+  "spotify.com", "music.apple.com", "apps.apple.com", "podcasts.apple.com",
+  "soundcloud.com", "deezer.com", "bandcamp.com", "audible.com", "audible.fr", "iheart.com",
+  /* Courses, gigs, payment and funding. */
+  "udemy.com", "skillshare.com", "teachable.com", "fiverr.com", "upwork.com",
+  "paypal.me", "paypal.com", "lydia-app.com", "leetchi.com", "gofundme.com",
+  /* Link-in-bio and messaging channels not already in the hub list. */
+  "link.me", "whatsapp.com",
+];
+
+
 function matchesHost(host: string, suffixes: string[]) {
   return suffixes.some((suffix) => host === suffix || host.endsWith(`.${suffix}`));
 }
@@ -94,31 +121,40 @@ export function extractUrls(text: string) {
     .filter((value, index, all) => all.indexOf(value) === index);
 }
 
-export function classifyUrl(value: string): "social" | "hub" | "website" | "invalid" {
+export function classifyUrl(value: string): "social" | "hub" | "platform" | "website" | "invalid" {
   const host = hostOf(value);
   if (!host) return "invalid";
   if (matchesHost(host, SOCIAL_HOSTS)) return "social";
   if (matchesHost(host, HUB_HOSTS)) return "hub";
+  if (matchesHost(host, PLATFORM_HOSTS)) return "platform";
   return "website";
 }
 
 export function chooseOfficialWebsite(links: string[]) {
   const websites: string[] = [];
   const hubs: string[] = [];
+  const platforms: string[] = [];
   for (const link of links) {
     const kind = classifyUrl(link);
     if (kind === "website") websites.push(link);
     if (kind === "hub") hubs.push(link);
+    if (kind === "platform") platforms.push(link);
   }
-  const website = websites[0] ?? null;
+  /* A platform page is the creator's presence, not their site. The URL is kept
+     so the row keeps a reachable path, but `crawlable` is false: the page cannot
+     carry the creator's address and its host would only be the platform's. */
+  const website = websites[0] ?? platforms[0] ?? null;
+  const crawlable = websites.length > 0;
   const evidence = website
-    ? websites.length === 1
-      ? "Linked from the channel description or public channel links."
-      : `First of ${websites.length} public links. Other links were not treated as the official website: ${websites.slice(1, 4).join(", ")}`
+    ? websites.length > 0
+      ? websites.length === 1
+        ? "Linked from the channel description or public channel links."
+        : `First of ${websites.length} public links. Other links were not treated as the official website: ${websites.slice(1, 4).join(", ")}`
+      : "Only a platform page (storefront, streaming or payment) was published. Kept as a presence; not crawled as the creator's website."
     : hubs.length > 0
       ? "Only a link hub was published. It was not stored as the official website."
       : "No official website was found in public channel metadata.";
-  return { website, hubs, otherWebsites: websites.slice(1), evidence };
+  return { website, crawlable, hubs, platforms, otherWebsites: websites.slice(1), evidence };
 }
 
 export const CONTACT_PATHS = ["/contact", "/contact-us", "/about", "/business", "/partnerships", "/work-with-me"];

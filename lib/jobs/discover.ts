@@ -171,6 +171,7 @@ export async function runDiscoverCreators(jobId: string) {
           description: channel.description,
           channelUrl: saved.creator.channelUrl,
           existingWebsite: saved.creator.officialWebsiteUrl,
+          channelName: channel.title,
         });
         foundEmails = await applyEmailOutcome(saved.creator.id, outcome.website, outcome.emails, outcome.socials);
       }
@@ -506,6 +507,7 @@ export async function runEmailDiscovery(jobId: string) {
         description: creator.description,
         channelUrl: creator.channelUrl,
         existingWebsite: creator.officialWebsiteUrl,
+        channelName: creator.channelName,
       });
       const created = await applyEmailOutcome(creator.id, outcome.website, outcome.emails, outcome.socials);
       if (outcome.emails.length === 0) noEmail += 1;

@@ -616,6 +616,7 @@ async function discoverContactIfMissing(creatorId: string) {
   const creator = await prisma.creator.findUnique({
     where: { id: creatorId },
     select: {
+      channelName: true,
       description: true,
       channelUrl: true,
       officialWebsiteUrl: true,
@@ -647,6 +648,7 @@ async function discoverContactIfMissing(creatorId: string) {
       description: creator.description,
       channelUrl: creator.channelUrl,
       existingWebsite: creator.officialWebsiteUrl,
+      channelName: creator.channelName,
     });
     await applyEmailOutcome(creatorId, outcome.website, outcome.emails, outcome.socials);
   } catch (error) {

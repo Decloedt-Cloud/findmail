@@ -11,6 +11,7 @@ export async function discoverPublicEmail(creatorId: string) {
     where: { id: creatorId },
     select: {
       id: true,
+      channelName: true,
       description: true,
       channelUrl: true,
       officialWebsiteUrl: true,
@@ -28,6 +29,7 @@ export async function discoverPublicEmail(creatorId: string) {
     description: creator.description,
     channelUrl: creator.channelUrl,
     existingWebsite: creator.officialWebsiteUrl,
+    channelName: creator.channelName,
   });
   const stored = await applyEmailOutcome(creator.id, outcome.website, outcome.emails, outcome.socials);
   logger.info("icp public email", {
