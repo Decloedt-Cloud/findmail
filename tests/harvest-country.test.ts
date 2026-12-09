@@ -125,6 +125,26 @@ describe("harvest country", () => {
       expect(verdict.language).toBeNull();
     });
 
+    it("does not override a declared country with the titles' language", async () => {
+      /* Seen in a measured FR slice: a Brazilian channel and a Canadian one were
+         accepted as French because their uploads read as French. A declaration
+         names a country; a title guess does not outrank it. */
+      const brazilian = await resolveHarvestCountry(
+        { listUploads: async () => frenchTitles },
+        channel({ country: "BR", description: "Dicas de marketing." }),
+        "FR",
+      );
+      expect(brazilian.ok).toBe(false);
+      expect(brazilian.declared).toBe("BR");
+
+      const canadian = await resolveHarvestCountry(
+        { listUploads: async () => frenchTitles },
+        channel({ country: "CA", description: "Marketing." }),
+        "FR",
+      );
+      expect(canadian.ok).toBe(false);
+    });
+
     it("accepts either language of a market that publishes in two", async () => {
       const dutch = await resolveHarvestCountry(
         {

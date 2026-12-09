@@ -101,10 +101,16 @@ export async function resolveHarvestCountry(
     return { ok: true, evidence: "content", declared: channel.country, inferred: read.countries, language: null };
   }
 
-  const language = languageOf(texts, marketSearchLanguages(country));
-  if (language) {
-    return { ok: true, evidence: "language", declared: channel.country, inferred: read.countries, language };
+  /* Language is the weakest evidence and the easiest to be wrong about. In a
+     measured slice it accepted a Brazilian channel ("1Soalheiro") and a Canadian
+     one ("La Presse") as French creators, because their titles happened to read
+     as French. A declaration that names another country outranks a title guess:
+     language only stands in for an About tab that is empty or unreadable. */
+  if (!(channel.country ?? "").trim()) {
+    const language = languageOf(texts, marketSearchLanguages(country));
+    if (language) {
+      return { ok: true, evidence: "language", declared: channel.country, inferred: read.countries, language };
+    }
   }
-
   return { ok: false, evidence: "none", declared: channel.country, inferred: read.countries, language: null };
 }

@@ -159,6 +159,26 @@ describe("website selection", () => {
     expect(chosen.hubs).toEqual(["https://linktr.ee/creator"]);
   });
 
+  it("reads a bare domain written in prose as the official site", () => {
+    /* How creators actually write it. Without this the crawl had no website to
+       visit and dropped the channel as unreachable. */
+    const links = extractUrls("StrategeMarketing.com est la première source de marketing qui rapporte.");
+    expect(links).toContain("https://StrategeMarketing.com");
+    expect(chooseOfficialWebsite(links).website).toBe("https://StrategeMarketing.com");
+    expect(extractUrls("Mon site : agence-nova.fr — contact@agence-nova.fr")).toContain("https://agence-nova.fr");
+  });
+
+  it("does not read a file name or an abbreviation as a website", () => {
+    expect(extractUrls("Photo.png, vidéo.mp4, e.g. ceci, etc.")).toEqual([]);
+    expect(extractUrls("Version 2.5 et iOS14.2")).toEqual([]);
+  });
+
+  it("still classifies a bare social profile or link hub", () => {
+    expect(classifyUrl("https://instagram.com/creator")).toBe("social");
+    const links = extractUrls("instagram.com/creator linktr.ee/creator");
+    expect(chooseOfficialWebsite(links).hubs).toEqual(["https://linktr.ee/creator"]);
+  });
+
   it("reports the website as unavailable when nothing qualifies", () => {
     const service = new EmailDiscoveryService({
       maxPages: 2,

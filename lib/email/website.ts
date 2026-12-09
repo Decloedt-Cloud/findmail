@@ -52,10 +52,44 @@ function matchesHost(host: string, suffixes: string[]) {
   return suffixes.some((suffix) => host === suffix || host.endsWith(`.${suffix}`));
 }
 
+/**
+ * TLDs that may end a bare domain ("StrategeMarketing.com", not
+ * "https://stratege marketing.com"). A closed list because the bare form is
+ * otherwise ambiguous: `photo.png`, `video.mp4`, `e.g.` and `etc.` all look like
+ * `word.tld`, and `assessEmail`-style crawling of a file name would waste the
+ * page budget on a 404.
+ */
+const BARE_TLDS = new Set([
+  "com", "net", "org", "edu", "gov", "int", "biz", "info", "name", "pro",
+  "io", "co", "app", "dev", "ai", "so", "sh", "gg", "tv", "ly", "fm", "me",
+  "xyz", "site", "online", "store", "shop", "tech", "agency", "studio",
+  "design", "digital", "marketing", "consulting", "group", "media", "blog",
+  /* Markets the harvest rotates on, so a local domain is not ignored. */
+  "fr", "be", "de", "it", "es", "nl", "pt", "pl", "se", "ma", "ae", "ca",
+  "uk", "us", "ch", "at", "dk", "no", "fi", "ie", "gr", "ro", "cz", "hu",
+  "lu", "mc", "tn", "dz", "sa", "qa", "kw", "bh", "om", "eg",
+  /* Every host the crawler already knows contributes its own last label, so a
+     bare "linktr.ee/me" or "bio.link/me" is read like its https form. Kept in
+     one place with the host lists instead of a second hand-maintained list. */
+  ...[...SOCIAL_HOSTS, ...HUB_HOSTS]
+    .map((host) => host.split(".").pop() ?? "")
+    .filter((label) => label.length >= 2),
+]);
+
 export function extractUrls(text: string) {
   const matches = text.match(/https?:\/\/[^\s<>"'`)\]]+/gi) ?? [];
   const www = text.match(/\bwww\.[a-z0-9.-]+\.[a-z]{2,}(?:\/[^\s<>"'`)\]]*)?/gi) ?? [];
-  return [...matches, ...www.map((value) => `https://${value}`)]
+  /* A creator writes "mychannel.com" far more often than "https://mychannel.com".
+     Without this the harvest read no website, crawled nothing, and dropped the
+     channel as unreachable — ten out of ten in a measured slice. */
+  const bare = [...text.matchAll(/\b[a-z0-9][a-z0-9.-]*\.([a-z]{2,24})\b(?:\/[^\s<>"'`)\]]*)?/gi)]
+    .filter((match) => BARE_TLDS.has((match[1] ?? "").toLowerCase()))
+    .map((match) => match[0]);
+  return [
+    ...matches,
+    ...www.map((value) => `https://${value}`),
+    ...bare.map((value) => `https://${value}`),
+  ]
     .map((value) => value.replace(/[.,;:!?]+$/, ""))
     .filter((value, index, all) => all.indexOf(value) === index);
 }
