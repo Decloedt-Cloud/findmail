@@ -37,6 +37,16 @@ export type WebsiteDiscovery = {
    * address and its host belongs to the platform.
    */
   crawlable: boolean;
+  /**
+   * The URL the chosen site actually served, when it is not the stored one — a
+   * shortener redirects away from itself.
+   *
+   * `null` means the crawl never reached it. That is **not** evidence that a
+   * contact is off-domain: a robots wall, a timeout, or a page over the size
+   * limit all leave us ignorant. A caller that rewrites stored confidence must
+   * wait for a resolution instead of reading `null` as a verdict.
+   */
+  resolvedWebsiteUrl: string | null;
 };
 
 /** Everything one public crawl of a channel leaves behind. */
@@ -81,6 +91,8 @@ export class EmailDiscoveryService {
       websiteEvidence: chosen.evidence,
       hubs: chosen.hubs,
       crawlable: chosen.crawlable,
+      /* Filled in by `discover` once the crawl reports where it landed. */
+      resolvedWebsiteUrl: null,
     };
   }
 
@@ -136,6 +148,9 @@ export class EmailDiscoveryService {
       if (startUrl === website.officialWebsiteUrl) {
         siteRules = rules;
         landed = pages[0]?.url ?? null;
+        /* Recorded even when it equals the stored URL: a caller must be able to
+           tell "reached, address is right" from "never reached". */
+        website.resolvedWebsiteUrl = landed;
         if (shortener && landed) effectiveSite = landed;
       }
       for (const page of pages) {

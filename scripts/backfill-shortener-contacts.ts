@@ -175,6 +175,7 @@ async function main() {
   const discovery = discoveryService();
   let upgraded = 0;
   let unchanged = 0;
+  let skipped = 0;
   let failed = 0;
 
   for (let index = 0; index < targets.length; index += 1) {
@@ -186,6 +187,20 @@ async function main() {
         existingWebsite: row.officialWebsiteUrl,
         channelName: row.channelName,
       });
+
+      /**
+       * A shortener that never resolved is an absence of evidence, not a
+       * verdict. Writing here would compare a real contact to `bit.ly` and
+       * overwrite a correct `HIGH` with `LOW` — which is exactly what a run did
+       * to six legitimate contacts before this guard existed.
+       */
+      if (outcome.website.resolvedWebsiteUrl === null) {
+        skipped += 1;
+        if (logEach) {
+          console.log(`skipped ${row.youtubeChannelId} · ${row.channelName} (site never reached; nothing overwritten)`);
+        }
+        continue;
+      }
 
       const fresh = new Map(outcome.emails.map((email) => [email.normalizedEmail, email]));
       let wrote = 0;
@@ -224,7 +239,7 @@ async function main() {
       if (wrote === 0) {
         unchanged += 1;
         if (logEach) {
-          console.log(`unchanged ${row.youtubeChannelId} · ${row.channelName} (short link did not resolve to a new site)`);
+          console.log(`unchanged ${row.youtubeChannelId} · ${row.channelName} (already matches where the link lands)`);
         }
       } else if (logEach) {
         console.log(`reconciled ${row.youtubeChannelId} · ${row.channelName} · ${wrote} contact(s)`);
@@ -238,11 +253,14 @@ async function main() {
     }
 
     if ((index + 1) % 10 === 0 || index + 1 === targets.length) {
-      console.log(`progress ${index + 1}/${targets.length} (contacts written ${upgraded}, unchanged ${unchanged}, failed ${failed})`);
+      console.log(`progress ${index + 1}/${targets.length} (contacts written ${upgraded}, unchanged ${unchanged}, skipped ${skipped}, failed ${failed})`);
     }
   }
 
-  console.log(`done: ${upgraded} contact(s) reconciled, ${unchanged} row(s) unchanged, ${failed} failed`);
+  console.log(
+    `done: ${upgraded} contact(s) reconciled, ${unchanged} row(s) unchanged, ` +
+      `${skipped} skipped (site never reached — nothing overwritten), ${failed} failed`,
+  );
 }
 
 main()

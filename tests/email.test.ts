@@ -4,7 +4,7 @@ import { extractEmailsFromHtml, extractEmailsFromText } from "@/lib/email/extrac
 import { canTransitionEmailStatus, emailStatusLabel, statusAfterSyntaxCheck, statusFromVerificationResult, transitionEmailStatus } from "@/lib/email/status";
 import { describeJobItem } from "@/lib/jobs/item-outcome";
 import { emptyVerificationOutcomeSummary, tallyVerificationResult, verificationOutcomeFromPayload } from "@/lib/jobs/verify-summary";
-import { chooseOfficialWebsite, classifyUrl, extractUrls } from "@/lib/email/website";
+import { chooseOfficialWebsite, classifyUrl, extractUrls, isFreeMailHost } from "@/lib/email/website";
 import {
   hunterEmailsFromResponse,
   mapInstantlyVerification,
@@ -191,6 +191,17 @@ describe("website selection", () => {
     expect(classifyUrl("https://orange.fr")).toBe("email");
     expect(chooseOfficialWebsite(["https://gmail.com"]).website).toBeNull();
     expect(chooseOfficialWebsite(["https://gmail.com", "https://ma-marque.fr"]).website).toBe("https://ma-marque.fr");
+  });
+
+  it("recognises a mail provider from a bare domain", () => {
+    /* The repair pass reads the domain out of the address, which has no scheme.
+       `new URL("gmail.com")` throws, so this used to answer "no" every time and
+       a broken catalogue looked clean. */
+    expect(isFreeMailHost("gmail.com")).toBe(true);
+    expect(isFreeMailHost("GMAIL.COM")).toBe(true);
+    expect(isFreeMailHost("orange.fr")).toBe(true);
+    expect(isFreeMailHost("ma-marque.fr")).toBe(false);
+    expect(isFreeMailHost("")).toBe(false);
   });
 
   it("still classifies a bare social profile or link hub", () => {
@@ -469,6 +480,41 @@ describe("a shortened link is a pointer, not a site", () => {
     });
     expect(domains).toEqual([]);
     expect(outcome.emails).toEqual([]);
+  });
+
+  it("tells a reached site from an unreachable one", async () => {
+    /* A caller that rewrites stored confidence must be able to tell "reached,
+       the address is right" from "never reached". Reading the second as a
+       verdict demoted six legitimate contacts in a real run. */
+    const reachable = new EmailDiscoveryService({
+      maxPages: 1,
+      fetchPage: async (url) => ({
+        ok: true,
+        url: url.startsWith("https://bit.ly/") ? "https://ma-boutique.fr/" : url,
+        status: 200,
+        body: "<title>Ma Boutique</title>",
+      }),
+      fetchText: async (url) => ({ ok: true, url, status: 404, body: "" }),
+    });
+    const ok = await reachable.discover({
+      description: "Ma boutique.",
+      channelUrl: "https://www.youtube.com/channel/UC_r",
+      links: ["https://bit.ly/3reachable"],
+    });
+    expect(ok.website.resolvedWebsiteUrl).toBe("https://ma-boutique.fr/");
+
+    const unreachable = new EmailDiscoveryService({
+      maxPages: 1,
+      /* robots.txt unreadable: the scan gives up before any page. */
+      fetchText: async () => ({ ok: false, url: "", error: "Fetch failed" }),
+      fetchPage: async (url) => ({ ok: false, url, error: "unused" }),
+    });
+    const blind = await unreachable.discover({
+      description: "Ma boutique.",
+      channelUrl: "https://www.youtube.com/channel/UC_b",
+      links: ["https://bit.ly/3unreachable"],
+    });
+    expect(blind.website.resolvedWebsiteUrl).toBeNull();
   });
 });
 

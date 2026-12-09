@@ -49,6 +49,21 @@ function hostOf(value: string) {
 }
 
 /**
+ * Host of a URL **or** of a bare domain.
+ *
+ * `hostOf` calls `new URL`, which throws without a scheme, so
+ * `isFreeMailHost("gmail.com")` was silently always false — a repair pass looked
+ * for wrong addresses, found none, and reported a clean catalogue. Anything
+ * comparing a domain taken out of an email needs this form.
+ */
+function hostOfLoose(value: string) {
+  const trimmed = (value ?? "").trim();
+  const direct = hostOf(trimmed);
+  if (direct) return direct;
+  return /^[a-z0-9][a-z0-9.-]*\.[a-z]{2,24}$/i.test(trimmed) ? trimmed.replace(/^www\./, "").toLowerCase() : "";
+}
+
+/**
  * Hosts that sell, stream or host a page *about* the creator: a marketplace
  * shop, a streaming artist page, a payment or gig page.
  *
@@ -115,7 +130,7 @@ export const SHORTENER_HOSTS = [
 ];
 
 export function isShortenerHost(value: string): boolean {
-  const host = hostOf(value);
+  const host = hostOfLoose(value);
   return host !== "" && matchesHost(host, SHORTENER_HOSTS);
 }
 
@@ -140,7 +155,7 @@ export const FREE_MAIL_HOSTS = [
 ];
 
 export function isFreeMailHost(value: string): boolean {
-  const host = hostOf(value);
+  const host = hostOfLoose(value);
   return host !== "" && matchesHost(host, FREE_MAIL_HOSTS);
 }
 
