@@ -7,7 +7,7 @@ import { ICP_MAX_SUBSCRIBERS, ICP_MIN_SUBSCRIBERS } from "@/lib/icp/audience";
 import { publishedAfterIso } from "@/lib/icp/queries";
 import { JobCancelled, isCancelled, markRunning, throwIfCancelled } from "@/lib/jobs/progress";
 import { enqueueProcessingJob, removeQueuedBullJob } from "@/lib/jobs/queue";
-import { selectHarvestTarget, SLICE_COUNTRIES, type HarvestHistoryEntry } from "@/lib/jobs/harvest-slice";
+import { namedHarvestSlice, selectHarvestTarget, SLICE_COUNTRIES, type HarvestHistoryEntry } from "@/lib/jobs/harvest-slice";
 import { createCallPacer } from "@/lib/jobs/harvest-pace";
 import { mapPool } from "@/lib/icp/map-pool";
 import { isStaleHarvestRun } from "@/lib/jobs/harvest-stale";
@@ -284,7 +284,15 @@ export async function harvestBlockedReason(now = new Date()): Promise<string | n
  * cannot run now: no Invidious instance, a run in flight, a user search or an
  * ICP match in the way, or a cooldown after a rate limit.
  */
-export async function ensureHarvestIcpJob(now = new Date()): Promise<string | null> {
+export async function ensureHarvestIcpJob(
+  now = new Date(),
+  /**
+   * A slice named by hand, for a measurement run (`npm run harvest:icp --
+   * --domain=… --country=…`). Omitted, the sweep takes the pair that waited
+   * longest.
+   */
+  named?: { domainId: string; country: string },
+): Promise<string | null> {
   /* A run the worker never finished must not block the sweep forever. */
   await recoverStaleHarvestRuns(now).catch((error) => {
     logger.warn("harvest stale recovery skipped", {
@@ -293,8 +301,20 @@ export async function ensureHarvestIcpJob(now = new Date()): Promise<string | nu
   });
   if (await harvestBlockedReason(now)) return null;
 
-  const target = await nextHarvestTarget();
-  if (!target) return null;
+  const target = named
+    ? namedHarvestSlice({
+        domains: DISCOVERY_DOMAINS,
+        countries: HARVEST_COUNTRIES,
+        domainId: named.domainId,
+        country: named.country,
+      })
+    : await nextHarvestTarget();
+  if (!target) {
+    /* A named pair the catalogue does not have is a typo, not a quiet "nothing
+       to do": the CLI prints the shapes it accepts. */
+    if (named) logger.warn("harvest named slice not found", named);
+    return null;
+  }
 
   const job = await prisma.processingJob.create({
     data: {

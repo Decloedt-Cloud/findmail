@@ -31,6 +31,25 @@ describe("market search aliases", () => {
     expect(searchTerms("streetwear", "PT")).toEqual(["moda streetwear", "streetwear masculino", "streetwear"]);
   });
 
+  /* A slice used to send the bare English word to every market. YouTube only
+     *favours* `regionCode`, so the answer was the global catalog and the country
+     gate dropped most of it — 71% of one marketing sweep. The local wording is
+     the fix: a creator titles a video in their own language. At most three
+     wordings are searched (`harvestSearchPlan`), so each market carries three. */
+  it("searches a niche in the market's own words, not the English word", () => {
+    expect(searchTerms("marketing", "FR")).toEqual([
+      "marketing digital",
+      "stratégie marketing",
+      "community management",
+      "marketing",
+    ]);
+    expect(searchTerms("marketing", "DE")[0]).toBe("online marketing");
+    expect(searchTerms("marketing", "IT")[0]).toBe("marketing digitale");
+    expect(searchTerms("marketing", "PL")[0]).toBe("marketing cyfrowy");
+    /* A market that publishes in English keeps the word it already uses. */
+    expect(searchTerms("marketing", "US")).toEqual(["marketing"]);
+  });
+
   it("boosts the language the market publishes in", () => {
     expect(marketSearchLanguage("DE")).toBe("de");
     expect(marketSearchLanguage("it")).toBe("it");

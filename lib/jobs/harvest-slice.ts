@@ -61,6 +61,30 @@ export function harvestSliceKey(domainId: string, country: string) {
 }
 
 /**
+ * One slice named by hand, for a measurement run.
+ *
+ * The rotation is deliberately slow — 59 domains × 14 markets means a niche comes
+ * back around every couple of weeks, which is too long to check a change to the
+ * wording. Naming the pair skips the wait without touching the rotation: the run
+ * is recorded like any other, so the pair moves to the back as usual.
+ *
+ * Returns null for a domain or market the catalogue does not have, so the caller
+ * prints the reason instead of queueing a slice that would search nothing.
+ */
+export function namedHarvestSlice(input: {
+  domains: readonly HarvestDomain[];
+  countries: readonly string[];
+  domainId: string;
+  country: string;
+}): HarvestTarget | null {
+  const domain = input.domains.find((entry) => entry.id === input.domainId.trim());
+  if (!domain) return null;
+  const country = input.country.trim().toUpperCase();
+  if (!input.countries.some((code) => code.toUpperCase() === country)) return null;
+  return { domain, country };
+}
+
+/**
  * Breadth first: every domain × country pair is read once before any pair is
  * read again, then the oldest one is reused. Ties keep catalogue order, so a
  * fresh install always starts on the first domain of the first country.

@@ -8,7 +8,7 @@
  * - `aliases`: the local wording of a taxonomy query — the wording a creator in
  *   that market would put in a title. Local terms are searched first.
  * - `shared`: queries whose English word *is* the local word ("software",
- *   "marketing", "gaming"). Listed explicitly so the gap is a decision, not an
+ *   "gaming", "tennis"). Listed explicitly so the gap is a decision, not an
  *   oversight — a test fails when a query is in neither list.
  * - `english`: the market publishes in English, so every query is already local.
  *
@@ -54,6 +54,7 @@ export const MARKET_SEARCH: Record<string, MarketSearch> = {
       cameras: ["appareil photo"],
       cybersecurity: ["cybersécurité"],
       entrepreneurship: ["entrepreneuriat", "entreprise"],
+      marketing: ["marketing digital", "stratégie marketing", "community management"],
       "human resources": ["ressources humaines"],
       "personal finance": ["finances personnelles"],
       investing: ["investissement"],
@@ -80,7 +81,7 @@ export const MARKET_SEARCH: Record<string, MarketSearch> = {
       law: ["droit"],
       farming: ["agriculture"],
     },
-    shared: ["fitness", "restaurants", "software", "marketing", "ecommerce", "gaming", "football", "tennis", "science"],
+    shared: ["fitness", "restaurants", "software", "ecommerce", "gaming", "football", "tennis", "science"],
   },
 
   BE: {
@@ -112,6 +113,7 @@ export const MARKET_SEARCH: Record<string, MarketSearch> = {
       gadgets: ["gadgets"],
       cameras: ["camera's"],
       entrepreneurship: ["ondernemerschap"],
+      marketing: ["marketing digital", "online marketing", "digitale marketing"],
       ecommerce: ["webshop"],
       "human resources": ["personeelszaken"],
       "personal finance": ["persoonlijke financiën", "finances personnelles"],
@@ -141,7 +143,7 @@ export const MARKET_SEARCH: Record<string, MarketSearch> = {
       law: ["recht", "droit"],
       farming: ["landbouw", "agriculture"],
     },
-    shared: ["fitness", "restaurants", "software", "cybersecurity", "marketing", "gaming", "tennis"],
+    shared: ["fitness", "restaurants", "software", "cybersecurity", "gaming", "tennis"],
   },
 
   DE: {
@@ -171,6 +173,7 @@ export const MARKET_SEARCH: Record<string, MarketSearch> = {
       cameras: ["kameras"],
       cybersecurity: ["cybersicherheit"],
       entrepreneurship: ["gründung", "selbstständigkeit"],
+      marketing: ["online marketing", "digitales marketing", "marketing tipps"],
       ecommerce: ["online shop"],
       "human resources": ["personalwesen"],
       "personal finance": ["finanzen"],
@@ -199,7 +202,7 @@ export const MARKET_SEARCH: Record<string, MarketSearch> = {
       law: ["recht"],
       farming: ["landwirtschaft"],
     },
-    shared: ["fitness", "restaurants", "hotels", "software", "marketing", "gaming", "basketball", "tennis"],
+    shared: ["fitness", "restaurants", "hotels", "software", "gaming", "basketball", "tennis"],
   },
 
   IT: {
@@ -229,6 +232,7 @@ export const MARKET_SEARCH: Record<string, MarketSearch> = {
       gadgets: ["gadget"],
       cameras: ["fotocamere"],
       entrepreneurship: ["imprenditoria"],
+      marketing: ["marketing digitale", "strategia di marketing", "social media marketing"],
       "human resources": ["risorse umane"],
       "personal finance": ["finanza personale"],
       investing: ["investimenti"],
@@ -257,7 +261,7 @@ export const MARKET_SEARCH: Record<string, MarketSearch> = {
       law: ["diritto"],
       farming: ["agricoltura"],
     },
-    shared: ["fitness", "restaurants", "software", "marketing", "ecommerce", "cybersecurity", "gaming", "tennis"],
+    shared: ["fitness", "restaurants", "software", "ecommerce", "cybersecurity", "gaming", "tennis"],
   },
 
   ES: {
@@ -289,6 +293,7 @@ export const MARKET_SEARCH: Record<string, MarketSearch> = {
       cameras: ["cámaras"],
       cybersecurity: ["ciberseguridad"],
       entrepreneurship: ["emprendimiento"],
+      marketing: ["marketing digital", "estrategia de marketing", "marketing online"],
       "human resources": ["recursos humanos"],
       "personal finance": ["finanzas personales"],
       investing: ["inversión"],
@@ -317,7 +322,7 @@ export const MARKET_SEARCH: Record<string, MarketSearch> = {
       law: ["derecho"],
       farming: ["agricultura"],
     },
-    shared: ["fitness", "software", "marketing", "ecommerce", "gaming", "tennis"],
+    shared: ["fitness", "software", "ecommerce", "gaming", "tennis"],
   },
 
   NL: {
@@ -347,6 +352,7 @@ export const MARKET_SEARCH: Record<string, MarketSearch> = {
       gadgets: ["gadgets"],
       cameras: ["camera's"],
       entrepreneurship: ["ondernemerschap"],
+      marketing: ["digitale marketing", "online marketing", "marketing tips"],
       ecommerce: ["webshop"],
       "human resources": ["personeelszaken"],
       "personal finance": ["persoonlijke financiën"],
@@ -376,7 +382,7 @@ export const MARKET_SEARCH: Record<string, MarketSearch> = {
       law: ["recht"],
       farming: ["landbouw"],
     },
-    shared: ["fitness", "restaurants", "software", "cybersecurity", "marketing", "gaming", "tennis"],
+    shared: ["fitness", "restaurants", "software", "cybersecurity", "gaming", "tennis"],
   },
 
   PT: {
@@ -408,6 +414,7 @@ export const MARKET_SEARCH: Record<string, MarketSearch> = {
       cameras: ["câmaras"],
       cybersecurity: ["cibersegurança"],
       entrepreneurship: ["empreendedorismo"],
+      marketing: ["marketing digital", "estratégia de marketing", "marketing online"],
       "human resources": ["recursos humanos"],
       "personal finance": ["finanças pessoais"],
       investing: ["investimentos"],
@@ -436,7 +443,7 @@ export const MARKET_SEARCH: Record<string, MarketSearch> = {
       law: ["direito"],
       farming: ["agricultura"],
     },
-    shared: ["fitness", "software", "marketing", "ecommerce", "gaming", "tennis"],
+    shared: ["fitness", "software", "ecommerce", "gaming", "tennis"],
   },
 
   PL: {
@@ -468,6 +475,7 @@ export const MARKET_SEARCH: Record<string, MarketSearch> = {
       cameras: ["aparaty"],
       cybersecurity: ["cyberbezpieczeństwo"],
       entrepreneurship: ["przedsiębiorczość"],
+      marketing: ["marketing cyfrowy", "strategia marketingowa", "marketing internetowy"],
       ecommerce: ["sklep internetowy"],
       "human resources": ["kadry"],
       "personal finance": ["finanse osobiste"],
@@ -497,7 +505,7 @@ export const MARKET_SEARCH: Record<string, MarketSearch> = {
       law: ["prawo"],
       farming: ["rolnictwo"],
     },
-    shared: ["fitness", "software", "marketing", "gaming", "tennis"],
+    shared: ["fitness", "software", "gaming", "tennis"],
   },
 
   SE: {
@@ -530,7 +538,7 @@ export const MARKET_SEARCH: Record<string, MarketSearch> = {
       cameras: ["kameror"],
       cybersecurity: ["cybersäkerhet"],
       entrepreneurship: ["entreprenörskap"],
-      marketing: ["marknadsföring"],
+      marketing: ["marknadsföring", "digital marknadsföring", "marknadsstrategi"],
       ecommerce: ["e-handel"],
       "human resources": ["personal"],
       "personal finance": ["privatekonomi"],
@@ -594,6 +602,7 @@ export const MARKET_SEARCH: Record<string, MarketSearch> = {
       cameras: ["appareil photo"],
       cybersecurity: ["cybersécurité"],
       entrepreneurship: ["entrepreneuriat", "ريادة أعمال"],
+      marketing: ["marketing digital", "stratégie marketing", "التسويق الرقمي"],
       "human resources": ["ressources humaines"],
       "personal finance": ["finances personnelles", "تمويل شخصي"],
       investing: ["investissement", "استثمار"],
@@ -622,7 +631,7 @@ export const MARKET_SEARCH: Record<string, MarketSearch> = {
       law: ["droit", "قانون"],
       farming: ["agriculture"],
     },
-    shared: ["software", "marketing", "ecommerce", "gaming", "tennis"],
+    shared: ["software", "ecommerce", "gaming", "tennis"],
   },
 
   AE: {
