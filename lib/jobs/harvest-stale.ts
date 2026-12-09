@@ -82,7 +82,12 @@ export function isStaleByHeartbeat(job: HeartbeatClock, outsideMs: number, now =
     return now.getTime() - job.updatedAt.getTime() > Math.max(1, outsideMs);
   }
   if (job.status === "QUEUED") {
-    return now.getTime() - job.createdAt.getTime() > HARVEST_QUEUED_STALE_MS;
+    /* Measured from `updatedAt`, not `createdAt`. `enqueueProcessingJob` stamps
+       the row (it writes `bullJobId` before adding), so a freshly queued row is
+       recent whatever its age. Measuring from `createdAt` cancelled a run the
+       operator had just re-queued by hand — the row was hours old and the first
+       dashboard poll called it a corpse. */
+    return now.getTime() - job.updatedAt.getTime() > HARVEST_QUEUED_STALE_MS;
   }
   return false;
 }

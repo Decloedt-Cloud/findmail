@@ -73,13 +73,21 @@ describe("stale by heartbeat", () => {
     expect(HEARTBEAT_STALE_MS).toBeGreaterThan(10 * 60 * 1000);
   });
 
-  it("measures a queued row from createdAt, since it has nothing to write yet", () => {
+  it("measures a queued row from its last write, not the day it was created", () => {
+    /* An operator re-queueing an hours-old run by hand made the row look like a
+       corpse to the very first poll: `createdAt` was two hours old. The enqueue
+       stamps the row, so `updatedAt` is the honest clock. */
+    const old = { status: "QUEUED", startedAt: null, createdAt: minutesAgo(120), updatedAt: minutesAgo(120) };
+    expect(isStaleByHeartbeat(old, HEARTBEAT_STALE_MS, now)).toBe(true);
+
+    const requeued = { ...old, updatedAt: minutesAgo(1) };
+    expect(isStaleByHeartbeat(requeued, HEARTBEAT_STALE_MS, now)).toBe(false);
+  });
+
+  it("still closes a queued slice the worker never picked up", () => {
     const past = (HARVEST_QUEUED_STALE_MS + 60_000) / 60_000;
-    const never = { status: "QUEUED", startedAt: null, createdAt: minutesAgo(past), updatedAt: minutesAgo(0) };
+    const never = { status: "QUEUED", startedAt: null, createdAt: minutesAgo(past), updatedAt: minutesAgo(past) };
     expect(isStaleByHeartbeat(never, HEARTBEAT_STALE_MS, now)).toBe(true);
-    expect(
-      isStaleByHeartbeat({ ...never, createdAt: minutesAgo(1) }, HEARTBEAT_STALE_MS, now),
-    ).toBe(false);
   });
 
   it("leaves finished runs alone", () => {
