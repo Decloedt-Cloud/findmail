@@ -267,6 +267,17 @@ describe("a platform page is a presence, not the creator's site", () => {
     expect(classifyUrl("https://www.amazon.com/shop/erikalodes")).toBe("platform");
   });
 
+  it("classifies a catalogue that holds a page about the creator", () => {
+    /* IMDb's own `?ref_=` was read as an affiliate cut, which says "a third
+       party sold them this link". It is just how IMDb links itself. */
+    expect(classifyUrl("https://imdb.com/name/nm2407490/?ref_=fn_al_nm_1")).toBe("platform");
+    expect(classifyUrl("https://goodreads.com/user/show/145102686-gillian")).toBe("platform");
+    expect(classifyUrl("https://skool.com/keepingmomsreal-4527/about")).toBe("platform");
+    /* Threads reaches us as `threads.com`, not the `threads.net` the social list
+       knows. It must not be stored as a crawlable site. */
+    expect(classifyUrl("https://threads.com/@gillian_guidance")).toBe("platform");
+  });
+
   it("still prefers a real site, and keeps the platform link as evidence", () => {
     const chosen = chooseOfficialWebsite(extractUrls("https://etsy.com/shop/me https://ma-marque.fr"));
     expect(chosen.website).toBe("https://ma-marque.fr");

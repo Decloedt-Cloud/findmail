@@ -104,6 +104,7 @@ function isDeepPage(url: URL): boolean {
 
 async function main() {
   const examples = flag("examples") ?? 4;
+  const hostLimit = flag("hosts");
 
   const rows = await prisma.creator.findMany({
     where: { officialWebsiteUrl: { not: null } },
@@ -135,14 +136,16 @@ async function main() {
     entries.push({ id: row.id, title: row.channelName, url, bucket });
   }
 
-  /* One query for every flagged creator's contacts, attributed per bucket
-     afterwards. `onDomain` is the product's own test: the address sits on the
-     host we chose, so what it means follows the host's class. */
-  const flagged = entries.filter((entry) => entry.bucket !== "root");
-  const emails = flagged.length
+  /* One query for every creator's contacts, attributed per bucket afterwards.
+     `onDomain` is the product's own test: the address sits on the host we
+     chose, so what it means follows the host's class. Root rows are included so
+     the table can compare classes — before this they were never queried, and
+     the root line read "0 contacts", which said nothing about the sites and
+     everything about the query. */
+  const emails = entries.length
     ? await prisma.emailContact.findMany({
         where: {
-          creatorId: { in: flagged.map((entry) => entry.id) },
+          creatorId: { in: entries.map((entry) => entry.id) },
           verificationStatus: { notIn: ["INVALID", "NOT_FOUND"] },
         },
         select: { creatorId: true, emailAddress: true },
@@ -157,10 +160,17 @@ async function main() {
 
   const totals = new Map<Bucket, number>();
   const onDomain = new Map<Bucket, number>();
+  const withContact = new Map<Bucket, number>();
+  const hostsByBucket = new Map<Bucket, Map<string, number>>();
   for (const entry of entries) {
     totals.set(entry.bucket, (totals.get(entry.bucket) ?? 0) + 1);
     const host = hostOf(entry.url);
-    const hit = (addressesByCreator.get(entry.id) ?? []).some((address) => {
+    const hosts = hostsByBucket.get(entry.bucket) ?? new Map<string, number>();
+    hosts.set(host, (hosts.get(host) ?? 0) + 1);
+    hostsByBucket.set(entry.bucket, hosts);
+    const addresses = addressesByCreator.get(entry.id) ?? [];
+    if (addresses.length > 0) withContact.set(entry.bucket, (withContact.get(entry.bucket) ?? 0) + 1);
+    const hit = addresses.some((address) => {
       const domain = domainOf(address);
       return domain === host || domain.endsWith(`.${host}`) || host.endsWith(`.${domain}`);
     });
@@ -171,13 +181,13 @@ async function main() {
   console.log(`créateurs avec un site officiel : ${total}`);
   if (unreadable > 0) console.log(`  URL illisible                 : ${unreadable}`);
   console.log("");
-  console.log("  bucket        nombre    part   contact sur ce domaine");
+  console.log("  bucket        nombre    part   un contact   sur ce domaine");
   for (const bucket of ORDER) {
     const count = totals.get(bucket) ?? 0;
     if (count === 0) continue;
     const share = total > 0 ? ((count / total) * 100).toFixed(1) : "0.0";
     console.log(
-      `  ${bucket.padEnd(12)} ${String(count).padStart(6)}  ${share.padStart(5)}%   ${String(onDomain.get(bucket) ?? 0).padStart(5)}`,
+      `  ${bucket.padEnd(12)} ${String(count).padStart(6)}  ${share.padStart(5)}%   ${String(withContact.get(bucket) ?? 0).padStart(10)}   ${String(onDomain.get(bucket) ?? 0).padStart(13)}`,
     );
   }
 
@@ -191,11 +201,25 @@ async function main() {
   console.log("");
   console.log("— exemples —");
   for (const bucket of ["platform", "affiliate", "deep-page"] as const) {
-    const sample = flagged.filter((entry) => entry.bucket === bucket).slice(0, examples);
+    const sample = entries.filter((entry) => entry.bucket === bucket).slice(0, examples);
     if (sample.length === 0) continue;
     console.log(`\n  ${bucket}`);
     for (const entry of sample) {
       console.log(`    ${entry.title.slice(0, 28).padEnd(28)} | ${entry.url.toString().slice(0, 100)}`);
+    }
+  }
+
+  /* Which hosts make up a class. Six examples cannot settle whether a host is
+     a platform or a real site; the counts can. */
+  if (hostLimit) {
+    console.log("");
+    console.log(`— ${hostLimit} hôte(s) le(s) plus fréquent(s) par bucket —`);
+    for (const bucket of ORDER) {
+      const hosts = hostsByBucket.get(bucket);
+      if (!hosts) continue;
+      const top = [...hosts.entries()].sort((a, b) => b[1] - a[1]).slice(0, hostLimit);
+      console.log(`\n  ${bucket}`);
+      for (const [host, count] of top) console.log(`    ${String(count).padStart(5)}  ${host}`);
     }
   }
 }

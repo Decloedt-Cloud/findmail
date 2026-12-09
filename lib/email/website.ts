@@ -56,8 +56,7 @@ function hostOf(value: string) {
  * URL is kept. It is not the creator's site: the page belongs to the platform,
  * never publishes the creator's address, and handing the host to a licensed
  * provider queries the platform, not the creator. Measured on 8,797 stored
- * sites: a page like this was the single largest class wrongly chosen as "the
- * official website", about 70% of everything the URL-shape test flagged.
+ * sites: 1,389 (15.8%) were a page like this, the largest wrongly-chosen class.
  */
 export const PLATFORM_HOSTS = [
   /* Marketplaces and storefronts. */
@@ -67,11 +66,21 @@ export const PLATFORM_HOSTS = [
   /* Streaming, music and podcast catalogues. */
   "spotify.com", "music.apple.com", "apps.apple.com", "podcasts.apple.com",
   "soundcloud.com", "deezer.com", "bandcamp.com", "audible.com", "audible.fr", "iheart.com",
-  /* Courses, gigs, payment and funding. */
-  "udemy.com", "skillshare.com", "teachable.com", "fiverr.com", "upwork.com",
+  /* Courses, gigs, payment and funding. `skool.com` is a community/course SaaS:
+     the creator's space lives there, the inbox on that host is the platform's. */
+  "udemy.com", "skillshare.com", "teachable.com", "skool.com", "fiverr.com", "upwork.com",
   "paypal.me", "paypal.com", "lydia-app.com", "leetchi.com", "gofundme.com",
-  /* Link-in-bio and messaging channels not already in the hub list. */
-  "link.me", "whatsapp.com",
+  /* Catalogues that hold a page *about* the creator rather than belonging to
+     them: a film profile, a book profile. */
+  "imdb.com", "goodreads.com",
+  /* Link-in-bio and messaging channels not already in the hub list.
+     `threads.com` is the same service as the `threads.net` in the social list,
+     reached through its other domain. The social parser reads only Instagram, X
+     and TikTok, so a Threads profile has nowhere to go as a social: classifying
+     it as a site would crawl it and mark `@threads.com` `isOnOfficialDomain`,
+     while classifying it as a social would drop the URL and could cost the row.
+     A presence is the accurate middle. */
+  "link.me", "whatsapp.com", "threads.com",
 ];
 
 
