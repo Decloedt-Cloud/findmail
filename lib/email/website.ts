@@ -120,6 +120,30 @@ export function isShortenerHost(value: string): boolean {
 }
 
 
+/**
+ * The host of a mail provider. Never a website: it is where an address lives.
+ *
+ * Measured as a real failure. `extractUrls` reads `m4ucover@gmail.com` as the
+ * bare domain `gmail.com`, which won the official-website choice as soon as
+ * shorteners stopped competing for it — and then that same address looked
+ * "on the official domain", so a free-mail contact was stored `HIGH`. 13 of 23
+ * contacts reconciled by a backfill were upgraded this way before it was caught.
+ */
+export const FREE_MAIL_HOSTS = [
+  "gmail.com", "googlemail.com", "hotmail.com", "hotmail.fr", "outlook.com",
+  "outlook.fr", "live.com", "live.fr", "msn.com", "yahoo.com", "yahoo.fr",
+  "ymail.com", "aol.com", "aol.fr", "icloud.com", "me.com", "mac.com",
+  "protonmail.com", "proton.me", "pm.me", "gmx.com", "gmx.fr", "gmx.de",
+  "web.de", "free.fr", "orange.fr", "wanadoo.fr", "laposte.net", "sfr.fr",
+  "bbox.fr", "numericable.fr", "aliceadsl.fr", "club-internet.fr", "voila.fr",
+  "yopmail.com", "mail.com", "zoho.com", "tutanota.com", "tuta.io",
+];
+
+export function isFreeMailHost(value: string): boolean {
+  const host = hostOf(value);
+  return host !== "" && matchesHost(host, FREE_MAIL_HOSTS);
+}
+
 function matchesHost(host: string, suffixes: string[]) {
   return suffixes.some((suffix) => host === suffix || host.endsWith(`.${suffix}`));
 }
@@ -153,9 +177,14 @@ export function extractUrls(text: string) {
   const www = text.match(/\bwww\.[a-z0-9.-]+\.[a-z]{2,}(?:\/[^\s<>"'`)\]]*)?/gi) ?? [];
   /* A creator writes "mychannel.com" far more often than "https://mychannel.com".
      Without this the harvest read no website, crawled nothing, and dropped the
-     channel as unreachable — ten out of ten in a measured slice. */
+     channel as unreachable — ten out of ten in a measured slice.
+     An email address looks identical to a bare domain, so the match is kept only
+     when it is not part of one: `m4ucover@gmail.com` used to yield
+     `https://gmail.com`, which then won the official-website choice and made the
+     address itself look "on the official domain". */
   const bare = [...text.matchAll(/\b[a-z0-9][a-z0-9.-]*\.([a-z]{2,24})\b(?:\/[^\s<>"'`)\]]*)?/gi)]
     .filter((match) => BARE_TLDS.has((match[1] ?? "").toLowerCase()))
+    .filter((match) => (text[(match.index ?? 0) - 1] ?? "") !== "@")
     .map((match) => match[0]);
   return [
     ...matches,
@@ -166,13 +195,15 @@ export function extractUrls(text: string) {
     .filter((value, index, all) => all.indexOf(value) === index);
 }
 
-export function classifyUrl(value: string): "social" | "hub" | "platform" | "shortener" | "website" | "invalid" {
+export function classifyUrl(value: string): "social" | "hub" | "platform" | "shortener" | "email" | "website" | "invalid" {
   const host = hostOf(value);
   if (!host) return "invalid";
   if (matchesHost(host, SOCIAL_HOSTS)) return "social";
   if (matchesHost(host, HUB_HOSTS)) return "hub";
   if (matchesHost(host, PLATFORM_HOSTS)) return "platform";
   if (matchesHost(host, SHORTENER_HOSTS)) return "shortener";
+  /* A mail provider is where an address lives, not a site to crawl. */
+  if (matchesHost(host, FREE_MAIL_HOSTS)) return "email";
   return "website";
 }
 

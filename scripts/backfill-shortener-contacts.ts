@@ -2,7 +2,7 @@ import "../lib/load-env";
 import { prisma } from "../lib/db";
 import { fetchPublicPage, fetchPublicText } from "../lib/email/crawl";
 import { EmailDiscoveryService } from "../lib/email/discovery";
-import { isShortenerHost } from "../lib/email/website";
+import { isFreeMailHost, isShortenerHost } from "../lib/email/website";
 import { hunterProviderFromEnv } from "../lib/email/providers";
 
 /**
@@ -51,6 +51,61 @@ function has(flag: string): boolean {
   return process.argv.includes(`--${flag}`);
 }
 
+/**
+ * Repair the contacts a mail provider made look official. No network.
+ *
+ * `isOnOfficialDomain` claims the address sits on the host of the creator's own
+ * site. An address on `gmail.com` therefore claims that gmail.com is that site —
+ * impossible, whatever the crawl said. This clears the claim for the addresses
+ * a crawl can never legitimately produce, and leaves the verification status
+ * alone: a provider that confirmed the mailbox still did.
+ *
+ * Exists because a backfill run wrote this state before the upstream fix: a
+ * bare-domain reader took `m4ucover@gmail.com` for the site `gmail.com`, so that
+ * address looked on-domain and rose to `HIGH`. Re-crawling would repair most of
+ * them, but a crawl that fails to reproduce the address would leave the wrong
+ * claim standing. This does not depend on the crawl.
+ */
+async function repairFreeMailFlags(preview: boolean, limit: number): Promise<number> {
+  const rows = await prisma.emailContact.findMany({
+    where: { isOnOfficialDomain: true, verificationStatus: { notIn: ["INVALID", "NOT_FOUND"] } },
+    select: {
+      id: true,
+      normalizedEmail: true,
+      confidenceStatus: true,
+      creator: { select: { youtubeChannelId: true, channelName: true, officialWebsiteUrl: true } },
+    },
+  });
+  const wrong = rows.filter((row) => isFreeMailHost(row.normalizedEmail.split("@")[1] ?? ""));
+  const targets = wrong.slice(0, limit > 0 ? limit : undefined);
+
+  console.log(`\n${wrong.length} contact(s) claim a mail provider as their official domain`);
+  if (targets.length === 0) {
+    console.log("Nothing to repair on that side.");
+    return 0;
+  }
+  for (const row of targets) {
+    console.log(
+      `${preview ? "would-clear" : "clear"} ${row.normalizedEmail} · ${row.confidenceStatus} → LOW` +
+        ` · ${row.creator.channelName}` +
+        (isFreeMailHost(row.creator.officialWebsiteUrl ?? "")
+          ? ` · site stocké ${row.creator.officialWebsiteUrl}`
+          : ""),
+    );
+    if (preview) continue;
+    await prisma.emailContact.update({
+      where: { id: row.id },
+      data: { isOnOfficialDomain: false, confidenceStatus: "LOW" },
+    });
+  }
+  console.log(
+    preview
+      ? `dry run: ${targets.length} would be cleared.`
+      : `cleared ${targets.length} contact(s). Their verification status is untouched.`,
+  );
+  return targets.length;
+}
+
 function discoveryService() {
   const hunter = hunterProviderFromEnv({
     provider: process.env.CONTACT_PROVIDER,
@@ -68,6 +123,10 @@ async function main() {
   const limit = numericFlag("limit");
   const preview = has("dry-run");
   const logEach = has("verbose");
+
+  /* Runs first and in every mode: the bad state is wrong on its own, without
+     any crawl, and leaving it in place would keep polluting the metric. */
+  await repairFreeMailFlags(preview, limit);
 
   /* The shortener list is a product constant, not a SQL predicate: read the
      candidate rows, then filter with the same function the pipeline uses. */

@@ -173,6 +173,26 @@ describe("website selection", () => {
     expect(extractUrls("Version 2.5 et iOS14.2")).toEqual([]);
   });
 
+  it("does not read the domain inside an email address as a website", () => {
+    /* The bare-domain reader exists because creators write "mychannel.com" in
+       prose. An email address looks exactly like one, so `m4ucover@gmail.com`
+       yielded `https://gmail.com` — which then won the official-website choice
+       and made that same address look "on the official domain". Measured: 11
+       free-mail contacts were upgraded LOW → HIGH by a backfill before this. */
+    expect(extractUrls("Contact : m4ucover@gmail.com")).toEqual([]);
+    expect(extractUrls("Écrivez à osky.sprawa@orange.fr pour toute demande")).toEqual([]);
+    expect(extractUrls("hello@moonbug.com et www.moonbug.com")).toEqual(["https://www.moonbug.com"]);
+  });
+
+  it("refuses a mail provider as a website even when written on purpose", () => {
+    /* Belt to the braces above: a creator can write "gmail.com" alone, and an
+       address on that host must never be read as "on the official domain". */
+    expect(classifyUrl("https://gmail.com")).toBe("email");
+    expect(classifyUrl("https://orange.fr")).toBe("email");
+    expect(chooseOfficialWebsite(["https://gmail.com"]).website).toBeNull();
+    expect(chooseOfficialWebsite(["https://gmail.com", "https://ma-marque.fr"]).website).toBe("https://ma-marque.fr");
+  });
+
   it("still classifies a bare social profile or link hub", () => {
     expect(classifyUrl("https://instagram.com/creator")).toBe("social");
     const links = extractUrls("instagram.com/creator linktr.ee/creator");

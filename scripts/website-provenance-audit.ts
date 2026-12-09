@@ -64,9 +64,9 @@ const AFFILIATE_KEYS = new Set(["ref", "ref_", "aff", "aff_id", "affiliate", "ta
  * montre combien de contacts réels étaient déclassés.
  */
 
-type Bucket = "root" | "shortener" | "platform" | "affiliate" | "deep-page";
+type Bucket = "root" | "shortener" | "email-domain" | "platform" | "affiliate" | "deep-page";
 
-const ORDER: Bucket[] = ["root", "shortener", "platform", "deep-page", "affiliate"];
+const ORDER: Bucket[] = ["root", "shortener", "email-domain", "platform", "deep-page", "affiliate"];
 
 function flag(name: string): number | null {
   const raw = process.argv.find((arg) => arg.startsWith(`--${name}=`));
@@ -145,6 +145,9 @@ async function main() {
     let bucket: Bucket;
     if (kind === "platform") bucket = "platform";
     else if (kind === "shortener") bucket = "shortener";
+    /* A mail provider stored as the creator's site: the address was read as a
+       bare domain, and every contact on it then looked "on the official domain". */
+    else if (kind === "email") bucket = "email-domain";
     else if (kind !== "website") bucket = "platform";
     else if (hostMatches(host, PLATFORM_HOSTS)) bucket = "platform";
     else if (isAffiliate(url)) bucket = "affiliate";
