@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { harvestSearchPlan } from "@/lib/jobs/harvest-search-plan";
+import { harvestSearchPlan, HARVEST_SEARCH_WORDINGS } from "@/lib/jobs/harvest-search-plan";
 import { harvestSearchPasses } from "@/lib/youtube/audience";
+import { searchTerms } from "@/lib/youtube/terms";
 
 const passes = harvestSearchPasses();
 
@@ -34,10 +35,28 @@ describe("harvest search plan", () => {
     expect(new Set(plan.map((step) => step.term)).size).toBeGreaterThan(1);
   });
 
-  it("caps the wordings at three, and drops blanks and repeats", () => {
-    const plan = harvestSearchPlan(["a", "a", "", "b", "c", "d"], passes, 12);
-    expect([...new Set(plan.map((step) => step.term))]).toEqual(["a", "b", "c"]);
-    expect(plan.some((step) => step.term === "d")).toBe(false);
+  it("caps the wordings so a huge alias list cannot crowd out depth", () => {
+    const many = Array.from({ length: 30 }, (_, index) => `term${index}`);
+    const plan = harvestSearchPlan(many, passes, 60);
+    const used = [...new Set(plan.map((step) => step.term))];
+    expect(used).toHaveLength(HARVEST_SEARCH_WORDINGS);
+    expect(used.includes("term29")).toBe(false);
+  });
+
+  it("searches every wording a market actually has", () => {
+    /* `marketing` in FR has four: three local aliases and the English word. The
+       old cap of three dropped the last one — the wording that surfaces French
+       creators who title in English — so a slice stopped itself as dry with a
+       whole wording never queried. */
+    const terms = searchTerms("marketing", "FR");
+    expect(terms.length).toBeGreaterThan(3);
+    const plan = harvestSearchPlan(terms, passes, 60);
+    expect(new Set(plan.map((step) => step.term))).toEqual(new Set(terms));
+  });
+
+  it("drops blanks and repeats", () => {
+    const plan = harvestSearchPlan(["a", "a", "", "b", "c", "d"], passes, 16);
+    expect([...new Set(plan.map((step) => step.term))]).toEqual(["a", "b", "c", "d"]);
   });
 
   it("returns nothing when there is nothing to search", () => {

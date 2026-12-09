@@ -6,6 +6,21 @@ export type HarvestSearchStep = {
 };
 
 /**
+ * How many wordings one slice searches. The budget still decides how *deeply*
+ * each is walked (`HARVEST_SEARCH_DEPTH`), and `HARVEST_DRY_CALLS` ends a market
+ * that has nothing new to give — so this is only a guard against a pathological
+ * alias list, not a plan.
+ *
+ * It was three, on the reasoning that "a fourth would only dilute the depth".
+ * That was true while the alias lists were short. It stopped being true the
+ * moment a market had a fourth wording: `searchTerms("marketing", "FR")` returns
+ * the English word after the local aliases, and the old cap dropped it — the one
+ * wording that surfaces French creators who title in English. A measured slice
+ * then stopped itself on three dry searches with a whole wording never queried.
+ */
+export const HARVEST_SEARCH_WORDINGS = 12;
+
+/**
  * How many consecutive pages one term + sort is walked before the next one is
  * tried. Two is enough to escape the first page's repeated top channels without
  * burning the whole budget on one wording.
@@ -31,9 +46,8 @@ export function harvestSearchPlan(
 ): HarvestSearchStep[] {
   const unique = [...new Set(terms.map((term) => term.trim()).filter(Boolean))];
   if (unique.length === 0 || passes.length === 0 || calls <= 0) return [];
-  /* Three wordings is plenty: a fourth would only dilute the depth. */
   const pairs: HarvestSearchStep[] = [];
-  for (const term of unique.slice(0, 3)) {
+  for (const term of unique.slice(0, HARVEST_SEARCH_WORDINGS)) {
     for (const pass of passes) pairs.push({ term, pass });
   }
   const steps: HarvestSearchStep[] = [];
