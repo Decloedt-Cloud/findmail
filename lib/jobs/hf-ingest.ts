@@ -28,7 +28,6 @@ import {
   clampHfTarget,
   hfMaxPages,
   hfRunBudgetMs,
-  hfSamplingBudgetMs,
 } from "@/lib/hf/budget";
 import { HF_INGEST_DEFAULT_CRON, hfIngestCron } from "@/lib/hf/cron";
 import { enrichHfCandidates, emptyCounters, type HfIngestCounters, type HfStopReason } from "@/lib/hf/enrich";
@@ -42,7 +41,7 @@ import {
 } from "@/lib/jobs/hf-candidates";
 import { SLICE_COUNTRIES } from "@/lib/jobs/harvest-slice";
 import { createCallPacer } from "@/lib/jobs/harvest-pace";
-import { isStaleHarvestRun } from "@/lib/jobs/harvest-stale";
+import { HARVEST_QUEUED_STALE_MS, HEARTBEAT_STALE_MS, isStaleByHeartbeat } from "@/lib/jobs/harvest-stale";
 import {
   HARVEST_SWEEP_TYPES,
   SWEEP_OPEN_STATUSES,
@@ -319,39 +318,45 @@ export async function hfIngestSweepBlockedReason(now = new Date()): Promise<stri
  * Close a run a killed worker left behind. Without this, one rebuild wedges the
  * card on "running" forever: BullMQ never retries the job (`attempts: 1`).
  *
- * The deadline is the run's *own* budget, read from its payload, so a 20,000
- * channel run is not called dead at the moment a 1,000 channel run would be.
+ * Dead is decided by the heartbeat, not by the run's own budget. The budget is
+ * hours long on a large target, so a row killed one minute in used to stay
+ * `RUNNING` — and block every later start — for the rest of it. A `RUNNING` row
+ * with no write for `HEARTBEAT_STALE_MS` has no worker on it, whatever its size.
  */
 export async function recoverStaleHfIngestRuns(now = new Date()): Promise<number> {
   const rows = await prisma.processingJob.findMany({
     where: { type: "INGEST_HF_CHANNELS", status: { in: ["QUEUED", "RUNNING"] } },
-    select: { id: true, status: true, startedAt: true, createdAt: true, bullJobId: true, payload: true },
+    select: { id: true, status: true, createdAt: true, updatedAt: true, bullJobId: true },
   });
-  const stale = rows.filter((row) => {
-    /* A row the worker just wrote has its payload; a malformed one falls back to
-       the smallest budget, which errs on closing it rather than wedging the card. */
-    const target = readPayload(row.payload)?.target ?? HF_INGEST_DEFAULT_TARGET;
-    /* Sampling runs before the first candidate is browsed, so the deadline covers
-       it too — otherwise a healthy run looks dead while it is still sampling. */
-    const budget = hfRunBudgetMs(target, { msPerChannel: BUDGET_MS_PER_CHANNEL }) + hfSamplingBudgetMs(target);
-    return isStaleHarvestRun(row, budget, now);
-  });
+  const stale = rows.filter((row) => isStaleByHeartbeat(row, HEARTBEAT_STALE_MS, now));
+  const silentSince = new Date(now.getTime() - HEARTBEAT_STALE_MS);
+  const queuedSince = new Date(now.getTime() - HARVEST_QUEUED_STALE_MS);
+  let closed = 0;
   for (const row of stale) {
-    await prisma.processingJob.update({
-      where: { id: row.id },
+    /* Conditional on the row still being quiet. Reading and closing are two
+       statements, and between them BullMQ's stall retry can wake the job up:
+       an unconditional update would cancel a run that just started writing. */
+    const result = await prisma.processingJob.updateMany({
+      where:
+        row.status === "QUEUED"
+          ? { id: row.id, status: "QUEUED", createdAt: { lt: queuedSince } }
+          : { id: row.id, status: "RUNNING", updatedAt: { lt: silentSince } },
       data: {
         status: "CANCELLED",
         completedAt: now,
         errorSummary: "Recovered: the worker stopped before this run finished.",
       },
     });
+    /* It wrote in the meantime: a worker is on it, leave it alone. */
+    if (result.count === 0) continue;
+    closed += 1;
     await removeQueuedBullJob(row.bullJobId).catch(() => undefined);
     /* Nothing will resume this run any more: the process is gone and the row is
        closed. Its sample would sit in the table for good. */
     await clearHfCandidates(row.id).catch(() => undefined);
   }
-  if (stale.length > 0) logger.warn("hf ingest stale runs recovered", { count: stale.length });
-  return stale.length;
+  if (closed > 0) logger.warn("hf ingest stale runs recovered", { count: closed });
+  return closed;
 }
 
 export type HfIngestOptions = {
