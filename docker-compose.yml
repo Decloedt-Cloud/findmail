@@ -56,7 +56,10 @@ services:
   # catalog stays searchable when the free neuron allocation runs out. A separate
   # container keeps CPU inference off the worker's job loop.
   embeddings:
-    build: .
+    build:
+      context: .
+      # The light target: no Next build, no Prisma client.
+      target: embeddings
     command: npm run embeddings
     env_file: .env
     environment:
