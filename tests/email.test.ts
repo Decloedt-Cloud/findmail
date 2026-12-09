@@ -278,6 +278,20 @@ describe("a platform page is a presence, not the creator's site", () => {
     expect(classifyUrl("https://threads.com/@gillian_guidance")).toBe("platform");
   });
 
+  it("classifies the streaming and community hosts a creator inhabits", () => {
+    /* Measured as the most frequent "root" hosts: they were stored as the
+       creator's own site and crawled. */
+    expect(classifyUrl("https://kick.com/somecreator")).toBe("platform");
+    expect(classifyUrl("https://vk.com/somecreator")).toBe("platform");
+    expect(classifyUrl("https://rumble.com/c/somecreator")).toBe("platform");
+    expect(classifyUrl("https://steamcommunity.com/groups/somegroup")).toBe("platform");
+    expect(classifyUrl("https://www.roblox.com/games/12345")).toBe("platform");
+    expect(classifyUrl("https://itunes.apple.com/fr/podcast/id123")).toBe("platform");
+    /* The platforms' own short domains, which are not sites either. */
+    expect(classifyUrl("https://amzn.to/3abc")).toBe("platform");
+    expect(classifyUrl("https://pin.it/3abc")).toBe("platform");
+  });
+
   it("still prefers a real site, and keeps the platform link as evidence", () => {
     const chosen = chooseOfficialWebsite(extractUrls("https://etsy.com/shop/me https://ma-marque.fr"));
     expect(chosen.website).toBe("https://ma-marque.fr");
@@ -368,6 +382,73 @@ describe("a page about the creator on someone else's host", () => {
     const contact = outcome.emails.find((email) => email.normalizedEmail === "hello@fourandhalf.com");
     expect(contact?.isOnOfficialDomain).toBe(true);
     expect(contact?.confidenceStatus).toBe("HIGH");
+  });
+});
+
+describe("a shortened link is a pointer, not a site", () => {
+  /* Measured: `bit.ly` was the most frequent host among the 6 774 rows stored
+     as the creator's own site (91). The crawl followed the redirect fine, but
+     the address was compared to `bit.ly`, so a real contact was stored `LOW`,
+     and the licensed provider was asked about `bit.ly`. */
+
+  it("keeps the published short link as the stored site and crawls it", () => {
+    expect(classifyUrl("https://bit.ly/3abcXYZ")).toBe("shortener");
+    const chosen = chooseOfficialWebsite(extractUrls("https://bit.ly/3abcXYZ"));
+    expect(chosen.website).toBe("https://bit.ly/3abcXYZ");
+    expect(chosen.crawlable).toBe(true);
+    expect(chosen.shorteners).toEqual(["https://bit.ly/3abcXYZ"]);
+  });
+
+  it("judges the contact against the site it lands on, not the pointer", async () => {
+    const domains: string[] = [];
+    const service = new EmailDiscoveryService({
+      maxPages: 1,
+      fetchPage: async (url) => ({
+        ok: true,
+        /* What `safeFetch` returns after following the redirect. */
+        url: url.startsWith("https://bit.ly/") ? "https://ma-boutique.fr/" : url,
+        status: 200,
+        body: "<title>Ma Boutique</title><a href='mailto:contact@ma-boutique.fr'>Écrire</a>",
+      }),
+      fetchText: async (url) => ({ ok: true, url, status: 404, body: "" }),
+      licensedLookup: async (domain) => {
+        domains.push(domain);
+        return [];
+      },
+    });
+    const outcome = await service.discover({
+      description: "Ma boutique en ligne.",
+      channelUrl: "https://www.youtube.com/channel/UC_s",
+      links: ["bit.ly/3abcXYZ"],
+    });
+    /* The published link is kept as the channel published it… */
+    expect(outcome.website.officialWebsiteUrl).toBe("https://bit.ly/3abcXYZ");
+    /* …the contact belongs to the destination… */
+    const contact = outcome.emails.find((email) => email.normalizedEmail === "contact@ma-boutique.fr");
+    expect(contact?.isOnOfficialDomain).toBe(true);
+    expect(contact?.confidenceStatus).toBe("HIGH");
+    /* …and the provider is asked about the destination, never about bit.ly. */
+    expect(domains).toEqual(["ma-boutique.fr"]);
+  });
+
+  it("never asks the licensed provider about a shortener that does not resolve", async () => {
+    const domains: string[] = [];
+    const service = new EmailDiscoveryService({
+      maxPages: 1,
+      fetchPage: async (url) => ({ ok: false, url, error: "Response is too large" }),
+      fetchText: async (url) => ({ ok: true, url, status: 404, body: "" }),
+      licensedLookup: async (domain) => {
+        domains.push(domain);
+        return [{ email: "contact@bit.ly" }];
+      },
+    });
+    const outcome = await service.discover({
+      description: "Un lien raccourci.",
+      channelUrl: "https://www.youtube.com/channel/UC_t",
+      links: ["https://bit.ly/3unresolved"],
+    });
+    expect(domains).toEqual([]);
+    expect(outcome.emails).toEqual([]);
   });
 });
 

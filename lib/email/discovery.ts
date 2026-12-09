@@ -1,7 +1,7 @@
 import { extractEmailsFromHtml, extractEmailsFromText, pageTitle } from "@/lib/email/extract";
 import { isSameSite } from "@/lib/email/normalize";
 import { statusAfterSyntaxCheck, type EmailVerificationStatus } from "@/lib/email/status";
-import { candidateContactUrls, chooseOfficialWebsite, domainFromWebsite, extractUrls } from "@/lib/email/website";
+import { candidateContactUrls, chooseOfficialWebsite, domainFromWebsite, extractUrls, isShortenerHost } from "@/lib/email/website";
 import { isThirdPartyPage, pathNamesCreator } from "@/lib/email/ownership";
 import { mergeSocialProfiles, socialProfilesFromText, type SocialProfiles } from "@/lib/youtube/contacts";
 import { pathAllowedByRobots, parseRobots, type RobotRules } from "@/lib/robots";
@@ -117,13 +117,27 @@ export class EmailDiscoveryService {
     const pagesToScan = [...website.hubs];
     if (website.crawlable && website.officialWebsiteUrl) pagesToScan.push(website.officialWebsiteUrl);
 
+    /* A shortener is a pointer: what the channel published, not where its site
+       lives. Everything below judges and compares against the site, so the
+       pointer is replaced as soon as the crawl reveals the destination. Until
+       then it is the only reference we have. */
+    const storedSite = website.officialWebsiteUrl;
+    const shortener = storedSite ? isShortenerHost(storedSite) : false;
+    let effectiveSite: string | null = storedSite;
+
     /* Robots rules for the chosen site, kept so the ownership check below can
-       read the root without fetching robots.txt twice. */
+       read the root without fetching robots.txt twice. `landed` is the URL the
+       chosen site actually served: a shortener redirects away from itself. */
     let siteRules: RobotRules | null = null;
+    let landed: string | null = null;
 
     for (const startUrl of pagesToScan) {
       const { pages, rules } = await this.scanSite(startUrl, notes);
-      if (startUrl === website.officialWebsiteUrl) siteRules = rules;
+      if (startUrl === website.officialWebsiteUrl) {
+        siteRules = rules;
+        landed = pages[0]?.url ?? null;
+        if (shortener && landed) effectiveSite = landed;
+      }
       for (const page of pages) {
         const title = pageTitle(page.body);
         socials = mergeSocialProfiles(socials, socialProfilesFromText(page.body));
@@ -135,7 +149,9 @@ export class EmailDiscoveryService {
               found.method,
               page.url,
               title,
-              website.officialWebsiteUrl,
+              /* The stored URL may be a shortener; the address belongs to the
+                 site it landed on, not to the pointer. */
+              effectiveSite,
               found.genericInbox,
               found.method === "MAILTO_LINK",
             ),
@@ -150,14 +166,14 @@ export class EmailDiscoveryService {
        own brand, which lives at its root; `scanSite` fetches the chosen URL, not
        the root, so this is the one request the judgement costs. */
     const aboutCreator =
-      website.crawlable && website.officialWebsiteUrl
-        ? pathNamesCreator({ channelName: input.channelName, websiteUrl: website.officialWebsiteUrl })
+      website.crawlable && effectiveSite
+        ? pathNamesCreator({ channelName: input.channelName, websiteUrl: effectiveSite })
         : false;
     let rootTitle: string | null = null;
-    if (aboutCreator && siteRules && website.officialWebsiteUrl) {
+    if (aboutCreator && siteRules && effectiveSite) {
       let rootOrigin: string | null = null;
       try {
-        rootOrigin = new URL(website.officialWebsiteUrl).origin;
+        rootOrigin = new URL(effectiveSite).origin;
       } catch {
         rootOrigin = null;
       }
@@ -168,10 +184,10 @@ export class EmailDiscoveryService {
     }
 
     const thirdPartyPage =
-      aboutCreator && website.officialWebsiteUrl
+      aboutCreator && effectiveSite
         ? isThirdPartyPage({
             channelName: input.channelName,
-            websiteUrl: website.officialWebsiteUrl,
+            websiteUrl: effectiveSite,
             rootTitle,
           })
         : false;
@@ -179,13 +195,16 @@ export class EmailDiscoveryService {
       notes.push("Chosen site is a page about the channel on someone else's host; its addresses were downgraded");
     }
 
-    if (website.crawlable && website.officialWebsiteUrl && this.options.licensedLookup) {
+    /* Never ask the licensed provider about a pointer: `bit.ly` is not a company
+       whose employees we are looking for. A shortener that never landed has no
+       domain to ask about at all. */
+    if (website.crawlable && effectiveSite && !(shortener && !landed) && this.options.licensedLookup) {
       try {
-        const domain = domainFromWebsite(website.officialWebsiteUrl);
+        const domain = domainFromWebsite(effectiveSite);
         const licensed = await this.options.licensedLookup(domain);
         for (const contact of licensed) {
           emails.push(
-            this.toCandidate(contact.email, "LICENSED_PROVIDER", "PROVIDER_API", contact.sourceUrl ?? null, null, website.officialWebsiteUrl, false, false),
+            this.toCandidate(contact.email, "LICENSED_PROVIDER", "PROVIDER_API", contact.sourceUrl ?? null, null, effectiveSite, false, false),
           );
         }
       } catch (error) {

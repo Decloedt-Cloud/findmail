@@ -73,6 +73,18 @@ export const PLATFORM_HOSTS = [
   /* Catalogues that hold a page *about* the creator rather than belonging to
      them: a film profile, a book profile. */
   "imdb.com", "goodreads.com",
+  /* Streaming and community platforms a creator inhabits: a Kick or Rumble
+     channel, a Steam group, a VK page, a Tumblr or DeviantArt blog, a Roblox
+     game page, a DistroKid artist account. Same rule as above — the page is a
+     real presence, the inbox on the host is the platform's. */
+  "kick.com", "rumble.com", "vk.com", "tumblr.com", "deviantart.com",
+  "steamcommunity.com", "store.steampowered.com", "roblox.com", "itunes.apple.com",
+  "distrokid.com", "shazam.com", "webtoons.com", "zen.yandex.ru", "whop.com",
+  /* Amazon's and Pinterest's own short domains: a redirect into the shop or
+     board above, not a site of their own. */
+  "amzn.to", "pin.it",
+  /* Payments. */
+  "cash.app",
   /* Link-in-bio and messaging channels not already in the hub list.
      `threads.com` is the same service as the `threads.net` in the social list,
      reached through its other domain. The social parser reads only Instagram, X
@@ -82,6 +94,30 @@ export const PLATFORM_HOSTS = [
      A presence is the accurate middle. */
   "link.me", "whatsapp.com", "threads.com",
 ];
+
+/**
+ * Raccourcisseurs : un pointeur, pas un site.
+ *
+ * `safeFetch` suit déjà la redirection et rapporte l'URL finale, mais l'URL
+ * stockée reste celle que la chaîne a publiée. Deux conséquences, mesurées sur
+ * 8 834 lignes (`bit.ly` est le premier hôte du tas « site propre » avec 91) :
+ * l'email trouvé était comparé au domaine du raccourcisseur — donc jamais sur
+ * le domaine, donc `LOW` — et le fournisseur licencié était interrogé sur
+ * `bit.ly`.
+ *
+ * Le raccourcisseur n'est ni un site ni un tiers : il est conservé comme URL
+ * publiée, crawlé comme avant, et c'est le site d'arrivée qui sert de référence.
+ */
+export const SHORTENER_HOSTS = [
+  "bit.ly", "t.co", "tinyurl.com", "ow.ly", "buff.ly", "goo.gl", "is.gd", "v.gd",
+  "cutt.ly", "rb.gy", "shorturl.at", "rebrand.ly", "surl.li", "short.io", "tiny.cc",
+  "lnkd.in", "fb.me", "dub.sh", "s.id", "linklyhq.com",
+];
+
+export function isShortenerHost(value: string): boolean {
+  const host = hostOf(value);
+  return host !== "" && matchesHost(host, SHORTENER_HOSTS);
+}
 
 
 function matchesHost(host: string, suffixes: string[]) {
@@ -130,12 +166,13 @@ export function extractUrls(text: string) {
     .filter((value, index, all) => all.indexOf(value) === index);
 }
 
-export function classifyUrl(value: string): "social" | "hub" | "platform" | "website" | "invalid" {
+export function classifyUrl(value: string): "social" | "hub" | "platform" | "shortener" | "website" | "invalid" {
   const host = hostOf(value);
   if (!host) return "invalid";
   if (matchesHost(host, SOCIAL_HOSTS)) return "social";
   if (matchesHost(host, HUB_HOSTS)) return "hub";
   if (matchesHost(host, PLATFORM_HOSTS)) return "platform";
+  if (matchesHost(host, SHORTENER_HOSTS)) return "shortener";
   return "website";
 }
 
@@ -143,27 +180,33 @@ export function chooseOfficialWebsite(links: string[]) {
   const websites: string[] = [];
   const hubs: string[] = [];
   const platforms: string[] = [];
+  const shorteners: string[] = [];
   for (const link of links) {
     const kind = classifyUrl(link);
     if (kind === "website") websites.push(link);
     if (kind === "hub") hubs.push(link);
     if (kind === "platform") platforms.push(link);
+    if (kind === "shortener") shorteners.push(link);
   }
   /* A platform page is the creator's presence, not their site. The URL is kept
      so the row keeps a reachable path, but `crawlable` is false: the page cannot
-     carry the creator's address and its host would only be the platform's. */
-  const website = websites[0] ?? platforms[0] ?? null;
-  const crawlable = websites.length > 0;
+     carry the creator's address and its host would only be the platform's.
+     A shortener is the opposite: it is kept and crawled, because following it is
+     the only way to learn where it points. */
+  const website = websites[0] ?? shorteners[0] ?? platforms[0] ?? null;
+  const crawlable = websites.length > 0 || shorteners.length > 0;
   const evidence = website
     ? websites.length > 0
       ? websites.length === 1
         ? "Linked from the channel description or public channel links."
         : `First of ${websites.length} public links. Other links were not treated as the official website: ${websites.slice(1, 4).join(", ")}`
-      : "Only a platform page (storefront, streaming or payment) was published. Kept as a presence; not crawled as the creator's website."
+      : shorteners.length > 0
+        ? "Only a shortened link was published. The site is the one it redirects to."
+        : "Only a platform page (storefront, streaming or payment) was published. Kept as a presence; not crawled as the creator's website."
     : hubs.length > 0
       ? "Only a link hub was published. It was not stored as the official website."
       : "No official website was found in public channel metadata.";
-  return { website, crawlable, hubs, platforms, otherWebsites: websites.slice(1), evidence };
+  return { website, crawlable, hubs, platforms, shorteners, otherWebsites: websites.slice(1), evidence };
 }
 
 export const CONTACT_PATHS = ["/contact", "/contact-us", "/about", "/business", "/partnerships", "/work-with-me"];

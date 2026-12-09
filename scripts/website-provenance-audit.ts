@@ -49,9 +49,24 @@ import { classifyUrl, PLATFORM_HOSTS } from "../lib/email/website";
 /** Query keys that only appear when the link is someone else's, with a cut. */
 const AFFILIATE_KEYS = new Set(["ref", "ref_", "aff", "aff_id", "affiliate", "tag", "partner", "via", "clickid"]);
 
-type Bucket = "root" | "platform" | "affiliate" | "deep-page";
+/**
+ * Raccourcisseurs : un pointeur, pas un site.
+ *
+ * Rien ne les traitait, donc ils finissaient stockés comme
+ * `officialWebsiteUrl` — le crawl suivait bien la redirection, mais
+ * `isSameSite` comparait l'adresse trouvée au domaine du raccourcisseur, ce qui
+ * déclassait un contact réel en `LOW`, et le fournisseur licencié était
+ * interrogé sur `bit.ly`. Le produit les connaît maintenant
+ * (`SHORTENER_HOSTS`, `isShortenerHost`) et compare au site d'arrivée.
+ *
+ * Le bucket reste dans l'audit pour vérifier que la correction tient : la
+ * colonne « sur ce domaine » doit y rester proche de zéro, et « un contact »
+ * montre combien de contacts réels étaient déclassés.
+ */
 
-const ORDER: Bucket[] = ["root", "platform", "deep-page", "affiliate"];
+type Bucket = "root" | "shortener" | "platform" | "affiliate" | "deep-page";
+
+const ORDER: Bucket[] = ["root", "shortener", "platform", "deep-page", "affiliate"];
 
 function flag(name: string): number | null {
   const raw = process.argv.find((arg) => arg.startsWith(`--${name}=`));
@@ -128,7 +143,9 @@ async function main() {
        stored website, the product has drifted and it is worth seeing. */
     const kind = classifyUrl(url.toString());
     let bucket: Bucket;
-    if (kind !== "website") bucket = "platform";
+    if (kind === "platform") bucket = "platform";
+    else if (kind === "shortener") bucket = "shortener";
+    else if (kind !== "website") bucket = "platform";
     else if (hostMatches(host, PLATFORM_HOSTS)) bucket = "platform";
     else if (isAffiliate(url)) bucket = "affiliate";
     else if (isDeepPage(url)) bucket = "deep-page";
@@ -196,11 +213,13 @@ async function main() {
   console.log(`    plateforme → boîte de la plateforme, pas du créateur : ${onDomain.get("platform") ?? 0}`);
   console.log(`    affilé     → adresse d'un tiers, par construction     : ${onDomain.get("affiliate") ?? 0}`);
   console.log(`    page profonde → propriétaire indécidable depuis l'URL : ${onDomain.get("deep-page") ?? 0}`);
-  console.log("    (seules les deux premières lignes sont des défauts certains)");
+  console.log(`    raccourcisseur → contact réel déclassé LOW            : ${withContact.get("shortener") ?? 0}`);
+  console.log("    (le raccourcisseur n'a jamais de contact sur son domaine :");
+  console.log("     « sur ce domaine » y reste à 0, c'est le déclassement qu'on compte)");
 
   console.log("");
   console.log("— exemples —");
-  for (const bucket of ["platform", "affiliate", "deep-page"] as const) {
+  for (const bucket of ["platform", "affiliate", "deep-page", "shortener"] as const) {
     const sample = entries.filter((entry) => entry.bucket === bucket).slice(0, examples);
     if (sample.length === 0) continue;
     console.log(`\n  ${bucket}`);
