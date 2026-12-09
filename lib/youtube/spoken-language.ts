@@ -37,11 +37,14 @@ addWords("nl", 1, ["van", "met", "dat", "ook", "maar", "wat", "over", "aan", "bi
 addWords("pl", 2, ["sie", "jest", "tylko", "przez", "dlaczego", "ktory", "ktora", "tego", "zeby", "oraz"]);
 addWords("pl", 1, ["nie", "jak", "ale", "czy", "dla", "juz", "tym", "jego"]);
 /* Swedish. `å ä ö` are not proof on their own (Danish and Norwegian share
-   `å`, German shares `ä`/`ö`), so the grammar words carry the vote. Accented
-   forms are stored folded: `för`→`for`, `små`→`sma`, `också`→`ocksa`. Two-letter
-   words are dropped by the token filter, which is why `är` and `på` are absent. */
-addWords("sv", 2, ["och", "att", "for", "med", "det", "ett", "inte", "som", "vad", "hur", "varfor", "till"]);
-addWords("sv", 1, ["kan", "man", "den", "har", "detta", "denna", "mycket", "bara", "ocksa", "jag", "sma"]);
+   `å`, German shares `ä`/`ö`), so distinct words carry the vote. Accented forms
+   are stored folded: `små`→`sma`, `även`→`aven`, `också`→`ocksa`. Two-letter
+   words are dropped by the token filter, which is why `är` and `på` are absent.
+   `för` is deliberately absent: it folds to `for`, one of the most common English
+   words, so "Yoga for beginners" was read as Swedish. `man` and `till` are
+   English words too, and `med` collides with "med school". */
+addWords("sv", 2, ["och", "att", "det", "ett", "inte", "som", "vad", "hur", "sma", "aven", "eller", "alltid", "aldrig", "efter", "mellan", "utan", "blev", "vara", "hade", "nagot", "nagon", "vilken", "vilket", "detta", "denna", "ocksa", "mycket", "bara", "varfor"]);
+addWords("sv", 1, ["kan", "den", "har", "jag", "samt", "varit"]);
 addWords("tr", 2, ["icin", "degil", "cok", "gibi", "olarak", "bunu", "daha"]);
 addWords("tr", 1, ["bir", "ile", "ama", "olan", "her"]);
 addWords("id", 2, ["yang", "untuk", "dengan", "tidak", "adalah", "kami", "saya"]);

@@ -36,6 +36,20 @@ describe("spoken language", () => {
     expect(languageFromTitle("Wie ich nicht aufgeben kann")).toBe("de");
   });
 
+  it("does not read an English title as Swedish", () => {
+    /* `för` folds to `for`. At 2 points it made every "…for beginners" title
+       Swedish — 4 555 `sv` votes in a measured catalog, ahead of Spanish and
+       German, on channels that were plainly English. */
+    expect(languageFromTitle("Yoga for beginners")).not.toBe("sv");
+    expect(languageFromTitle("Skincare for sensitive skin")).not.toBe("sv");
+    expect(languageFromTitle("Budget meals for students")).not.toBe("sv");
+    expect(languageFromTitle("Trail running for weight loss")).not.toBe("sv");
+    expect(languageFromTitle("Solo travel for introverts")).not.toBe("sv");
+    expect(languageFromTitle("Migraine relief for busy people")).not.toBe("sv");
+    /* The same collision, from the other side: a real Swedish line still reads. */
+    expect(languageFromTitle("Yoga för nybörjare och alla andra")).toBe("sv");
+  });
+
   it("can produce every language the harvest asks a market for", () => {
     const samples: Record<string, string> = {
       fr: "Comment gérer votre budget",
