@@ -88,7 +88,10 @@ async function enrich(candidate: Candidate) {
       const domain = await writeChannelDomain({ ...source, channelIcp: profile });
       await prisma.creator.update({
         where: { id: candidate.id },
-        data: { channelIcp: profile, ...(domain ? { channelDomain: domain } : {}) },
+        /* The hold is cleared on success: a retried row that finally got a real
+           profile is not parked any more, and a stale timestamp would keep counting
+           it as held in every diagnostic. */
+        data: { channelIcp: profile, channelIcpHeldAt: null, ...(domain ? { channelDomain: domain } : {}) },
       });
       /* The embedding is computed from the profile, so it is written again now
          that there is one — `upsertMatchedChannel` ran when there was nothing. */

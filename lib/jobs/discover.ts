@@ -144,6 +144,8 @@ export async function runDiscoverCreators(jobId: string) {
               where: { id: saved.creator.id },
               data: {
                 channelIcp: profile,
+                /* A row that was parked by an earlier run is described now. */
+                channelIcpHeldAt: null,
                 ...(domain ? { channelDomain: domain } : {}),
               },
             });

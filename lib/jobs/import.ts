@@ -444,6 +444,8 @@ export async function importRow(
         data: {
           ...keepSupplied,
           channelIcp: icp ?? undefined,
+          /* Only clear the hold when this import actually wrote a profile. */
+          ...(icp ? { channelIcpHeldAt: null } : {}),
           ...(domain ? { channelDomain: domain } : {}),
         },
       });
@@ -557,6 +559,7 @@ export async function importRow(
         ...(supplied.twitter && !existing.twitterUrl ? { twitterUrl: supplied.twitter } : {}),
         ...(supplied.tiktok && !existing.tiktokUrl ? { tiktokUrl: supplied.tiktok } : {}),
         channelIcp: icp ?? undefined,
+        ...(icp ? { channelIcpHeldAt: null } : {}),
         ...(domain ? { channelDomain: domain } : {}),
       },
     });

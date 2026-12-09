@@ -14,6 +14,10 @@ import { createYouTubeClient, type YouTubeChannel } from "../lib/youtube/client"
  * does not decide whether it can be described: a creator stored before the ICP
  * pass, or one whose write failed, is exactly as trustworthy a candidate.
  *
+ * Unlike the hourly job, this script ignores `channelIcpHeldAt` on purpose: it is
+ * run by hand, usually right after the reason a profile could not be written was
+ * fixed. A successful write clears the hold.
+ *
  * The vector matters as much as the profile: `channelSearchWhere` requires
  * `embedding IS NOT NULL`, so a channel with an ICP and no vector is countable
  * but never retrievable. Both are written here.
@@ -87,6 +91,9 @@ async function main() {
             where: { id: creator.id },
             data: {
               channelIcp: profile,
+              /* Cleared on success, so a row this run rescued stops appearing in the
+                 held count. */
+              channelIcpHeldAt: null,
               ...(domain ? { channelDomain: domain } : {}),
               ...(creator.description ? {} : { description: source.description || null }),
             },

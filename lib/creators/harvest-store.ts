@@ -101,7 +101,7 @@ export async function storeHarvestedChannel(
         });
         await prisma.creator.update({
           where: { id: saved.creator.id },
-          data: { channelIcp: profile, ...(domain ? { channelDomain: domain } : {}) },
+          data: { channelIcp: profile, channelIcpHeldAt: null, ...(domain ? { channelDomain: domain } : {}) },
         });
       }
     } catch (error) {

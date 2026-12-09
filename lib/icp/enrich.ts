@@ -183,6 +183,9 @@ export async function writeMissingChannelIcps(
           where: { id: creator.id },
           data: {
             channelIcp: profile,
+            /* Cleared on success: the row is described now, so nothing about it is
+               waiting for a retry. */
+            channelIcpHeldAt: null,
             ...(domain ? { channelDomain: domain } : {}),
           },
         });
