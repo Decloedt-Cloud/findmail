@@ -21,7 +21,7 @@ import {
 } from "@/lib/youtube/client";
 import { isAutoTopicChannel } from "@/lib/youtube/discovery";
 import { harvestSearchPasses } from "@/lib/youtube/audience";
-import { harvestSearchPlan } from "@/lib/jobs/harvest-search-plan";
+import { distinctSearchPasses, harvestSearchPlan } from "@/lib/jobs/harvest-search-plan";
 import { searchLanguage, searchTerms } from "@/lib/youtube/terms";
 import { createInvidiousClient, invidiousInstance } from "@/lib/youtube/invidious";
 
@@ -434,7 +434,7 @@ export async function runHarvestIcp(jobId: string) {
        of channel: which pass suits a 5k–1M audience, and which local aliases the
        market searches with (`mode` in FR). A channel-name search would match
        shops called "… Streetwear" with 46 subscribers. */
-    const passes = harvestSearchPasses();
+    const passes = distinctSearchPasses(harvestSearchPasses(), Boolean(client.ignoresSearchOrder));
     const terms = searchTerms(domain.query, country);
     const language = searchLanguage(country);
     /* No `publishedAfter` here, deliberately.

@@ -134,6 +134,13 @@ export class InvidiousClient {
    * after `withCountry` reads the About tab (same bar as the Data API path).
    */
   readonly omitsDeclaredCountry = true;
+  /**
+   * `sort_by` is accepted by the endpoint and then not applied: a measured
+   * `sort_by=upload_date` page returned 2025-12-09, 2026-09-09, 2025-12-09,
+   * 2024-12-09, 2026-11-09 in that order. Two passes that differ only by `order`
+   * therefore return the same rows, and the caller can collapse them.
+   */
+  readonly ignoresSearchOrder = true;
   private readonly videos = new Map<string, YouTubeVideoDetails>();
   /**
    * Which channel each video belongs to. A comment read needs it to keep only

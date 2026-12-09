@@ -1,9 +1,43 @@
 import { describe, expect, it } from "vitest";
-import { harvestSearchPlan, HARVEST_SEARCH_WORDINGS } from "@/lib/jobs/harvest-search-plan";
+import { distinctSearchPasses, harvestSearchPlan, HARVEST_SEARCH_WORDINGS } from "@/lib/jobs/harvest-search-plan";
 import { harvestSearchPasses } from "@/lib/youtube/audience";
 import { searchTerms } from "@/lib/youtube/terms";
 
 const passes = harvestSearchPasses();
+
+describe("distinct search passes", () => {
+  it("keeps both passes for a backend that applies the sort order", () => {
+    expect(distinctSearchPasses(passes, false)).toHaveLength(2);
+  });
+
+  it("collapses the duplicate video passes for Invidious", () => {
+    /* `harvestSearchPasses` differs only by `order`. Invidious accepts `sort_by`
+       and does not apply it — a measured page came back in no date order — so the
+       second pass asked the identical question and every call it spent was a
+       duplicate page. */
+    const kept = distinctSearchPasses(passes, true);
+    expect(kept).toHaveLength(1);
+    expect(kept[0]?.type).toBe("video");
+  });
+
+  it("keeps a channel pass beside a video pass", () => {
+    const mixed = [{ type: "video" as const }, { type: "channel" as const }, { type: "channel" as const, order: "date" as const }];
+    const kept = distinctSearchPasses(mixed, true);
+    expect(kept.map((pass) => pass.type)).toEqual(["video", "channel"]);
+  });
+
+  it("reaches more pages per term once the duplicate is gone", () => {
+    const terms = searchTerms("marketing", "FR");
+    const both = harvestSearchPlan(terms, passes, 60);
+    const one = harvestSearchPlan(terms, distinctSearchPasses(passes, true), 60);
+    const pagesPerTerm = (plan: typeof both) => {
+      const counts = new Map<string, number>();
+      for (const step of plan) counts.set(step.term, (counts.get(step.term) ?? 0) + 1);
+      return Math.min(...terms.map((term) => counts.get(term) ?? 0));
+    };
+    expect(pagesPerTerm(one)).toBeGreaterThan(pagesPerTerm(both));
+  });
+});
 
 describe("harvest search plan", () => {
   it("walks consecutive pages of one query before changing query", () => {

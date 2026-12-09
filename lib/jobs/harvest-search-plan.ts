@@ -39,6 +39,37 @@ export const HARVEST_SEARCH_DEPTH = 2;
  * Consecutive calls with the same term and pass are consecutive pages: the
  * caller's page token is keyed by that pair.
  */
+/**
+ * The passes worth searching when a backend ignores the sort order.
+ *
+ * `harvestSearchPasses` returns two video passes whose only difference is
+ * `order`. That is a real distinction on the Data API. Invidious accepts
+ * `sort_by` and does not apply it — a measured page came back with dates in no
+ * order — so the second pass asks the identical question, and every call it
+ * spends is a duplicate page. Collapsing the two does not reduce coverage: it
+ * gives the budget to the pages that differ.
+ *
+ * A channel pass is kept as its own identity: it does not differ by order, it
+ * searches a different index. So the identity is the pass *type*, and `order`
+ * is what gets dropped.
+ */
+export function distinctSearchPasses(
+  passes: readonly HarvestSearchStep["pass"][],
+  ignoresOrder: boolean,
+): HarvestSearchStep["pass"][] {
+  if (!ignoresOrder) return [...passes];
+  const seen = new Set<string>();
+  const kept: HarvestSearchStep["pass"][] = [];
+  for (const pass of passes) {
+    /* The type is the whole identity: `order` is the thing being ignored, so two
+       passes of one type are the same request. */
+    if (seen.has(pass.type)) continue;
+    seen.add(pass.type);
+    kept.push(pass);
+  }
+  return kept;
+}
+
 export function harvestSearchPlan(
   terms: string[],
   passes: AudienceSearchPass[],

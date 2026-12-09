@@ -182,6 +182,12 @@ export type CatalogClient = {
    * still requires a filled country after the About-tab read — empty is not stored.
    */
   omitsDeclaredCountry?: boolean;
+  /**
+   * When true, the search backend ignores the sort order. Invidious does: a
+   * `sort_by=upload_date` query returns dates in no order at all, so two passes
+   * that differ only by `order` ask the same question twice.
+   */
+  ignoresSearchOrder?: boolean;
   search: YouTubeClient["search"];
   listChannels: YouTubeClient["listChannels"];
   listUploads: YouTubeClient["listUploads"];
