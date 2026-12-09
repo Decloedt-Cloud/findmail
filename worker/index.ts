@@ -6,7 +6,7 @@ import { ensureFillPoolJob, FILL_CRON } from "@/lib/jobs/fill-pool";
 import { ensureHarvestIcpJob, HARVEST_CRON } from "@/lib/jobs/harvest-icp";
 import { ensureHfIngestJob, hfIngestCron, resumeInterruptedIngest } from "@/lib/jobs/hf-ingest";
 import { ensurePruneInactiveJob } from "@/lib/jobs/prune-inactive";
-import { failIcpMatchForJob } from "@/lib/icp/fail";
+import { recordJobFailure } from "@/lib/jobs/failure";
 import { runProcessingJob } from "@/lib/jobs/runner";
 import { QUEUE_NAME, getQueue } from "@/lib/jobs/queue";
 import { getRedis } from "@/lib/redis";
@@ -61,21 +61,20 @@ worker.on("failed", async (job, error) => {
     return;
   }
   const maxAttempts = job.opts.attempts ?? 1;
-  logger.error("job failed", { processingJobId: job.data.processingJobId, attempts: job.attemptsMade, message: error.message });
-  if (job.attemptsMade >= maxAttempts) {
-    await prisma.processingJob.updateMany({
-      where: { id: String(job.data.processingJobId), status: { in: ["QUEUED", "RUNNING"] } },
-      data: { status: "FAILED", errorSummary: error.message.slice(0, 800), completedAt: new Date(), retryCount: job.attemptsMade },
+  await recordJobFailure(
+    {
+      processingJobId: String(job.data.processingJobId),
+      bullJobId: job.id ?? null,
+      attemptsMade: job.attemptsMade,
+      maxAttempts,
+    },
+    error.message,
+  ).catch((err) => {
+    logger.error("job failure was not recorded", {
+      processingJobId: String(job.data.processingJobId),
+      message: err instanceof Error ? err.message : "unknown",
     });
-    await failIcpMatchForJob(String(job.data.processingJobId), error.message).catch((err) => {
-      logger.error("icp match was not closed", { message: err instanceof Error ? err.message : "unknown" });
-    });
-  } else {
-    await prisma.processingJob.updateMany({
-      where: { id: String(job.data.processingJobId) },
-      data: { retryCount: job.attemptsMade },
-    });
-  }
+  });
 });
 
 worker.on("completed", (job) => {

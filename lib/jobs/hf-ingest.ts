@@ -869,13 +869,20 @@ export async function runHfIngest(jobId: string, executionId?: string) {
        50,000-row sample left behind by each run would pile up without bound.
        A row still RUNNING means the process is being killed right now — that is
        exactly the sample the next execution needs, so it is left alone. */
-    await dropSampleIfFinished(jobId);
+    await dropSampleIfFinished(jobId, executionId);
   }
 }
 
-async function dropSampleIfFinished(jobId: string) {
-  const row = await prisma.processingJob.findUnique({ where: { id: jobId }, select: { status: true } });
+async function dropSampleIfFinished(jobId: string, executionId?: string) {
+  const row = await prisma.processingJob.findUnique({
+    where: { id: jobId },
+    select: { status: true, bullJobId: true },
+  });
   if (!row || row.status === "QUEUED" || row.status === "RUNNING") return;
+  /* A superseded execution ends long after it stopped owning the row. Its
+     "finished" must not delete the sample the current execution is browsing
+     from — that would make the next resume start from nothing. */
+  if (executionId && row.bullJobId && row.bullJobId !== executionId) return;
   await clearHfCandidates(jobId).catch((error) => {
     logger.warn("hf ingest sample cleanup failed", {
       jobId,

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { Queue } from "bullmq";
 import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
@@ -33,10 +34,21 @@ export async function enqueueProcessingJob(processingJobId: string) {
     where: { id: processingJobId },
     select: { type: true },
   });
-  const bullJob = await queue.add(
+  /* The execution id is generated here rather than read back from `add`, so the
+     row can name its owner *before* the job is consumable. The worker compares
+     `job.id` with the row to tell a live execution from a superseded one; a job
+     added first and stamped after would look superseded for a few milliseconds
+     and abandon its own run. */
+  const executionId = randomUUID();
+  await prisma.processingJob.update({
+    where: { id: processingJobId },
+    data: { bullJobId: executionId },
+  });
+  await queue.add(
     "process",
     { processingJobId },
     {
+      jobId: executionId,
       attempts:
         processingJob?.type === "DISCOVER_CREATORS" ||
         processingJob?.type === "MATCH_ICP_CHANNELS" ||
@@ -51,10 +63,6 @@ export async function enqueueProcessingJob(processingJobId: string) {
       removeOnFail: 500,
     },
   );
-  await prisma.processingJob.update({
-    where: { id: processingJobId },
-    data: { bullJobId: bullJob.id ?? processingJobId },
-  });
   logger.info("job queued", { processingJobId });
 }
 
