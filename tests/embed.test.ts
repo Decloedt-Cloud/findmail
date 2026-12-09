@@ -118,7 +118,7 @@ describe("embedTexts when the provider is configured", () => {
     expect(result.vectors[0]).toHaveLength(768);
   });
 
-  it("falls back to the local service when Cloudflare is out of quota", async () => {
+  it("answers from the local service without spending a Cloudflare request", async () => {
     configure();
     process.env.EMBEDDINGS_LOCAL_URL = "http://embeddings:3030";
     const calls: string[] = [];
@@ -126,9 +126,6 @@ describe("embedTexts when the provider is configured", () => {
       "fetch",
       vi.fn(async (url: string) => {
         calls.push(String(url));
-        if (String(url).includes("api.cloudflare.com")) {
-          return new Response('{"errors":[{"code":4006}],"success":false}', { status: 429 });
-        }
         /* Same width as the stored column. `embedBatch` must accept it and keep
            the BGE model name, or every stored vector becomes incomparable. */
         return new Response(JSON.stringify({ model: BGE_EMBED_MODEL, vectors: [new Array(768).fill(0.25)] }), { status: 200 });
@@ -138,8 +135,36 @@ describe("embedTexts when the provider is configured", () => {
       const result = await embedTexts(["artificial intelligence"]);
       expect(result.model).toBe(BGE_EMBED_MODEL);
       expect(result.vectors[0]).toHaveLength(768);
-      expect(calls.some((url) => url.includes("api.cloudflare.com"))).toBe(true);
+      /* The local service has no quota, so the normal path must not touch
+         Cloudflare at all: a doomed 429 (or a 20 s stall) per text is the cost
+         of getting this order wrong. */
+      expect(calls.some((url) => url.includes("api.cloudflare.com"))).toBe(false);
       expect(calls.some((url) => url.endsWith("/embed"))).toBe(true);
+    } finally {
+      delete process.env.EMBEDDINGS_LOCAL_URL;
+    }
+  });
+
+  it("falls back to Cloudflare when the local service is down", async () => {
+    configure();
+    process.env.EMBEDDINGS_LOCAL_URL = "http://embeddings:3030";
+    const calls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        calls.push(String(url));
+        if (String(url).includes("api.cloudflare.com")) {
+          return new Response(JSON.stringify({ result: { data: [new Array(768).fill(0.5)] }, success: true }), { status: 200 });
+        }
+        return new Response('{"error":"model not loaded"}', { status: 503 });
+      }),
+    );
+    try {
+      const result = await embedTexts(["artificial intelligence"]);
+      expect(result.model).toBe(BGE_EMBED_MODEL);
+      expect(result.vectors[0]).toHaveLength(768);
+      expect(calls.some((url) => url.endsWith("/embed"))).toBe(true);
+      expect(calls.some((url) => url.includes("api.cloudflare.com"))).toBe(true);
     } finally {
       delete process.env.EMBEDDINGS_LOCAL_URL;
     }

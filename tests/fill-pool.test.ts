@@ -8,6 +8,7 @@ import {
   fillWindowStart,
   inFillWindow,
   paceYouTubeFetch,
+  paceReservedStarts,
   selectFillNiche,
   stoppedByRateLimit,
   type FillNiche,
@@ -99,6 +100,26 @@ describe("nightly creator pool", () => {
     await vi.advanceTimersByTimeAsync(1);
     await search;
     expect(fetchImpl).toHaveBeenCalledTimes(3);
+    vi.useRealTimers();
+  });
+
+  it("keeps the rate fixed when several calls are made at once", async () => {
+    /* The point of the reserved slot: three callers in the same tick must not
+       fire three requests together. Concurrency overlaps latency, it does not
+       raise the load on the instance. */
+    vi.useFakeTimers();
+    const fetchImpl = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({}) }));
+    const paced = paceReservedStarts(fetchImpl, 500);
+    const all = Promise.all([paced("https://x.test/1"), paced("https://x.test/2"), paced("https://x.test/3")]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(499);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+    await all;
     vi.useRealTimers();
   });
 

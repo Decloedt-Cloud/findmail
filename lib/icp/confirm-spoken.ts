@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/db";
-import { YouTubeApiError, type CatalogClient } from "@/lib/youtube/client";
+import { YouTubeApiError, type CatalogClient, type YouTubeVideoDetails } from "@/lib/youtube/client";
 import { contentCountryList, readContentCountries, storedCountriesCover } from "@/lib/youtube/content-country";
 import { ICP_MAX_SUBSCRIBERS, ICP_MIN_SUBSCRIBERS } from "@/lib/icp/audience";
 import { languageReuseFilter, statedCountryClauses } from "@/lib/icp/reuse";
@@ -15,6 +15,51 @@ const CREATOR_COMMENT_VIDEOS = 30;
 const UPLOAD_SAMPLE = 200;
 /** Stored channels re-read on one search once the settled catalog comes up short. */
 const STORED_REREAD_LIMIT = 8;
+/**
+ * Descriptions read for a channel whose titles named no language. One request
+ * each, so this is a small sample, not the whole upload page.
+ */
+const DESCRIPTION_SAMPLE = 5;
+
+/**
+ * Fills in the descriptions the channel listing does not carry.
+ *
+ * Invidious returns titles only from `/api/v1/channels/:id/videos`, and caches
+ * those rows, so `listVideos` answers from that cache and the description never
+ * arrives. The language and country read look at titles first and descriptions
+ * second, so a channel whose titles name no language — instrumental music,
+ * "Episode 12", a transliterated name — has no signal at all until the
+ * descriptions are read.
+ *
+ * Only worth paying when that happened, so callers check the titles first. A
+ * client whose `listVideos` already returns descriptions has no
+ * `readVideoDetail` and this is a no-op.
+ */
+export async function enrichVideoDescriptions(
+  client: CatalogClient,
+  videos: YouTubeVideoDetails[],
+  stop?: Stop,
+  limit = DESCRIPTION_SAMPLE,
+): Promise<YouTubeVideoDetails[]> {
+  if (!client.readVideoDetail || limit <= 0) return videos;
+  const thin = videos.filter((video) => !video.description.trim()).slice(0, limit);
+  if (thin.length === 0) return videos;
+  const full = new Map<string, YouTubeVideoDetails>();
+  for (const video of thin) {
+    if (stop) await stop();
+    try {
+      const detail = await client.readVideoDetail(video.id);
+      if (detail) full.set(video.id, detail);
+    } catch (error) {
+      if (error instanceof JobCancelled) throw error;
+      /* A missing description is a weaker signal, not a failed read: keep what
+         was read and let the caller judge on the titles it already has. */
+      break;
+    }
+  }
+  if (full.size === 0) return videos;
+  return videos.map((video) => full.get(video.id) ?? video);
+}
 
 /**
  * Finishes an older read for channels this request already shows.
@@ -189,16 +234,30 @@ export async function readSpokenLanguage(
   const sample = options?.uploadSample ?? UPLOAD_SAMPLE;
   const uploads = channel.uploadsPlaylistId ? await client.listUploads(channel.uploadsPlaylistId, sample) : [];
   if (stop) await stop();
-  const details = uploads.length ? await client.listVideos(uploads.map((item) => item.videoId)) : [];
-  const posts = details.map((video) => ({
-    id: video.id,
-    title: video.title,
-    description: video.description,
-    creatorComments: [] as string[],
-    about: false,
-  }));
-  if (channel.description.trim()) {
-    posts.push({ id: "", title: "", description: channel.description, creatorComments: [], about: true });
+  let details = uploads.length ? await client.listVideos(uploads.map((item) => item.videoId)) : [];
+  const buildPosts = (videos: YouTubeVideoDetails[]) => {
+    const rows = videos.map((video) => ({
+      id: video.id,
+      title: video.title,
+      description: video.description,
+      creatorComments: [] as string[],
+      about: false,
+    }));
+    if (channel.description.trim()) {
+      rows.push({ id: "", title: "", description: channel.description, creatorComments: [], about: true });
+    }
+    return rows;
+  };
+  let posts = buildPosts(details);
+  /* Titles first. The channel listing carries no description, so a channel whose
+     titles name no language has no signal until the descriptions are read — and
+     only then is the per-video request worth paying. */
+  if (!channelLanguageRead(posts).language) {
+    const enriched = await enrichVideoDescriptions(client, details, stop);
+    if (enriched !== details) {
+      details = enriched;
+      posts = buildPosts(details);
+    }
   }
   if (options?.comments !== false) {
     /* Every comment read is one request, so the cap belongs to the caller: the

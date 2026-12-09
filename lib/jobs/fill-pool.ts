@@ -44,7 +44,25 @@ export const FILL_REQUEST_GAP_MS = 3000;
 /** Manual searches: short gap between any calls, long gap between search.list calls. */
 export const SEARCH_REQUEST_GAP_MS = 1000;
 /** Invidious has no Data API quota. Matching only needs a short pause. */
-export const INVIDIOUS_MATCH_GAP_MS = 500;
+export const INVIDIOUS_MATCH_GAP_MS = invidiousMatchGapFromEnv();
+
+/**
+ * The pause between two Invidious calls, in milliseconds.
+ *
+ * This value, not the instance, is what fixes the match's request rate: 500 ms
+ * is 2 calls a second, and the instance answers in ~430 ms, so the pace sits just
+ * above the latency and the next call leaves only after the previous reply —
+ * reading several channels at once then buys nothing, because the rate is the
+ * same. Lowering it is the only way the concurrent read actually overlaps
+ * latency, so it is configurable: `INVIDIOUS_MATCH_GAP_MS=250` doubles the rate.
+ * Keep the default conservative and raise the instance's `rate_limit` to match,
+ * then watch `icp invidious limits` for `instanceThrottle`.
+ */
+function invidiousMatchGapFromEnv() {
+  const raw = Number(process.env.INVIDIOUS_MATCH_GAP_MS);
+  if (!Number.isFinite(raw) || raw < 50) return 500;
+  return Math.min(raw, 5_000);
+}
 export const SEARCH_CALL_GAP_MS = 5000;
 /** Nightly pool: same spacing, slower searches. */
 export const FILL_SEARCH_CALL_GAP_MS = 6000;
@@ -176,6 +194,35 @@ export function paceYouTubeFetch(
     const sentAt = Date.now();
     lastAny = sentAt;
     if (isSearch) lastSearch = sentAt;
+    return fetchImpl(url, init);
+  };
+}
+
+/**
+ * Same spacing as `paceYouTubeFetch`, with each slot reserved when the call is
+ * made instead of measured from the last one.
+ *
+ * `paceYouTubeFetch` computes its wait from `lastAny`, so callers that arrive in
+ * the same tick all read the same timestamp and then fire together: harmless
+ * while the caller loops sequentially, a burst of N the moment it does not. A
+ * reserved slot keeps the request rate exactly what `gapMs` says while
+ * concurrent calls overlap their latency — which is the only reason to read
+ * several channels at once.
+ */
+export function paceReservedStarts(
+  fetchImpl: YouTubeFetch,
+  gapMs = FILL_REQUEST_GAP_MS,
+  searchGapMs = gapMs,
+): YouTubeFetch {
+  let nextAny = 0;
+  let nextSearch = 0;
+  return async (url, init) => {
+    const now = Date.now();
+    const isSearch = new URL(url).pathname.endsWith("/search");
+    const at = Math.max(now, nextAny, isSearch ? nextSearch : 0);
+    nextAny = at + gapMs;
+    if (isSearch) nextSearch = at + searchGapMs;
+    if (at > now) await new Promise((resolve) => setTimeout(resolve, at - now));
     return fetchImpl(url, init);
   };
 }

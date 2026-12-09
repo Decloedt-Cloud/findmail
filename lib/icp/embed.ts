@@ -202,20 +202,26 @@ export async function embedWithLocal(
   }
 }
 
-/** One batch through whichever provider can answer. Cloudflare first, then local. */
+/**
+ * One batch through whichever provider can answer. Local first, Cloudflare second.
+ *
+ * The local service has no quota, so it is the normal path. Cloudflare's free
+ * allocation ran out mid-day in production, and trying it first meant a doomed
+ * round-trip per text — up to 20 s of timeout when it stalled instead of
+ * answering 429 — for a fallback that almost never replied. Reversed, Cloudflare
+ * earns its place in the one moment it can help: the local container is down.
+ */
 async function embedBatch(
   texts: string[],
 ): Promise<{ ok: true; vectors: number[][] } | { ok: false; reason: string }> {
-  const viaCloudflare = await embedWithCloudflare(texts);
-  if (viaCloudflare.ok) return viaCloudflare;
-  /* The free Cloudflare allocation is small enough to run out mid-day. The
-     local service serves the same weights, so its vectors are comparable —
-     this is a fallback in availability, not in meaning. */
   const viaLocal = await embedWithLocal(texts);
   if (viaLocal.ok) return viaLocal;
+  /* Same weights, so the fallback stays in the catalog's vector space. */
+  const viaCloudflare = await embedWithCloudflare(texts);
+  if (viaCloudflare.ok) return viaCloudflare;
   return {
     ok: false,
-    reason: `${viaCloudflare.reason} | ${viaLocal.reason}`,
+    reason: `${viaLocal.reason} | ${viaCloudflare.reason}`,
   };
 }
 

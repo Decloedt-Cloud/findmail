@@ -194,6 +194,62 @@ describe("invidious catalog", () => {
     expect(await client.listCommentTexts("vid1")).toEqual([]);
   });
 
+  it("fetches the description the channel listing did not carry", async () => {
+    /* The listing caches a row without a description, so `listVideos` answers
+       from that cache. The per-video endpoint is the only place the description
+       lives; the language read needs it when the titles name nothing. */
+    const paths: string[] = [];
+    const client = createInvidiousClient(
+      "https://invidious.example",
+      async (url) => {
+        const path = decodeURIComponent(new URL(url).pathname);
+        paths.push(path);
+        if (path === "/api/v1/channels/UCada/videos") {
+          return { ok: true, status: 200, json: async () => ({ videos: [{ videoId: "vid1", title: "Track 1" }] }) };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ videoId: "vid1", title: "Track 1", authorId: "UCada", description: "Musique française" }),
+        };
+      },
+      [0],
+      { readCountry: false },
+    );
+    await client.listUploads("iv:UCada", 5);
+    const [cached] = await client.listVideos(["vid1"]);
+    expect(cached?.description).toBe("");
+    expect(paths).toEqual(["/api/v1/channels/UCada/videos"]);
+    const detail = await client.readVideoDetail("vid1");
+    expect(detail?.description).toBe("Musique française");
+    expect(paths.at(-1)).toBe("/api/v1/videos/vid1");
+  });
+
+  it("counts an instance throttle apart from YouTube refusing the instance", async () => {
+    /* The two limits have different owners. A 429/503 is the instance's own
+       `rate_limit` and clears in seconds; a 5xx is YouTube refusing the instance,
+       which no local retry fixes. The run needs to tell them apart. */
+    let calls = 0;
+    const client = createInvidiousClient(
+      "https://invidious.example",
+      async () => {
+        calls += 1;
+        // First browse throttled, then refused upstream, then a real answer.
+        if (calls === 1) return { ok: false, status: 429, json: async () => ({ error: "Too many requests" }) };
+        if (calls === 2) return { ok: false, status: 500, json: async () => ({ error: "This helps protect our community" }) };
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ authorId: "UCada", author: "Ada", subCount: 12000 }),
+        };
+      },
+      [0],
+      { readCountry: false },
+    );
+    await client.listChannels(["UCada"]).catch(() => []);
+    expect(client.rateLimitStats()).toEqual({ instanceThrottle: 1, upstreamRefused: 1 });
+  });
+
   it("resolves a handle and a video to a channel", async () => {
     const client = createInvidiousClient(
       "https://invidious.example",

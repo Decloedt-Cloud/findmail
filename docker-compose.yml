@@ -1,6 +1,11 @@
 services:
+  # `unless-stopped` on every service: after a host reboot the Docker daemon
+  # only brings back containers that carry a restart policy, so without it a
+  # kernel update leaves the whole stack down — Postgres included. `unless-stopped`
+  # over `always` so a deliberate `docker compose stop` is respected.
   postgres:
     image: pgvector/pgvector:pg17
+    restart: unless-stopped
     environment:
       POSTGRES_USER: findmail
       POSTGRES_PASSWORD: findmail
@@ -15,6 +20,7 @@ services:
 
   redis:
     image: redis:7-alpine
+    restart: unless-stopped
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -23,6 +29,7 @@ services:
 
   web:
     build: .
+    restart: unless-stopped
     command: npm run start
     env_file: .env
     ports:
@@ -42,6 +49,7 @@ services:
 
   worker:
     build: .
+    restart: unless-stopped
     command: npm run worker
     env_file: .env
     volumes:
@@ -60,6 +68,7 @@ services:
       context: .
       # The light target: no Next build, no Prisma client.
       target: embeddings
+    restart: unless-stopped
     command: npm run embeddings
     env_file: .env
     environment:

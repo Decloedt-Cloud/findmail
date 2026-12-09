@@ -15,7 +15,7 @@ import { ensureChannelIcpBackfillJob } from "@/lib/jobs/channel-icp-backfill";
 import { UnrecoverableError } from "bullmq";
 import { searchQueriesForIcp } from "@/lib/icp/deepseek";
 import { snapshotSearchLanguages } from "@/lib/icp/search-language";
-import { confirmSpokenCreatorIds, resumeUnreadCreators, skipSettledCountryMisses, skipSettledLanguageMisses } from "@/lib/icp/confirm-spoken";
+import { confirmSpokenCreatorIds, enrichVideoDescriptions, resumeUnreadCreators, skipSettledCountryMisses, skipSettledLanguageMisses } from "@/lib/icp/confirm-spoken";
 import { reuseStoredCreators } from "@/lib/icp/reuse";
 import { earlierDeadline, startMatchClock, budgetLabel } from "@/lib/icp/match-clock";
 import { createStepTimer } from "@/lib/icp/step-timer";
@@ -23,14 +23,14 @@ import { selectCreatorsForIcp } from "@/lib/icp/select-creators";
 import { upsertMatchedChannel } from "@/lib/icp/store";
 import { YouTubeApiError, createYouTubeClient, matchesSubscriberRange, type CatalogClient, type YouTubeChannel, type YouTubeVideoDetails } from "@/lib/youtube/client";
 import { readCatalogSource } from "@/lib/youtube/catalog-source";
-import { createInvidiousClient, invidiousInstance } from "@/lib/youtube/invidious";
+import { createInvidiousClient, invidiousInstance, InvidiousClient, INVIDIOUS_CHANNEL_CONCURRENCY } from "@/lib/youtube/invidious";
 import { aspectReader, selectRecentPublicVideosWithFormat } from "@/lib/youtube/publish-format";
 import { contentCountryList, readContentCountries, storedCountriesCover } from "@/lib/youtube/content-country";
 import { channelLanguageRead, isSpecificLanguageChoice, storedLanguageCovers } from "@/lib/youtube/spoken-language";
 import { icpSearchPausedUntil, youtubeQuotaDayStart } from "@/lib/youtube/quota-day";
 import { isRecentlyActive } from "@/lib/youtube/qualify";
 import { matchEvidenceView, type MatchEvidence } from "@/lib/icp/match-evidence";
-import { INVIDIOUS_MATCH_GAP_MS, paceYouTubeFetch } from "@/lib/jobs/fill-pool";
+import { INVIDIOUS_MATCH_GAP_MS, paceReservedStarts } from "@/lib/jobs/fill-pool";
 import { isCancelled, JobCancelled, throwIfCancelled } from "@/lib/jobs/progress";
 import type { RecentPublicVideoEvidence } from "@/lib/icp/domain-types";
 
@@ -183,17 +183,21 @@ export async function runMatchIcpChannels(processingJobId: string) {
     }
     let reused = Math.max(0, settled.linked - linkedBefore);
     let remaining = Math.max(0, target - reused);
+    /* Bounded before it starts, not by the run deadline it can exhaust. */
+    const catalogReadDeadline = earlierDeadline(Date.now() + CATALOG_READ_BUDGET_MS, clock.at);
+    let resumed = 0;
     if (remaining > 0) {
       const catalogClient = await openMatchClient(countries.length > 0);
-      await resumeUnreadCreators(
+      const resumedIds = await resumeUnreadCreators(
         catalogClient,
         countries,
         languages,
         skipChannelIds,
         stop,
         remaining,
-        clock.at,
+        catalogReadDeadline,
       );
+      resumed = resumedIds.length;
       // The read only enriches candidates. The strict domain gate below owns every link.
       if (remaining > 0) {
         const linkedIds = await prisma.icpChannelMatch.findMany({
@@ -204,14 +208,14 @@ export async function runMatchIcpChannels(processingJobId: string) {
           ...catalogInput,
           limit: remaining,
           excludeCreatorIds: [...new Set([...excludedCreatorIds, ...linkedIds.map((row) => row.creatorId)])],
-          confirmIds: (ids) => confirmSpokenCreatorIds(catalogClient, ids, languages, stop, undefined, clock.at),
+          confirmIds: (ids) => confirmSpokenCreatorIds(catalogClient, ids, languages, stop, undefined, catalogReadDeadline),
           stillCurrent,
         });
         reused = Math.max(0, filled.linked - linkedBefore);
         remaining = Math.max(0, target - reused);
       }
     }
-    steps.lap("catalog", { reused });
+    steps.lap("catalog", { reused, resumed });
     // A catalog that did not fill this batch has not answered the site. The next
     // search is written for this ICP. Reusing "whoever was stored last" is not a result.
     let queries = brand.searchQueries;
@@ -657,11 +661,20 @@ function emptyMatchNote(
       parts.length ? `Left out: ${parts.join(", ")}.` : "",
     ].filter(Boolean).join(" ");
   }
+  /* Say a check ran only if it ran. When the read phase never reached a channel,
+     "none passed the activity and language check" blamed 30 channels for a
+     verdict nobody asked for — the job then read as a rejection when it was an
+     unfinished phase. */
+  const readAny = found.read > 0;
   return [
     stopped,
-    `${found.kept} channel(s)${where} were inside the subscriber band; none passed the activity and language check.`,
+    readAny
+      ? `${found.kept} channel(s)${where} were inside the subscriber band; none passed the activity and language check.`
+      : `${found.kept} channel(s)${where} were inside the subscriber band, but the read phase never reached one of them, so none was checked.`,
     found.readBudgetSpent
-      ? `The channel read ran out of time after ${found.read} of them.`
+      ? readAny
+        ? `The channel read ran out of time after ${found.read} of them.`
+        : "The channel read had no time left when the search ended."
       : "",
     found.missed.inactive ? `${found.missed.inactive} had no readable recent upload.` : "",
     found.missed.language ? `${found.missed.language} did not read as the requested language.` : "",
@@ -828,9 +841,19 @@ async function creatorsProposedOnOtherRequests(onboardingId: string, brandIcpId:
   return { creatorIds: [...new Set(creatorIds)], youtubeChannelIds };
 }
 
-/** Two comment pages per channel, and a cap so a quiet batch cannot spend the day's quota. */
-const COMMENT_CALL_BUDGET = 240;
-const CREATOR_COMMENT_VIDEOS = 30;
+/**
+ * Comment reads for the live match. One per channel, and a run-wide cap.
+ *
+ * Each `listCommentTexts` is a separate HTTP request on Invidious, and they are
+ * sequential: thirty per channel made one channel cost ~31 requests, about 15 s
+ * at the paced rate. Reading the thirty channels the band kept would have needed
+ * ~930 requests, far past any budget — the read could not finish even with its
+ * clock intact. The language signal does not need them: `channelLanguageRead`
+ * counts titles and descriptions, and one text is enough to name a language. The
+ * comment stays as a tiebreaker for a channel whose titles say nothing.
+ */
+const COMMENT_CALL_BUDGET = 30;
+const CREATOR_COMMENT_VIDEOS = 1;
 const UPLOAD_SAMPLE = 200;
 /** Live Invidious/YouTube fill after the catalog. Beyond this the match finishes with what it has. */
 const LIVE_SEARCH_BUDGET_MS = 90 * 1000;
@@ -847,6 +870,19 @@ const LIVE_SEARCH_BUDGET_MS = 90 * 1000;
  * had kept: an empty match that reads like "nothing in the band" while dozens
  * were in it.
  */
+/**
+ * Budget for the catalog read that finishes channels a previous search left
+ * unread.
+ *
+ * It had no step budget at all: both calls were bounded only by the run
+ * deadline, and one stored channel costs a channel read, an uploads page and up
+ * to thirty comment calls — all sequential, all paced. Production showed it
+ * spending 130 s of a 180 s run on eight channels that linked nothing, so the
+ * live search then ran with 47 s left and the per-channel read got zero. Same
+ * rule as the live read: its own clock, capped by the run's.
+ */
+const CATALOG_READ_BUDGET_MS = 45 * 1000;
+
 const LIVE_READ_BUDGET_BASE_MS = 30 * 1000;
 const LIVE_READ_BUDGET_PER_CHANNEL_MS = 3 * 1000;
 const LIVE_READ_BUDGET_MAX_MS = 5 * 60 * 1000;
@@ -864,9 +900,9 @@ async function openMatchClient(readCountry = true) {
     if (origin) {
       return createInvidiousClient(
         origin,
-        paceYouTubeFetch(fetch, INVIDIOUS_MATCH_GAP_MS),
+        paceReservedStarts(fetch, INVIDIOUS_MATCH_GAP_MS),
         undefined,
-        { readCountry },
+        { readCountry, channelConcurrency: INVIDIOUS_CHANNEL_CONCURRENCY },
       );
     }
   }
@@ -916,7 +952,8 @@ async function findAudienceChannels(
   skipChannelIds: Set<string> = new Set(),
   languages: string[] = [],
   stop: () => Promise<void> = async () => {},
-  /** The run's own deadline. Past it the search and the reads stop together. */
+  /** The run's own deadline. It ends the search; the read phase keeps its own
+   *  step budget, because activity and language come from it. */
   runDeadlineAt?: number,
 ) {
   const poolTarget = target * 3;
@@ -994,20 +1031,50 @@ async function findAudienceChannels(
         const fresh = [...new Set(page.items.map((item) => item.channelId).filter(Boolean))];
         inspected += fresh.length;
         if (fresh.length > 0) {
-          let channels: YouTubeChannel[] = [];
-          try {
-            channels = await loadChannels(fresh, searchClient);
-          } catch (error) {
-            if (error instanceof JobCancelled) throw error;
-            if (error instanceof YouTubeApiError && (error.code === "QUOTA" || error.code === "RETRYABLE")) {
-              quotaStopped = true;
-              logger.warn("icp live channel load stopped", {
-                code: error.code,
-                message: error.message.slice(0, 300),
-              });
-              break;
+          /* Invidious has no batch channel endpoint: `listChannels` is one request
+             per channel, each paced `INVIDIOUS_MATCH_GAP_MS` apart, plus a second
+             request to read the declared country. Browsing a hit only to reject it
+             on a count the search row already carries is the search's whole cost —
+             six pages, ~14 s each, and the 90 s budget gone before one channel
+             could be read. A hit clearly outside the band, or already proposed, is
+             counted here and never browsed. A null count is unknown: still browsed. */
+          const byId = new Map(page.items.map((item) => [item.channelId, item] as const));
+          const label = (id: string) => byId.get(id)?.title || id;
+          const toLoad = fresh.filter((id) => {
+            if (skipChannelIds.has(id)) {
+              note(id, label(id), "already_proposed");
+              return false;
             }
-            throw error;
+            const count = byId.get(id)?.subscriberCount ?? null;
+            if (count == null) return true;
+            if (count < ICP_MIN_SUBSCRIBERS) {
+              filtered.belowMinimum += 1;
+              note(id, label(id), "below_minimum");
+              return false;
+            }
+            if (count > ICP_MAX_SUBSCRIBERS) {
+              filtered.aboveMaximum += 1;
+              note(id, label(id), "above_maximum");
+              return false;
+            }
+            return true;
+          });
+          let channels: YouTubeChannel[] = [];
+          if (toLoad.length > 0) {
+            try {
+              channels = await loadChannels(toLoad, searchClient);
+            } catch (error) {
+              if (error instanceof JobCancelled) throw error;
+              if (error instanceof YouTubeApiError && (error.code === "QUOTA" || error.code === "RETRYABLE")) {
+                quotaStopped = true;
+                logger.warn("icp live channel load stopped", {
+                  code: error.code,
+                  message: error.message.slice(0, 300),
+                });
+                break;
+              }
+              throw error;
+            }
           }
           for (const channel of channels) {
             const declaredMatch = countries.length === 0 || channelInRequestedRegion(channel.country, countries);
@@ -1018,10 +1085,6 @@ async function findAudienceChannels(
               ICP_MAX_SUBSCRIBERS,
             );
             const strict = declaredMatch && inBand;
-            if (skipChannelIds.has(channel.id)) {
-              note(channel.id, channel.title, "already_proposed");
-              continue;
-            }
             if (strict) {
               note(channel.id, channel.title, "in_band");
               kept.set(channel.id, {
@@ -1086,6 +1149,8 @@ async function findAudienceChannels(
           logger.info("icp channel filter", {
             regionCode: regionCode ?? null,
             searchResults: page.items.length,
+            freshHits: fresh.length,
+            browsed: toLoad.length,
             channelMetadata: channels.length,
             kept: kept.size,
             ...filtered,
@@ -1095,6 +1160,20 @@ async function findAudienceChannels(
       }
     }
   }
+  /* How much of the search budget went to waiting on the instance, as opposed to
+     reading channels. Only a run-wide count separates "our burst hit the
+     instance's `rate_limit`" from "YouTube refused the instance": the per-attempt
+     warn cannot, and the second is the one a private instance does not fix. */
+  if (searchClient instanceof InvidiousClient) {
+    const limits = searchClient.rateLimitStats();
+    logger.info("icp invidious limits", {
+      instanceThrottle: limits.instanceThrottle,
+      upstreamRefused: limits.upstreamRefused,
+      inspected,
+      kept: kept.size,
+      quotaStopped,
+    });
+  }
   const pool = isSpecificLanguageChoice(languages) ? target * 2 : target;
   /* Everything the search kept, in the order it kept it — the surplus included.
      It stays unread unless the first wave misses the target. */
@@ -1102,8 +1181,13 @@ async function findAudienceChannels(
   const firstWave: PoolEntry[] = [...ordered.slice(0, pool), ...unplaced.values()];
   /* The read phase gets its own clock. `liveOver` belongs to the search, and a
      search that used its whole budget must not cancel the reads: the activity
-     and language filters depend on them, so cancelling them rejects everything. */
-  const readDeadline = earlierDeadline(Date.now() + readBudgetMs(firstWave.length), runDeadlineAt);
+     and language filters depend on them, so cancelling them rejects everything.
+     This used to be capped by the run deadline, which is exactly that mistake:
+     a search that spent 3 minutes left `readOver()` true immediately, so 0 of 30
+     channels were read and all 30 were then reported as inactive. The read is
+     bounded by its own step budget instead, so the overrun is a step, not the
+     whole run. */
+  const readDeadline = Date.now() + readBudgetMs(firstWave.length);
   let readBudgetSpent = false;
   const uploadIds = new Map<string, string[]>();
   /** Run-wide, not per wave: the comment reads are the scarce YouTube calls. */
@@ -1116,8 +1200,14 @@ async function findAudienceChannels(
     }
     return true;
   };
-  /** The four gates the read feeds, in the order a rejection is reported. */
+  /** The four gates the read feeds, in the order a rejection is reported.
+   *  A channel the read never reached has no verdict at all: it is `unread`, not
+   *  `inactive`. Its `publishedAt` is still null because nothing was fetched, and
+   *  reading that null as "no recent upload" blamed the channel for a phase that
+   *  never ran — and counted the same channels as inactive, unread and
+   *  "could not be read" at once. */
   const survivesRead = (entry: PoolEntry) => {
+    if (!entry.textsReady) return "unread" as const;
     if (!isRecentlyActive(entry.publishedAt)) return "inactive" as const;
     if (!entry.languageOk) return "language" as const;
     if (entry.awaitContentCountry && countries.length > 0 && !storedCountriesCover(entry.contentCountries, countries)) {
@@ -1168,9 +1258,16 @@ async function findAudienceChannels(
     }
     for (const entry of entries) {
       await stop();
-      const videos = (uploadIds.get(entry.channel.id) ?? [])
+      let videos = (uploadIds.get(entry.channel.id) ?? [])
         .map((id) => details.get(id))
         .filter((video): video is YouTubeVideoDetails => Boolean(video));
+      /* Titles first. The channel listing this came from carries no description,
+         so a channel whose titles name no language has no signal until a few
+         descriptions are read — and then the read also gives the domain gate
+         something to classify on. */
+      if (!channelLanguageRead(videos).language) {
+        videos = await enrichVideoDescriptions(searchClient, videos, stop);
+      }
       const activity = await selectRecentPublicVideosWithFormat(videos, aspectReader(searchClient));
       const videoById = new Map(videos.map((video) => [video.id, video]));
       entry.recentPublicVideos = activity.retained.flatMap((retained) => {
@@ -1272,11 +1369,6 @@ async function findAudienceChannels(
     else if (verdict === "country") missed.country += 1;
     note(entry.channel.id, entry.channel.title, verdict === "matched" ? "in_band" : verdict);
     if (verdict === "matched") matching.push(entry);
-  }
-  /* A channel that could not be read at all is reported as that, not as the
-     inactivity its missing date produced. */
-  for (const entry of attempted) {
-    if (!entry.textsReady) note(entry.channel.id, entry.channel.title, "unread");
   }
   const matched = new Set(matching);
   return {

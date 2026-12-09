@@ -185,6 +185,13 @@ export type CatalogClient = {
   listChannels: YouTubeClient["listChannels"];
   listUploads: YouTubeClient["listUploads"];
   listVideos: YouTubeClient["listVideos"];
+  /**
+   * The full record of one video, when the client has a per-video endpoint the
+   * listing does not need. Invidious returns titles only from the channel video
+   * list; the description lives here. Optional so a client that already returns
+   * descriptions in `listVideos` pays nothing.
+   */
+  readVideoDetail?: (videoId: string) => Promise<YouTubeVideoDetails | null>;
   listCommentTexts: YouTubeClient["listCommentTexts"];
   channelForHandle: YouTubeClient["channelForHandle"];
   channelIdForVideo: YouTubeClient["channelIdForVideo"];

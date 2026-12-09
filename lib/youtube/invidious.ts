@@ -1,6 +1,5 @@
 import { logger } from "@/lib/logger";
 import {
-  RATE_LIMIT_WAITS_MS,
   YouTubeApiError,
   type YouTubeChannel,
   type YouTubeFetch,
@@ -8,6 +7,7 @@ import {
   type YouTubeSearchPage,
   type YouTubeVideoDetails,
 } from "@/lib/youtube/client";
+import { mapPool } from "@/lib/icp/map-pool";
 import { readDeclaredCountryDetailed } from "@/lib/youtube/declared-country";
 import { aspectProbeEnabled } from "@/lib/youtube/publish-format";
 import { readVideoAspect, type VideoAspect } from "@/lib/youtube/video-aspect";
@@ -20,6 +20,27 @@ import { readVideoAspect, type VideoAspect } from "@/lib/youtube/video-aspect";
 
 /** One hung instance must not leave the match worker RUNNING. */
 export const INVIDIOUS_REQUEST_TIMEOUT_MS = 15_000;
+
+/**
+ * Backoff after a 429/503, in seconds rather than in quota.
+ *
+ * `RATE_LIMIT_WAITS_MS` is the Data API's ladder (20 s, 45 s, 90 s) because a
+ * 429 there means the daily quota is gone and only waiting helps. An Invidious
+ * instance throttles per minute, so its 429 clears in seconds: inheriting the
+ * Data API ladder made one throttled channel cost up to 155 s, which is more
+ * than the whole match run is allowed. Two short waits, then let the caller
+ * stop the live fill and keep what it already has.
+ */
+export const INVIDIOUS_RATE_LIMIT_WAITS_MS = [1_500, 3_000];
+
+/**
+ * Channels read at once, for the match only.
+ *
+ * Opt-in because the burst question depends on the pacer: `listChannels` is
+ * concurrent only for a caller whose fetch reserves its start slots
+ * (`paceReservedStarts`). A caller still on `paceYouTubeFetch` keeps 1.
+ */
+export const INVIDIOUS_CHANNEL_CONCURRENCY = 4;
 
 function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" ? (value as Record<string, unknown>) : {};
@@ -118,14 +139,28 @@ export class InvidiousClient {
    * what the creator wrote; the video row itself carries no author id.
    */
   private readonly videoChannel = new Map<string, string>();
+  /**
+   * Throttle answers seen on this instance, split by kind. A 429/503 is the
+   * instance's own `rate_limit` (our burst, clears in seconds). A 500 is YouTube
+   * refusing the instance, which no local retry fixes. Only a count tells the
+   * difference between "the instance is throttling us" and "YouTube throttles
+   * the instance" — a warn line per attempt is buried in a normal run.
+   */
+  private readonly limits = { instanceThrottle: 0, upstreamRefused: 0 };
 
   constructor(
     private readonly origin: string,
     private readonly fetchImpl: YouTubeFetch,
-    private readonly rateLimitWaitsMs: number[] = RATE_LIMIT_WAITS_MS,
+    private readonly rateLimitWaitsMs: number[] = INVIDIOUS_RATE_LIMIT_WAITS_MS,
     /** About-tab country. Keep on for discover — empty countries are not stored. */
     private readonly readCountry = true,
     private readonly requestTimeoutMs = INVIDIOUS_REQUEST_TIMEOUT_MS,
+    /**
+     * Channels read at once. 1 is the sequential loop: only a caller whose fetch
+     * reserves its start slots can overlap latency without turning the read into
+     * a burst, so this stays opt-in.
+     */
+    private readonly channelConcurrency = 1,
   ) {}
 
   private async withCountry(channel: YouTubeChannel): Promise<YouTubeChannel> {
@@ -178,6 +213,8 @@ export class InvidiousClient {
       // A 500 on a channel browse is YouTube refusing that page — replaying it
       // costs 155s across the waits and returns the same 500, so it is final.
       const retryable = response.status === 429 || response.status === 503;
+      if (retryable) this.limits.instanceThrottle += 1;
+      else if (response.status >= 500) this.limits.upstreamRefused += 1;
       if (retryable && attempt < this.rateLimitWaitsMs.length) {
         logger.warn("invidious request limited", { status: response.status, attempt: attempt + 1 });
         await new Promise((resolve) => setTimeout(resolve, this.rateLimitWaitsMs[attempt]));
@@ -185,6 +222,16 @@ export class InvidiousClient {
       }
       throw new YouTubeApiError(message, retryable ? "RETRYABLE" : "FATAL", response.status);
     }
+  }
+
+  /**
+   * What the instance answered about throttling during this run, read once at the
+   * end. `instanceThrottle` counts our own 429/503 (readable in the instance's
+   * `rate_limit`); `upstreamRefused` counts 5xx, i.e. YouTube refusing the
+   * instance — the one case a private instance does not fix.
+   */
+  rateLimitStats() {
+    return { ...this.limits };
   }
 
   async search(input: {
@@ -226,17 +273,22 @@ export class InvidiousClient {
   }
 
   async listChannels(ids: string[]): Promise<YouTubeChannel[]> {
-    const channels: YouTubeChannel[] = [];
-    for (const id of ids) {
-      const body = await this.get(`/api/v1/channels/${encodeURIComponent(id)}`);
-      const channel = mapChannel(body);
-      if (channel) channels.push(await this.withCountry(channel));
-      for (const video of videoRows(asRecord(body).latestVideos)) {
-        this.videos.set(video.id, video);
-        this.videoChannel.set(video.id, id);
-      }
+    /* Invidious has no batch channel endpoint: one request each. When the caller
+       allows it, read a few at once so their latency overlaps; the fetch pacer
+       still owns the request rate. `mapPool` keeps the input order, which is the
+       search order the funnel reads in waves. */
+    const rows = await mapPool(ids, this.channelConcurrency, (id) => this.readChannel(id));
+    return rows.filter((channel): channel is YouTubeChannel => channel !== null);
+  }
+
+  private async readChannel(id: string): Promise<YouTubeChannel | null> {
+    const body = await this.get(`/api/v1/channels/${encodeURIComponent(id)}`);
+    for (const video of videoRows(asRecord(body).latestVideos)) {
+      this.videos.set(video.id, video);
+      this.videoChannel.set(video.id, id);
     }
-    return channels;
+    const channel = mapChannel(body);
+    return channel ? this.withCountry(channel) : null;
   }
 
   async listUploads(playlistId: string, maxResults = 20) {
@@ -315,6 +367,27 @@ export class InvidiousClient {
     return texts;
   }
 
+  /**
+   * The full record of one video, from `/api/v1/videos/:id`.
+   *
+   * The channel's video listing carries no description — only this endpoint
+   * does. The language and country read use descriptions as a second signal, so
+   * a channel whose titles name nothing has no signal until they are read. One
+   * request each, so only `enrichVideoDescriptions` pays for it, and only when
+   * the titles left the question open.
+   */
+  async readVideoDetail(videoId: string): Promise<YouTubeVideoDetails | null> {
+    const id = videoId.trim();
+    if (!id) return null;
+    const body = await this.get(`/api/v1/videos/${encodeURIComponent(id)}`);
+    const video = mapVideo(body);
+    if (!video) return null;
+    this.videos.set(video.id, video);
+    const authorId = text(asRecord(body).authorId);
+    if (authorId) this.videoChannel.set(video.id, authorId);
+    return video;
+  }
+
   async listVideos(ids: string[]) {
     const videos: YouTubeVideoDetails[] = [];
     for (const id of ids) {
@@ -323,13 +396,8 @@ export class InvidiousClient {
         videos.push(cached);
         continue;
       }
-      const body = await this.get(`/api/v1/videos/${encodeURIComponent(id)}`);
-      const video = mapVideo(body);
-      if (!video) continue;
-      this.videos.set(video.id, video);
-      const authorId = text(asRecord(body).authorId);
-      if (authorId) this.videoChannel.set(video.id, authorId);
-      videos.push(video);
+      const video = await this.readVideoDetail(id);
+      if (video) videos.push(video);
     }
     return videos;
   }
@@ -415,7 +483,7 @@ export function createInvidiousClient(
   instance: string,
   fetchImpl: YouTubeFetch,
   rateLimitWaitsMs?: number[],
-  options?: { readCountry?: boolean; requestTimeoutMs?: number },
+  options?: { readCountry?: boolean; requestTimeoutMs?: number; channelConcurrency?: number },
 ) {
   const origin = invidiousInstance(instance);
   if (!origin) {
@@ -427,5 +495,6 @@ export function createInvidiousClient(
     rateLimitWaitsMs,
     options?.readCountry !== false,
     options?.requestTimeoutMs ?? INVIDIOUS_REQUEST_TIMEOUT_MS,
+    Math.max(1, Math.floor(options?.channelConcurrency ?? 1)),
   );
 }
