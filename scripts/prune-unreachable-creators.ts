@@ -1,7 +1,7 @@
 import "../lib/load-env";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../lib/db";
-import { hasPublicContact } from "../lib/creators/contact";
+import { hasContactPath, hasPublicContact } from "../lib/creators/contact";
 
 const BATCH = 100;
 const apply = process.argv.includes("--apply");
@@ -25,6 +25,7 @@ async function main() {
       instagramUrl: string | null;
       twitterUrl: string | null;
       tiktokUrl: string | null;
+      officialWebsiteUrl: string | null;
       emails: { id: string }[];
     }> = await prisma.creator.findMany({
       where: cursor ? { id: { gt: cursor } } : undefined,
@@ -38,6 +39,7 @@ async function main() {
         instagramUrl: true,
         twitterUrl: true,
         tiktokUrl: true,
+        officialWebsiteUrl: true,
         emails: {
           where: {
             verificationStatus: { notIn: ["INVALID", "NOT_FOUND"] },
@@ -53,17 +55,28 @@ async function main() {
     for (const creator of rows) {
       scanned += 1;
       cursor = creator.id;
-      const reachable = hasPublicContact({
+      const addressReachable = hasPublicContact({
         instagramUrl: creator.instagramUrl,
         twitterUrl: creator.twitterUrl,
         tiktokUrl: creator.tiktokUrl,
         emailCount: creator.emails.length,
       });
-      if (reachable && hasChannelIcp(creator.channelIcp)) continue;
+      const hasPath = hasContactPath({
+        officialWebsiteUrl: creator.officialWebsiteUrl,
+        instagramUrl: creator.instagramUrl,
+        twitterUrl: creator.twitterUrl,
+        tiktokUrl: creator.tiktokUrl,
+        emailCount: creator.emails.length,
+      });
+      /* Mirrors `discardCreatorIfUnreachable`, so a manual run cannot undo what
+         the worker keeps: an address plus a profile is usable, and no address
+         but a public site is a pending contact rather than a dead end. */
+      if (addressReachable && hasChannelIcp(creator.channelIcp)) continue;
+      if (!addressReachable && hasPath) continue;
       marked += 1;
       console.log(
         `${apply ? "delete" : "would-delete"} ${creator.youtubeChannelId} · ${creator.channelName}` +
-          `${reachable ? "" : " · no contact"}` +
+          `${hasPath ? "" : " · no contact path"}` +
           `${hasChannelIcp(creator.channelIcp) ? "" : " · no channel ICP"}`,
       );
       if (!apply) continue;

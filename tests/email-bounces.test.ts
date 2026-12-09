@@ -5,11 +5,13 @@ const db = vi.hoisted(() => ({
     emailContact: { findMany: vi.fn(), update: vi.fn() },
   },
   discardCreatorIfUnreachable: vi.fn(),
+  reopenContactSearch: vi.fn(),
 }));
 
 vi.mock("@/lib/db", () => ({ prisma: db.prisma }));
 vi.mock("@/lib/creators/contact", () => ({
   discardCreatorIfUnreachable: (...args: unknown[]) => db.discardCreatorIfUnreachable(...args),
+  reopenContactSearch: (...args: unknown[]) => db.reopenContactSearch(...args),
 }));
 
 import { markInviteEmailsMissing } from "@/lib/integrations/email-bounces";
@@ -32,8 +34,17 @@ describe("markInviteEmailsMissing", () => {
     expect(db.prisma.emailContact.findMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: { normalizedEmail: { in: ["ada@brand.test"] } } }),
     );
+    /* The address that just died is the one the crawl found, so the status says
+       FOUND and the crawl would never run again without this. */
+    expect(db.reopenContactSearch).toHaveBeenCalledWith("c1");
     expect(db.prisma.emailContact.update).toHaveBeenCalledTimes(2);
-    expect(db.discardCreatorIfUnreachable).toHaveBeenCalledWith("c1");
+    /* The bounce feed names addresses, not creators: it must not delete a row a
+       match run is resolving right now. It also passes the broad bar: the site
+       is where the next address comes from. */
+    expect(db.discardCreatorIfUnreachable).toHaveBeenCalledWith("c1", {
+      fromSharedPool: true,
+      keepForContactSearch: true,
+    });
     expect(result).toEqual({ marked: 2, dropped: 1, matched: 2 });
   });
 
@@ -45,7 +56,10 @@ describe("markInviteEmailsMissing", () => {
     const result = await markInviteEmailsMissing(["gone@brand.test"]);
 
     expect(db.prisma.emailContact.update).not.toHaveBeenCalled();
-    expect(db.discardCreatorIfUnreachable).toHaveBeenCalledWith("c2");
+    expect(db.discardCreatorIfUnreachable).toHaveBeenCalledWith("c2", {
+      fromSharedPool: true,
+      keepForContactSearch: true,
+    });
     expect(result).toEqual({ marked: 0, dropped: 1, matched: 1 });
   });
 });

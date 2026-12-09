@@ -1,4 +1,4 @@
-import { discardCreatorIfUnreachable } from "@/lib/creators/contact";
+import { discardCreatorIfUnreachable, reopenContactSearch } from "@/lib/creators/contact";
 import { prisma } from "@/lib/db";
 import { transitionEmailStatus, type EmailVerificationStatus } from "@/lib/email/status";
 
@@ -49,7 +49,15 @@ export async function markInviteEmailsMissing(emails: string[]) {
 
   let dropped = 0;
   for (const creatorId of creators) {
-    if (await discardCreatorIfUnreachable(creatorId)) dropped += 1;
+    /* The address that just died is the one the crawl found, so the status says
+       FOUND and the crawl would never run again. Reopen the site first, then ask
+       whether anything is left. */
+    await reopenContactSearch(creatorId);
+    /* The bounce feed names addresses, not creators: the invitee may be a catalog
+       row a running match is about to propose. */
+    if (await discardCreatorIfUnreachable(creatorId, { fromSharedPool: true, keepForContactSearch: true })) {
+      dropped += 1;
+    }
   }
 
   return { marked, dropped, matched: rows.length };

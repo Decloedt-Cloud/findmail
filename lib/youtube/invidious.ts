@@ -10,6 +10,7 @@ import {
 import { mapPool } from "@/lib/icp/map-pool";
 import { readDeclaredCountryDetailed } from "@/lib/youtube/declared-country";
 import { aspectProbeEnabled } from "@/lib/youtube/publish-format";
+import { assertWithinDeadline, deadlineSignal, remainingMs, ReadBudgetExhausted } from "@/lib/youtube/read-deadline";
 import { readVideoAspect, type VideoAspect } from "@/lib/youtube/video-aspect";
 
 /**
@@ -147,10 +148,18 @@ export class InvidiousClient {
    * the instance" — a warn line per attempt is buried in a normal run.
    */
   private readonly limits = { instanceThrottle: 0, upstreamRefused: 0 };
+  /**
+   * The budget of the read phase this client is serving. Null between phases:
+   * the same client is reused by the search, the read and the catalog, and each
+   * answers to its own clock.
+   */
+  private deadlineAt: number | null = null;
+  /** Every request this client makes, deadline-capped. Set in the constructor. */
+  private readonly fetchImpl: YouTubeFetch;
 
   constructor(
     private readonly origin: string,
-    private readonly fetchImpl: YouTubeFetch,
+    fetchImpl: YouTubeFetch,
     private readonly rateLimitWaitsMs: number[] = INVIDIOUS_RATE_LIMIT_WAITS_MS,
     /** About-tab country. Keep on for discover — empty countries are not stored. */
     private readonly readCountry = true,
@@ -161,7 +170,28 @@ export class InvidiousClient {
      * a burst, so this stays opt-in.
      */
     private readonly channelConcurrency = 1,
-  ) {}
+  ) {
+    /* One wrapper for every request, including the ones that live in other
+       modules (`readDeclaredCountryDetailed`, the About tab): they all receive
+       `fetchImpl`, so the step deadline reaches them without each module having
+       to learn about it. A request started past the deadline is refused outright
+       rather than sent and abandoned. */
+    this.fetchImpl = (url, init) => {
+      assertWithinDeadline(this.deadlineAt);
+      /* Outside a bounded read this is the fetch the caller passed, untouched:
+         the step clock must not impose a timeout on flows that never had one. */
+      if (this.deadlineAt == null) return fetchImpl(url, init);
+      return fetchImpl(url, {
+        ...init,
+        signal: deadlineSignal(this.deadlineAt, this.requestTimeoutMs, init?.signal),
+      });
+    };
+  }
+
+  /** The step budget this client answers to. `null` outside a bounded read. */
+  setDeadline(deadlineAt: number | null) {
+    this.deadlineAt = deadlineAt;
+  }
 
   private async withCountry(channel: YouTubeChannel): Promise<YouTubeChannel> {
     if (!this.readCountry) return channel;
@@ -197,6 +227,13 @@ export class InvidiousClient {
           signal: AbortSignal.timeout(this.requestTimeoutMs),
         });
       } catch (error) {
+        /* The step budget, not the request timeout: the caller keeps what it
+           read and stops. Reporting it as a retryable request failure would let
+           the loop try the next channel into the same spent budget. */
+        if (error instanceof ReadBudgetExhausted) throw error;
+        if (this.deadlineAt != null && Date.now() >= this.deadlineAt) {
+          throw new ReadBudgetExhausted(this.deadlineAt);
+        }
         const timedOut = error instanceof Error && (error.name === "TimeoutError" || /aborted|timeout/i.test(error.message));
         throw new YouTubeApiError(
           timedOut ? `Invidious request timed out after ${this.requestTimeoutMs}ms` : error instanceof Error ? error.message : "Invidious request failed",
@@ -216,8 +253,14 @@ export class InvidiousClient {
       if (retryable) this.limits.instanceThrottle += 1;
       else if (response.status >= 500) this.limits.upstreamRefused += 1;
       if (retryable && attempt < this.rateLimitWaitsMs.length) {
+        const wait = this.rateLimitWaitsMs[attempt];
+        /* A wait that outlives the budget is not a wait, it is a silent overrun:
+           the step would come back after its deadline having slept through it. */
+        if (wait >= remainingMs(this.deadlineAt)) {
+          throw new ReadBudgetExhausted(this.deadlineAt ?? Date.now() + wait);
+        }
         logger.warn("invidious request limited", { status: response.status, attempt: attempt + 1 });
-        await new Promise((resolve) => setTimeout(resolve, this.rateLimitWaitsMs[attempt]));
+        await new Promise((resolve) => setTimeout(resolve, wait));
         continue;
       }
       throw new YouTubeApiError(message, retryable ? "RETRYABLE" : "FATAL", response.status);

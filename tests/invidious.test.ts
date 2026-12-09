@@ -86,6 +86,54 @@ describe("invidious catalog", () => {
     await expect(client.listChannels(["UCada"])).rejects.toMatchObject({ code: "RETRYABLE" });
   });
 
+  it("stops a channel read at the step deadline, not at its own timeout", async () => {
+    /* The deadline used to be checked only between channels. One channel is
+       several requests, each allowed its own timeout, so the last committed
+       channel ran past the step — the catalog came back at 64.9 s against a 45 s
+       budget. The client carries the step clock now, so the request in flight is
+       cut at the deadline. */
+    let requested = 0;
+    const client = createInvidiousClient(
+      "https://invidious.example",
+      (_url, init) =>
+        new Promise((_resolve, reject) => {
+          requested += 1;
+          init?.signal?.addEventListener("abort", () => {
+            const error = new Error("The operation was aborted");
+            error.name = "TimeoutError";
+            reject(error);
+          });
+        }),
+      [],
+      { requestTimeoutMs: 15_000, readCountry: false },
+    );
+    client.setDeadline(Date.now() + 40);
+    const started = Date.now();
+    await expect(client.listChannels(["UCada"])).rejects.toMatchObject({ name: "ReadBudgetExhausted" });
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(requested).toBe(1);
+  });
+
+  it("sends nothing once the deadline has passed", async () => {
+    let requested = 0;
+    const client = createInvidiousClient(
+      "https://invidious.example",
+      async () => {
+        requested += 1;
+        return { ok: true, status: 200, json: async () => ({ authorId: "UCada", author: "Ada" }) };
+      },
+      [],
+      { readCountry: false },
+    );
+    client.setDeadline(Date.now() - 1);
+    await expect(client.listChannels(["UCada"])).rejects.toMatchObject({ name: "ReadBudgetExhausted" });
+    expect(requested).toBe(0);
+    /* Back to unbounded: the same client serves the next phase. */
+    client.setDeadline(null);
+    await expect(client.listChannels(["UCada"])).resolves.toBeTruthy();
+    expect(requested).toBe(1);
+  });
+
   it("waits and retries when the instance answers 429", async () => {
     let calls = 0;
     const client = createInvidiousClient(

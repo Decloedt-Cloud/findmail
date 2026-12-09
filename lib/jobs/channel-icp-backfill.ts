@@ -96,8 +96,9 @@ async function enrich(candidate: Candidate) {
     return false;
   }
   /* Still no address to write to, and no profile: the row was only ever a
-     search hit, so it leaves the catalog instead of accumulating. */
-  await discardCreatorIfUnreachable(candidate.id).catch((error) => {
+     search hit, so it leaves the catalog instead of accumulating — unless it still
+     has a site the crawl can read. */
+  await discardCreatorIfUnreachable(candidate.id, { fromSharedPool: true, keepForContactSearch: true }).catch((error) => {
     logger.warn("channel icp backfill discard skipped", {
       creatorId: candidate.id,
       message: error instanceof Error ? error.message.slice(0, 300) : "unknown",

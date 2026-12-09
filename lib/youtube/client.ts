@@ -1,5 +1,6 @@
 import { storedCountriesCover } from "@/lib/youtube/content-country";
 import { aspectProbeEnabled } from "@/lib/youtube/publish-format";
+import { assertWithinDeadline, deadlineSignal, remainingMs, ReadBudgetExhausted } from "@/lib/youtube/read-deadline";
 import { readVideoAspect, type VideoAspect } from "@/lib/youtube/video-aspect";
 
 export type YouTubeSearchItem = {
@@ -200,12 +201,26 @@ export type CatalogClient = {
    * sample — Shorts need it, and the Data API exposes no aspect ratio.
    */
   readAspect?: (videoId: string) => Promise<VideoAspect | null>;
+  /**
+   * The clock of the read phase this client is serving, in epoch ms, or null
+   * when the caller set no step budget. Past it, a request is refused before it
+   * is sent and an in-flight one is aborted (`ReadBudgetExhausted`). Optional so
+   * a test double satisfies `CatalogClient` without carrying a clock.
+   */
+  setDeadline?: (deadlineAt: number | null) => void;
 };
 
 export class YouTubeClient {
+  /** One request must not outlive the step it belongs to. */
+  private static readonly REQUEST_TIMEOUT_MS = 20_000;
+  /** The step budget this client answers to. Null outside a bounded read. */
+  private deadlineAt: number | null = null;
+  /** Every request this client makes, deadline-capped. Set in the constructor. */
+  private readonly fetchImpl: YouTubeFetch;
+
   constructor(
     private readonly apiKey: string,
-    private readonly fetchImpl: YouTubeFetch,
+    fetchImpl: YouTubeFetch,
     private readonly onQuota?: QuotaHandler,
     private readonly beforeRequest?: (units: number) => Promise<void> | void,
     private readonly rateLimitWaitsMs: number[] = RATE_LIMIT_WAITS_MS,
@@ -213,6 +228,21 @@ export class YouTubeClient {
     if (!apiKey) {
       throw new YouTubeApiError("YOUTUBE_API_KEY is not configured", "NOT_CONFIGURED");
     }
+    /* Same wrapper as the Invidious client: the read loops ask their clock
+       between channels, and one channel is several requests. */
+    this.fetchImpl = (url, init) => {
+      assertWithinDeadline(this.deadlineAt);
+      /* Outside a bounded read this stays the fetch the caller passed, with no
+         timeout added: only a phase with a clock gets one. */
+      if (this.deadlineAt == null) return fetchImpl(url, init);
+      const signal = deadlineSignal(this.deadlineAt, YouTubeClient.REQUEST_TIMEOUT_MS, init?.signal);
+      return fetchImpl(url, { ...init, signal });
+    };
+  }
+
+  /** The step budget this client answers to. `null` outside a bounded read. */
+  setDeadline(deadlineAt: number | null) {
+    this.deadlineAt = deadlineAt;
   }
 
   private async get(path: string, params: Record<string, string | undefined>, operation: keyof typeof COSTS) {
@@ -227,6 +257,10 @@ export class YouTubeClient {
       try {
         response = await this.fetchImpl(url.toString());
       } catch (error) {
+        if (error instanceof ReadBudgetExhausted) throw error;
+        if (this.deadlineAt != null && Date.now() >= this.deadlineAt) {
+          throw new ReadBudgetExhausted(this.deadlineAt);
+        }
         await this.onQuota?.(COSTS[operation], operation, false, "network");
         throw new YouTubeApiError(error instanceof Error ? error.message : "YouTube request failed", "RETRYABLE");
       }
@@ -240,8 +274,14 @@ export class YouTubeClient {
       const rateLimited = !quota && /rateLimit/i.test(reason);
       if (rateLimited && attempt < this.rateLimitWaitsMs.length) {
         // Google rejected this call without charging it, so log it with 0 units and wait before retrying.
+        const wait = this.rateLimitWaitsMs[attempt];
+        /* Sleeping through the deadline would report a step that ended on time
+           while it was asleep. Past the budget, stop and keep what was read. */
+        if (wait >= remainingMs(this.deadlineAt)) {
+          throw new ReadBudgetExhausted(this.deadlineAt ?? Date.now() + wait);
+        }
         await this.onQuota?.(0, operation, false, `${reason} (retry ${attempt + 1})`);
-        await sleep(this.rateLimitWaitsMs[attempt]);
+        await sleep(wait);
         continue;
       }
       const retryable = quota ? false : response.status === 429 || response.status >= 500 || rateLimited;

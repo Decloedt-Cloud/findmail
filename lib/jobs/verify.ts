@@ -1,4 +1,4 @@
-import { discardCreatorIfUnreachable } from "@/lib/creators/contact";
+import { discardCreatorIfUnreachable, reopenContactSearch } from "@/lib/creators/contact";
 import { prisma } from "@/lib/db";
 import { statusFromVerificationResult, transitionEmailStatus, type EmailVerificationStatus } from "@/lib/email/status";
 import { verificationProviderFromEnv } from "@/lib/email/providers";
@@ -53,7 +53,17 @@ export async function runVerify(jobId: string) {
       });
       let dropped = false;
       if (next === "INVALID" || next === "NOT_FOUND") {
-        dropped = await discardCreatorIfUnreachable(email.creatorId);
+        /* The crawl recorded FOUND from the address that just died, so without
+           this the creator would never be crawled again. Reopen first: the
+           discard below answers "is there still a path", and a reopened site is
+           that path. */
+        await reopenContactSearch(email.creatorId);
+        /* A verifier reads emails, not creators: it did not create this row, and
+           a match run may be resolving it right now. */
+        dropped = await discardCreatorIfUnreachable(email.creatorId, {
+          fromSharedPool: true,
+          keepForContactSearch: true,
+        });
       }
       await prisma.jobItem.update({
         where: { id: item.id },

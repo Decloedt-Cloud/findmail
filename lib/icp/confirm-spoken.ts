@@ -7,6 +7,7 @@ import { aspectReader, selectRecentPublicVideosWithFormat } from "@/lib/youtube/
 import { channelLanguageRead, isSpecificLanguageChoice, LANGUAGE_READ_VERSION, storedLanguageCovers } from "@/lib/youtube/spoken-language";
 import { JobCancelled } from "@/lib/jobs/progress";
 import { logger } from "@/lib/logger";
+import { remainingMs, ReadBudgetExhausted } from "@/lib/youtube/read-deadline";
 import type { RecentPublicVideoEvidence } from "@/lib/icp/domain-types";
 
 type Stop = () => Promise<void>;
@@ -15,6 +16,16 @@ const CREATOR_COMMENT_VIDEOS = 30;
 const UPLOAD_SAMPLE = 200;
 /** Stored channels re-read on one search once the settled catalog comes up short. */
 const STORED_REREAD_LIMIT = 8;
+/**
+ * What one stored channel costs: a channel page, an uploads page, a video batch
+ * and a comment call, each paced. Measured on a private Invidious at ~20 s.
+ *
+ * Read loops used to check only whether the deadline had *passed*, so the last
+ * channel always started before it and ran past it — the catalog step came back
+ * at 64.9 s against a 45 s budget. A read the budget cannot finish spends the
+ * budget and stores nothing, so it must not start either.
+ */
+const CHANNEL_READ_COST_MS = 15_000;
 /**
  * Descriptions read for a channel whose titles named no language. One request
  * each, so this is a small sample, not the whole upload page.
@@ -162,10 +173,14 @@ export async function resumeUnreadCreators(
   for (const row of rows) {
     if (stop) await stop();
     /* This pass calls YouTube once or twice per stored channel and used to have
-       no clock: a long queue of unread channels held the run open on its own. */
-    if (deadlineAt != null && Date.now() >= deadlineAt) {
-      reReadStopped = true;
-      break;
+       no clock: a long queue of unread channels held the run open on its own.
+       `deadlineAt` alone was not enough — it was checked when the row started,
+       so the last committed read always finished after it. */
+    if (deadlineAt != null) {
+      if (Date.now() >= deadlineAt || remainingMs(deadlineAt) < CHANNEL_READ_COST_MS) {
+        reReadStopped = true;
+        break;
+      }
     }
     if (!row.youtubeChannelId || skipYoutubeIds.has(row.youtubeChannelId)) continue;
     try {
@@ -187,6 +202,12 @@ export async function resumeUnreadCreators(
       if (countryOk && languageOk) kept.push(row.id);
     } catch (error) {
       if (error instanceof JobCancelled) throw error;
+      /* The client refused or aborted a request at the step deadline. Keep the
+         channels already read; the rest stay unread for the next search. */
+      if (error instanceof ReadBudgetExhausted) {
+        reReadStopped = true;
+        break;
+      }
       if (error instanceof YouTubeApiError && error.code === "QUOTA") break;
     }
   }
@@ -322,8 +343,12 @@ export async function confirmSpokenCreatorIds(
   for (const id of ids) {
     if (stop) await stop();
     /* Same rule as the re-read pass: this one calls YouTube per channel, so it
-       must answer to the run's clock instead of extending it. */
-    if (deadlineAt != null && Date.now() >= deadlineAt) break;
+       must answer to the run's clock instead of extending it — including not
+       starting a read it has no room to finish. */
+    if (deadlineAt != null) {
+      if (Date.now() >= deadlineAt) break;
+      if (reads < maxReads && remainingMs(deadlineAt) < CHANNEL_READ_COST_MS) break;
+    }
     const row = byId.get(id);
     if (!row?.youtubeChannelId) continue;
     if (row.languageCheckedAt && row.languageReadVersion >= LANGUAGE_READ_VERSION) {
@@ -346,6 +371,7 @@ export async function confirmSpokenCreatorIds(
       if (storedLanguageCovers(spoken.language, languages)) kept.push(id);
     } catch (error) {
       if (error instanceof JobCancelled) throw error;
+      if (error instanceof ReadBudgetExhausted) break;
       if (error instanceof YouTubeApiError && error.code === "QUOTA") break;
     }
   }

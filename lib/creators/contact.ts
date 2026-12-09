@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { ICP_MAX_SUBSCRIBERS, ICP_MIN_SUBSCRIBERS } from "@/lib/icp/audience";
+import { logger } from "@/lib/logger";
 
 const UNUSABLE_EMAIL = ["INVALID", "NOT_FOUND"] as const;
 
@@ -8,7 +9,16 @@ function filled(value: string | null | undefined) {
   return Boolean(value && value.trim());
 }
 
-/** Prisma filter: at least one usable public email or a filled social profile. */
+/**
+ * A creator an advertiser may be shown: someone we can write to *now*.
+ *
+ * The website is deliberately absent. `officialWebsiteUrl` is where an address
+ * can be found, not an address — an advertiser cannot be invited through a
+ * homepage, and Wayo only sends to a confirmed mailbox. Counting the site here
+ * would list channels nobody can contact, which is what `pruneUnusableMatches`
+ * exists to prevent. The crawl queue (`NOT: USABLE_CONTACT`) is the other side
+ * of that choice: rows below this bar are exactly the ones still to be crawled.
+ */
 export const USABLE_CONTACT: Prisma.CreatorWhereInput = {
   OR: [
     {
@@ -47,8 +57,72 @@ export function hasPublicContact(row: {
   return (row.emailCount ?? 0) > 0 || filled(row.instagramUrl) || filled(row.twitterUrl) || filled(row.tiktokUrl);
 }
 
+/**
+ * A reason to keep the row, not a reason to show it.
+ *
+ * Broader than `hasPublicContact` by the public website, because a site is the
+ * one entry point the contact crawl has (`EmailDiscoveryService` receives it as
+ * `existingWebsite`). A creator whose only address bounced still has a homepage
+ * that may publish another one, and deleting the row threw away the audience
+ * profile, the domain verdict and the embedding with it — the expensive part —
+ * while the next search paid to discover the same channel again.
+ *
+ * Every caller of this must be a cleanup or a keep/drop decision. Never a
+ * proposability filter: see `USABLE_CONTACT`.
+ */
+export function hasContactPath(row: {
+  officialWebsiteUrl?: string | null;
+  instagramUrl?: string | null;
+  twitterUrl?: string | null;
+  tiktokUrl?: string | null;
+  /** Count of emails that are not INVALID / NOT_FOUND. */
+  emailCount?: number;
+}) {
+  return filled(row.officialWebsiteUrl) || hasPublicContact(row);
+}
+
 function hasChannelIcp(value: unknown) {
   return value != null && value !== Prisma.DbNull;
+}
+
+/**
+ * How long a creator may still belong to the run that created it.
+ *
+ * `matchBudgetMs()` is the ceiling for one match run, and its own limit is 15
+ * min — a run cannot outlive that, so a row younger than it may still be under
+ * one. This is a statement about time, not a guess about which job is running.
+ */
+const HELD_BY_RUN_MS = 15 * 60 * 1000;
+
+/**
+ * How long a match run may still be in flight after it started.
+ *
+ * Its own clock caps the work at 15 min (`matchBudgetMs`), and the enrichment
+ * steps after it add minutes. Past double that, the row is a corpse the worker
+ * abandoned — a deploy kills the container and the row stays `RUNNING` until a
+ * newer search supersedes it. The bound matters because the timestamp is the
+ * start, not a pulse: a match job row is written when the run begins and when it
+ * ends, with nothing in between.
+ */
+const MATCH_IN_FLIGHT_MS = 30 * 60 * 1000;
+
+/**
+ * True while a match may be resolving creators.
+ *
+ * This is the fact a background cleanup cannot see from the creator row: a match
+ * spends ~40 s in its domain gate, and until the gate returns nothing links the
+ * creators it is deciding on. Deleting one in that window takes a channel out of
+ * a batch the advertiser is about to receive.
+ */
+async function matchRunInFlight(): Promise<boolean> {
+  const running = await prisma.processingJob.count({
+    where: {
+      type: "MATCH_ICP_CHANNELS",
+      status: "RUNNING",
+      startedAt: { gte: new Date(Date.now() - MATCH_IN_FLIGHT_MS) },
+    },
+  });
+  return running > 0;
 }
 
 /**
@@ -72,13 +146,68 @@ export async function creatorHasUsableEmail(creatorId: string): Promise<boolean>
 /**
  * Drop a creator when there is no usable public contact, or when channel ICP is missing.
  * INVALID / NOT_FOUND emails do not count as contact.
+ *
+ * A creator already linked to an ICP match is kept: the link is what the
+ * advertiser sees, and removing the row behind it is data loss, not cleanup.
  */
-export async function discardCreatorIfUnreachable(creatorId: string): Promise<boolean> {
+export async function discardCreatorIfUnreachable(
+  creatorId: string,
+  /**
+   * The caller found this row in a shared pool instead of creating it. Nothing
+   * then tells the caller who owns it, and two owners can be mid-flight:
+   *
+   *  - a run that created the row seconds ago and attaches its emails at the end
+   *    (`HELD_BY_RUN_MS`). Deleting it left 20 selected channels with no link and
+   *    failed the match on `IcpChannelMatch_creatorId_fkey`;
+   *  - a match run resolving older rows right now (`matchRunInFlight`), which
+   *    writes its links only once its domain gate returns.
+   *
+   * The ICP backfill, the email verifier and the invite-bounce ingestion pass
+   * this: each reads creators it never created — the backfill the whole catalog
+   * with `channelIcp == null`, the verifier an email list, the bounce feed a set
+   * of addresses. Discover, import and harvest do not: they created the row and
+   * are its only owner, so a deferred check would answer the wrong question.
+   */
+  options: {
+    /**
+     * The caller found this row in a shared pool instead of creating it. Nothing
+     * then tells the caller who owns it, and two owners can be mid-flight:
+     *
+     *  - a run that created the row seconds ago and attaches its emails at the end
+     *    (`HELD_BY_RUN_MS`). Deleting it left 20 selected channels with no link and
+     *    failed the match on `IcpChannelMatch_creatorId_fkey`;
+     *  - a match run resolving older rows right now (`matchRunInFlight`), which
+     *    writes its links only once its domain gate returns.
+     *
+     * The ICP backfill, the email verifier and the invite-bounce ingestion pass
+     * this: each reads creators it never created — the backfill the whole catalog
+     * with `channelIcp == null`, the verifier an email list, the bounce feed a set
+     * of addresses.
+     */
+    fromSharedPool?: boolean;
+    /**
+     * Keep the row when its only remaining entry point is a public website.
+     *
+     * Passed by the callers that reach a row whose *address died*, or whose
+     * address search is still open: the site is where `EmailDiscoveryService`
+     * looks next, so the row is a pending contact rather than a dead end, and
+     * deleting it discards the audience profile, the domain verdict and the
+     * embedding along with it.
+     *
+     * Not passed by discover, import and harvest: there `true` means "reject this
+     * channel, it has no contact", and they say so to the operator. Broadening
+     * them would turn a rejection into a silent keep.
+     */
+    keepForContactSearch?: boolean;
+  } = {},
+): Promise<boolean> {
   const creator = await prisma.creator.findUnique({
     where: { id: creatorId },
     select: {
       id: true,
+      createdAt: true,
       channelIcp: true,
+      officialWebsiteUrl: true,
       instagramUrl: true,
       twitterUrl: true,
       tiktokUrl: true,
@@ -87,9 +216,20 @@ export async function discardCreatorIfUnreachable(creatorId: string): Promise<bo
         select: { id: true },
         take: 1,
       },
+      /* A match is a decision about a real request. This cleanup exists for rows
+         that were only ever a search hit, so a linked creator is out of scope —
+         even without contact yet, its emails are attached later in the run. */
+      icpChannels: { select: { brandIcpId: true }, take: 1 },
     },
   });
   if (!creator) return false;
+  if (creator.icpChannels.length > 0) return false;
+  if (options.fromSharedPool) {
+    if (Date.now() - creator.createdAt.getTime() < HELD_BY_RUN_MS) return false;
+    /* An old row a match is deciding on right now: it has no link yet, so the
+       check above cannot see that the run is about to write one. */
+    if (await matchRunInFlight()) return false;
+  }
   const reachable = hasPublicContact({
     instagramUrl: creator.instagramUrl,
     twitterUrl: creator.twitterUrl,
@@ -97,7 +237,45 @@ export async function discardCreatorIfUnreachable(creatorId: string): Promise<bo
     emailCount: creator.emails.length,
   });
   if (reachable && hasChannelIcp(creator.channelIcp)) return false;
+  /* No address left, but a site that can still publish one. The row is what the
+     profile, the domain verdict and the embedding hang from, so it stays and the
+     crawl gets another entry point. */
+  if (options.keepForContactSearch && !reachable && hasContactPath({
+    officialWebsiteUrl: creator.officialWebsiteUrl,
+    emailCount: creator.emails.length,
+  })) return false;
   await prisma.jobItem.updateMany({ where: { creatorId }, data: { creatorId: null } });
-  await prisma.creator.delete({ where: { id: creatorId } });
+  /* `deleteMany` so a row removed by a concurrent job between the read above and
+     this write is a no-op, not a P2025 that aborts the caller. */
+  await prisma.creator.deleteMany({ where: { id: creatorId } });
   return true;
+}
+
+/**
+ * Puts a creator back in the contact crawl after its last address died.
+ *
+ * `applyEmailOutcome` records `emailSearchStatus: "FOUND"` from *any* stored
+ * email row, and `discoverPublicEmail` returns early unless the status is
+ * `NOT_SEARCHED`. So a bounce leaves the status `FOUND` while every address is
+ * `INVALID`: the creator has nowhere to write and is never crawled again, even
+ * though its site may publish a different mailbox. The status is the only thing
+ * standing between it and a retry, so it is reopened here.
+ *
+ * Only a filled website qualifies. Without one the crawl has no entry point and
+ * the retry would be a request that answers nothing.
+ */
+export async function reopenContactSearch(creatorId: string): Promise<boolean> {
+  const creator = await prisma.creator.findUnique({
+    where: { id: creatorId },
+    select: { officialWebsiteUrl: true },
+  });
+  if (!filled(creator?.officialWebsiteUrl)) return false;
+  const reopened = await prisma.creator.updateMany({
+    where: { id: creatorId, emailSearchStatus: { in: ["FOUND", "NOT_FOUND", "NEEDS_REVIEW"] } },
+    data: { emailSearchStatus: "NOT_SEARCHED" },
+  });
+  if (reopened.count > 0) {
+    logger.info("contact search reopened", { creatorId, website: creator?.officialWebsiteUrl });
+  }
+  return reopened.count > 0;
 }

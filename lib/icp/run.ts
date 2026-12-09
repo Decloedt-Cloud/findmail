@@ -1,5 +1,5 @@
 import { Prisma } from "@prisma/client";
-import { prisma } from "@/lib/db";
+import { prisma, isMissingRelatedRecord } from "@/lib/db";
 import { logger } from "@/lib/logger";
 import {
   ICP_MAX_SUBSCRIBERS,
@@ -24,6 +24,7 @@ import { upsertMatchedChannel } from "@/lib/icp/store";
 import { YouTubeApiError, createYouTubeClient, matchesSubscriberRange, type CatalogClient, type YouTubeChannel, type YouTubeVideoDetails } from "@/lib/youtube/client";
 import { readCatalogSource } from "@/lib/youtube/catalog-source";
 import { createInvidiousClient, invidiousInstance, InvidiousClient, INVIDIOUS_CHANNEL_CONCURRENCY } from "@/lib/youtube/invidious";
+import { ReadBudgetExhausted } from "@/lib/youtube/read-deadline";
 import { aspectReader, selectRecentPublicVideosWithFormat } from "@/lib/youtube/publish-format";
 import { contentCountryList, readContentCountries, storedCountriesCover } from "@/lib/youtube/content-country";
 import { channelLanguageRead, isSpecificLanguageChoice, storedLanguageCovers } from "@/lib/youtube/spoken-language";
@@ -188,6 +189,11 @@ export async function runMatchIcpChannels(processingJobId: string) {
     let resumed = 0;
     if (remaining > 0) {
       const catalogClient = await openMatchClient(countries.length > 0);
+      /* The catalog phase's own clock, on the client itself: a stored channel is
+         a channel page, an uploads page, a video batch and a comment call, and
+         checking the deadline only between channels let the last one run past it
+         (64.9 s against this 45 s budget). */
+      catalogClient.setDeadline?.(catalogReadDeadline);
       const resumedIds = await resumeUnreadCreators(
         catalogClient,
         countries,
@@ -429,13 +435,32 @@ export async function runMatchIcpChannels(processingJobId: string) {
       })),
     );
     const freshAudits = new Map(freshSelection.audits.map((audit) => [audit.classifier.creatorId, audit]));
+    /* A gate that runs for a minute is long enough for the ICP backfill to
+       discard a creator this run created — it has no contact yet, so the backfill
+       removes it — and then this insert violates the foreign key and failed the
+       whole match with 20 channels selected. One deleted row must cost that row,
+       not the batch. */
+    let lostToRace = 0;
     for (const creatorId of selectedFresh) {
       const audit = freshAudits.get(creatorId);
       if (!audit) continue;
-      await prisma.icpChannelMatch.upsert({
-        where: { brandIcpId_creatorId: { brandIcpId: brand.id, creatorId } },
-        create: { brandIcpId: brand.id, creatorId, domainMatch: audit as unknown as Prisma.InputJsonValue },
-        update: { domainMatch: audit as unknown as Prisma.InputJsonValue },
+      try {
+        await prisma.icpChannelMatch.upsert({
+          where: { brandIcpId_creatorId: { brandIcpId: brand.id, creatorId } },
+          create: { brandIcpId: brand.id, creatorId, domainMatch: audit as unknown as Prisma.InputJsonValue },
+          update: { domainMatch: audit as unknown as Prisma.InputJsonValue },
+        });
+      } catch (error) {
+        if (!isMissingRelatedRecord(error)) throw error;
+        lostToRace += 1;
+      }
+    }
+    if (lostToRace > 0) {
+      logger.warn("icp match link skipped", {
+        brandIcpId: brand.id,
+        processingJobId,
+        gone: lostToRace,
+        selected: selectedFresh.length,
       });
     }
     const orphanIds = freshSelection.gateFailed
@@ -476,7 +501,9 @@ export async function runMatchIcpChannels(processingJobId: string) {
        like the in-band surplus this run did not read. */
     if (!freshSelection.gateFailed) {
       for (const creatorId of createdCandidateIds) {
-        await discardCreatorIfUnreachable(creatorId);
+        /* A channel whose emails did not answer yet is not dead: its site is the
+           crawl's next entry point, and the profile beside it is expensive. */
+        await discardCreatorIfUnreachable(creatorId, { keepForContactSearch: true });
       }
     } else {
       logger.warn("icp domain gate unanswered", {
@@ -748,6 +775,13 @@ async function pruneUnusableMatches(brandIcpId: string) {
   });
   const dropped = matches.filter((match) => {
     const creator = match.creator;
+    /* The strict bar on purpose. This drops a *link*, and a link excludes the
+       channel from every later search of this brand (`own` in `runMatchIcpChannels`
+       feeds `skipChannelIds`). A channel kept because its site might yield an
+       address would be invisible to the advertiser and never offered again —
+       worse than the row it was meant to save. The creator row itself stays:
+       `discardCreatorIfUnreachable` keeps it on the broader `hasContactPath`,
+       and a later search re-links it as soon as an address exists. */
     const reachable = hasPublicContact({
       instagramUrl: creator.instagramUrl,
       twitterUrl: creator.twitterUrl,
@@ -764,7 +798,7 @@ async function pruneUnusableMatches(brandIcpId: string) {
   for (const creatorId of [...new Set(dropped.map((row) => row.creatorId))]) {
     const stillLinked = await prisma.icpChannelMatch.count({ where: { creatorId } });
     if (stillLinked > 0) continue;
-    await discardCreatorIfUnreachable(creatorId);
+    await discardCreatorIfUnreachable(creatorId, { keepForContactSearch: true });
   }
 }
 
@@ -976,6 +1010,9 @@ async function findAudienceChannels(
   let quotaStopped = false;
   let liveBudgetSpent = false;
   const liveDeadline = earlierDeadline(Date.now() + LIVE_SEARCH_BUDGET_MS, runDeadlineAt);
+  /* The client answers to the search clock while the search runs; the read phase
+     moves it to its own deadline below, once the search is over. */
+  searchClient.setDeadline?.(liveDeadline);
   /* One pass per market: its wording, its language, its `regionCode`. A single
      pass can afford a second page; several markets share the same search budget. */
   const passes = icpSearchPasses({
@@ -1016,6 +1053,12 @@ async function findAudienceChannels(
           });
         } catch (error) {
           if (error instanceof JobCancelled) throw error;
+          /* The search clock ran out inside a request instead of between two of
+             them. Same answer as the between-requests check: stop filling. */
+          if (error instanceof ReadBudgetExhausted) {
+            liveBudgetSpent = true;
+            break;
+          }
           if (error instanceof YouTubeApiError && (error.code === "QUOTA" || error.code === "RETRYABLE")) {
             // Invidious 500/timeout: stop the live fill. The catalog links already written stay.
             quotaStopped = true;
@@ -1065,6 +1108,10 @@ async function findAudienceChannels(
               channels = await loadChannels(toLoad, searchClient);
             } catch (error) {
               if (error instanceof JobCancelled) throw error;
+              if (error instanceof ReadBudgetExhausted) {
+                liveBudgetSpent = true;
+                break;
+              }
               if (error instanceof YouTubeApiError && (error.code === "QUOTA" || error.code === "RETRYABLE")) {
                 quotaStopped = true;
                 logger.warn("icp live channel load stopped", {
@@ -1188,6 +1235,10 @@ async function findAudienceChannels(
      bounded by its own step budget instead, so the overrun is a step, not the
      whole run. */
   const readDeadline = Date.now() + readBudgetMs(firstWave.length);
+  /* The read is a separate phase with its own clock, so the client has to answer
+     to that one now: each channel is several requests, and the deadline has to
+     reach the last of them, not just the gap between two channels. */
+  searchClient.setDeadline?.(readDeadline);
   let readBudgetSpent = false;
   const uploadIds = new Map<string, string[]>();
   /** Run-wide, not per wave: the comment reads are the scarce YouTube calls. */
@@ -1232,6 +1283,12 @@ async function findAudienceChannels(
         if (date && !Number.isNaN(date.getTime())) entry.publishedAt = date;
       } catch (error) {
         if (error instanceof JobCancelled) throw error;
+        /* The read clock ran out inside a request. The channel stays unread —
+           `textsReady` is false — and the rest of the queue is not started. */
+        if (error instanceof ReadBudgetExhausted) {
+          readBudgetSpent = true;
+          break;
+        }
         if (error instanceof YouTubeApiError && (error.code === "QUOTA" || error.code === "RETRYABLE")) {
           quotaStopped = true;
           break;
@@ -1253,11 +1310,15 @@ async function findAudienceChannels(
       }
     } catch (error) {
       if (error instanceof JobCancelled) throw error;
-      if (error instanceof YouTubeApiError && (error.code === "QUOTA" || error.code === "RETRYABLE")) quotaStopped = true;
+      if (error instanceof ReadBudgetExhausted) readBudgetSpent = true;
+      else if (error instanceof YouTubeApiError && (error.code === "QUOTA" || error.code === "RETRYABLE")) quotaStopped = true;
       else logger.warn("icp video stats skipped", { message: error instanceof Error ? error.message : "unknown" });
     }
     for (const entry of entries) {
       await stop();
+      /* Nothing left to spend: the entry would only make refused requests. The
+         channels it covers stay unread, which is the honest verdict. */
+      if (readOver()) break;
       let videos = (uploadIds.get(entry.channel.id) ?? [])
         .map((id) => details.get(id))
         .filter((video): video is YouTubeVideoDetails => Boolean(video));
@@ -1324,6 +1385,7 @@ async function findAudienceChannels(
             fetched += 1;
           } catch (error) {
             if (error instanceof JobCancelled) throw error;
+            if (error instanceof ReadBudgetExhausted) readBudgetSpent = true;
             if (error instanceof YouTubeApiError && error.code === "QUOTA") quotaStopped = true;
             commentsFinished = false;
             break;
