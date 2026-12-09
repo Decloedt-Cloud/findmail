@@ -113,4 +113,105 @@ describe("parseChannelIcp", () => {
       else process.env.DEEPSEEK_API_KEY = previousKey;
     }
   });
+
+  it("gives a cut-off reply a second, bigger budget", async () => {
+    /* A profile that ran into `max_tokens` is a real reply being cut, not a bad
+       one: the retry has to make room, or the same ceiling truncates it again. */
+    const previousKey = process.env.DEEPSEEK_API_KEY;
+    process.env.DEEPSEEK_API_KEY = "test-key";
+    const bodies: Array<{ max_tokens: number }> = [];
+    const cut = new Response(JSON.stringify({
+      choices: [{
+        message: { content: '{"name":"Développeurs francophones","description":"Développeurs qui veulent passer' },
+        finish_reason: "length",
+      }],
+    }), { status: 200 });
+    const whole = new Response(JSON.stringify({
+      choices: [{
+        message: { content: '{"name":"Développeurs francophones","description":"Développeurs en transition vers DevOps.","interests":[],"problems":[],"goals":[],"useCases":[],"productCategories":[]}' },
+        finish_reason: "stop",
+      }],
+    }), { status: 200 });
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init: { body: string }) => {
+      bodies.push(JSON.parse(init.body) as { max_tokens: number });
+      return bodies.length === 1 ? cut : whole;
+    }));
+
+    try {
+      const outcome = await writeChannelIcpDetailed({
+        id: "channel-1",
+        title: "chillotech",
+        description: "DevOps pour développeurs francophones",
+        keywords: ["devops"],
+        country: "FR",
+      });
+      expect(outcome.generated).toBe(true);
+      expect(outcome.profile.name).toBe("Développeurs francophones");
+      expect(bodies).toHaveLength(2);
+      expect(bodies[1].max_tokens).toBeGreaterThan(bodies[0].max_tokens);
+    } finally {
+      if (previousKey === undefined) delete process.env.DEEPSEEK_API_KEY;
+      else process.env.DEEPSEEK_API_KEY = previousKey;
+    }
+  });
+
+  it("names a cut-off reply truncated instead of unreadable JSON", async () => {
+    /* The old log said "json-object-not-found" for a reply whose only defect was
+       the ceiling, which sends the reader looking at the parser. */
+    const previousKey = process.env.DEEPSEEK_API_KEY;
+    process.env.DEEPSEEK_API_KEY = "test-key";
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const cut = () => new Response(JSON.stringify({
+      choices: [{
+        message: { content: '{"name":"Développeurs francophones","description":"Développeurs qui veulent passer' },
+        finish_reason: "length",
+      }],
+    }), { status: 200 });
+    vi.stubGlobal("fetch", vi.fn(async () => cut()));
+
+    try {
+      const outcome = await writeChannelIcpDetailed({
+        id: "channel-1",
+        title: "chillotech",
+        description: "DevOps pour développeurs francophones",
+        keywords: ["devops"],
+        country: "FR",
+      });
+      expect(outcome.generated).toBe(false);
+      const last = JSON.parse(String(warn.mock.calls.at(-1)?.[0])) as Record<string, unknown>;
+      expect(last).toMatchObject({ msg: "channel icp fallback", reason: "truncated", finish: "length" });
+      /* The tail proves where the reply stopped. */
+      expect(String(last.preview)).toContain("veulent passer");
+    } finally {
+      if (previousKey === undefined) delete process.env.DEEPSEEK_API_KEY;
+      else process.env.DEEPSEEK_API_KEY = previousKey;
+    }
+  });
+
+  it("tells padding apart from an empty answer", async () => {
+    const previousKey = process.env.DEEPSEEK_API_KEY;
+    process.env.DEEPSEEK_API_KEY = "test-key";
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    /* A model that spends its budget on whitespace returns 200 with nothing to
+       read; the length is the only evidence it had the room and wasted it. */
+    const padded = () => new Response(JSON.stringify({
+      choices: [{ message: { content: " ".repeat(1200) }, finish_reason: "length" }],
+    }), { status: 200 });
+    vi.stubGlobal("fetch", vi.fn(async () => padded()));
+
+    try {
+      await writeChannelIcpDetailed({
+        id: "channel-1",
+        title: "chillotech",
+        description: "DevOps pour développeurs francophones",
+        keywords: ["devops"],
+        country: "FR",
+      });
+      const last = JSON.parse(String(warn.mock.calls.at(-1)?.[0])) as Record<string, unknown>;
+      expect(last).toMatchObject({ reason: "truncated-whitespace", contentLength: 1200 });
+    } finally {
+      if (previousKey === undefined) delete process.env.DEEPSEEK_API_KEY;
+      else process.env.DEEPSEEK_API_KEY = previousKey;
+    }
+  });
 });
