@@ -25,6 +25,7 @@
     "db:backfill-contacts": "tsx scripts/backfill-creator-contacts.ts",
     "db:backfill-domains": "tsx scripts/backfill-channel-domains.ts",
     "db:backfill-icp": "tsx scripts/backfill-channel-icp.ts",
+    "db:reset-fallback-icp": "tsx scripts/reset-fallback-channel-icp.ts",
     "db:repair-matchable": "tsx scripts/repair-matchable-creators.ts",
     "db:icp-funnel": "tsx scripts/icp-match-funnel.ts",
     "db:bounce-verify": "tsx scripts/bounce-verify.ts",
