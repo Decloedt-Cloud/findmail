@@ -35,7 +35,7 @@ export async function applyRetention() {
   }
 }
 
-export async function runProcessingJob(processingJobId: string) {
+export async function runProcessingJob(processingJobId: string, executionId?: string) {
   const job = await prisma.processingJob.findUnique({ where: { id: processingJobId } });
   if (!job || job.status === "COMPLETED" || job.status === "CANCELLED") return;
   await applyRetention().catch((error) => {
@@ -85,7 +85,7 @@ export async function runProcessingJob(processingJobId: string) {
       await runHarvestIcp(processingJobId);
       return;
     case "INGEST_HF_CHANNELS":
-      await runHfIngest(processingJobId);
+      await runHfIngest(processingJobId, executionId);
       return;
     default:
       throw new Error(`Unknown job type: ${job.type}`);

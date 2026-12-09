@@ -359,6 +359,45 @@ export async function recoverStaleHfIngestRuns(now = new Date()): Promise<number
   return closed;
 }
 
+/**
+ * Adopt the run a redeploy killed, the moment the worker boots.
+ *
+ * Waiting for BullMQ is what made a deploy cost ten minutes of silence. The job
+ * stays locked for `lockDuration` (10 min) after the kill, and only then is it
+ * declared stalled and re-run. Nothing about that wait is useful: the row says
+ * which run was interrupted, the sample is on disk, and this worker is the only
+ * one that can work it. So a boot resumes it directly.
+ *
+ * Re-queueing under a new BullMQ id is also how the old execution is disowned:
+ * `runHfIngest` refuses to run a row whose `bullJobId` names someone else, so
+ * the stalled retry that eventually fires finds itself obsolete and leaves
+ * instead of crawling the same channels a second time.
+ */
+export async function resumeInterruptedIngest(): Promise<number> {
+  const rows = await prisma.processingJob.findMany({
+    where: { type: "INGEST_HF_CHANNELS", status: { in: ["QUEUED", "RUNNING"] } },
+    select: { id: true, bullJobId: true },
+  });
+  let resumed = 0;
+  for (const row of rows) {
+    /* A copy still waiting in the queue would become a second run. The locked
+       one cannot be removed — BullMQ still believes a worker holds it — so it is
+       left to expire and be disowned by the identity check above. */
+    await removeQueuedBullJob(row.bullJobId).catch(() => undefined);
+    try {
+      await enqueueProcessingJob(row.id);
+      resumed += 1;
+    } catch (error) {
+      logger.error("hf ingest was not resumed", {
+        jobId: row.id,
+        message: error instanceof Error ? error.message.slice(0, 300) : "unknown",
+      });
+    }
+  }
+  if (resumed > 0) logger.warn("hf ingest resumed after restart", { resumed });
+  return resumed;
+}
+
 export type HfIngestOptions = {
   target?: number;
   /** Two-letter markets. Omitted (or empty) samples every `SLICE_COUNTRIES` market. */
@@ -466,9 +505,24 @@ async function existingChannelIds(ids: string[]): Promise<Set<string>> {
   return existing;
 }
 
-export async function runHfIngest(jobId: string) {
+export async function runHfIngest(jobId: string, executionId?: string) {
   const job = await prisma.processingJob.findUnique({ where: { id: jobId } });
   if (!job) throw new Error("Hugging Face ingest job is missing");
+  /* One execution at a time, decided by the row itself.
+   *
+   * A killed worker leaves its BullMQ job locked, and BullMQ re-runs it once when
+   * the lock expires — ten minutes later, on top of the execution this worker
+   * started at boot (`resumeInterruptedIngest`). Both would browse the same
+   * channels twice. The row already points at the execution that owns it, so a
+   * second one can tell it is late and leave. */
+  if (executionId && job.bullJobId && job.bullJobId !== executionId) {
+    logger.info("hf ingest execution superseded", {
+      jobId,
+      executionId,
+      owner: job.bullJobId,
+    });
+    return;
+  }
   if (!(await markRunning(jobId))) return;
 
   const payload = readPayload(job.payload);

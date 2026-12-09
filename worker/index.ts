@@ -4,7 +4,7 @@ import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
 import { ensureFillPoolJob, FILL_CRON } from "@/lib/jobs/fill-pool";
 import { ensureHarvestIcpJob, HARVEST_CRON } from "@/lib/jobs/harvest-icp";
-import { ensureHfIngestJob, hfIngestCron } from "@/lib/jobs/hf-ingest";
+import { ensureHfIngestJob, hfIngestCron, resumeInterruptedIngest } from "@/lib/jobs/hf-ingest";
 import { ensurePruneInactiveJob } from "@/lib/jobs/prune-inactive";
 import { failIcpMatchForJob } from "@/lib/icp/fail";
 import { runProcessingJob } from "@/lib/jobs/runner";
@@ -37,7 +37,7 @@ const worker = new Worker(
       await ensureHfIngestJob();
       return;
     }
-    await runProcessingJob(String(job.data.processingJobId));
+    await runProcessingJob(String(job.data.processingJobId), job.id);
   },
   { connection, concurrency, lockDuration: 10 * 60 * 1000 },
 );
@@ -126,6 +126,13 @@ async function start() {
     });
     await ensureHarvestIcpJob().catch((error) => {
       logger.error("ICP harvest was not queued", { message: error instanceof Error ? error.message : "unknown" });
+    });
+    /* A deploy kills the running ingest and leaves its job locked for ten
+       minutes. This worker can work that row right now, so it does. */
+    await resumeInterruptedIngest().catch((error) => {
+      logger.error("interrupted ingest was not resumed", {
+        message: error instanceof Error ? error.message : "unknown",
+      });
     });
   }
   logger.info("worker started", { concurrency });
