@@ -37,10 +37,16 @@ export class EmbeddingModelMismatchError extends Error {
   }
 }
 
+/** The self-hosted service serving the same weights (see `services/embeddings`). */
+export function localEmbedUrl(): string {
+  return process.env.EMBEDDINGS_LOCAL_URL?.trim().replace(/\/+$/, "") || "";
+}
+
 export function preferredEmbedModel(): string {
-  return process.env.CLOUDFLARE_ACCOUNT_ID?.trim() && process.env.CLOUDFLARE_API_TOKEN?.trim()
-    ? BGE_EMBED_MODEL
-    : HASHED_EMBED_MODEL;
+  const cloudflare = process.env.CLOUDFLARE_ACCOUNT_ID?.trim() && process.env.CLOUDFLARE_API_TOKEN?.trim();
+  /* The local service serves the same model, so its vectors live in the same
+     space: configuring it alone still means the catalog is BGE, not hash. */
+  return cloudflare || localEmbedUrl() ? BGE_EMBED_MODEL : HASHED_EMBED_MODEL;
 }
 
 export function l2Normalize(values: number[]): number[] {
@@ -151,19 +157,74 @@ async function embedWithCloudflare(
   }
 }
 
+/** The local service answers `{ vectors: number[][] }`, not Cloudflare's envelope. */
+function parseLocalVectors(payload: unknown, expected: number): number[][] | null {
+  const rows = (payload as { vectors?: unknown } | null)?.vectors;
+  if (!Array.isArray(rows) || rows.length !== expected) return null;
+  const parsed: number[][] = [];
+  for (const row of rows) {
+    if (!Array.isArray(row) || !row.every((item) => typeof item === "number")) return null;
+    parsed.push(l2Normalize(row as number[]));
+  }
+  return parsed;
+}
+
+async function embedWithLocal(
+  texts: string[],
+): Promise<{ ok: true; vectors: number[][] } | { ok: false; reason: string }> {
+  const base = localEmbedUrl();
+  if (!base) return { ok: false, reason: "no local embedding service is configured" };
+  if (!texts.length) return { ok: false, reason: "nothing to embed" };
+  try {
+    const response = await fetch(`${base}/embed`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ texts }),
+      signal: AbortSignal.timeout(60_000),
+    });
+    if (!response.ok) {
+      const detail = (await response.text().catch(() => "")).replace(/\s+/g, " ").slice(0, 300);
+      return { ok: false, reason: `HTTP ${response.status} from the local embedding service: ${detail}` };
+    }
+    const parsed = parseLocalVectors(await response.json(), texts.length);
+    if (!parsed) return { ok: false, reason: "the local embedding service returned an unreadable vector payload" };
+    return { ok: true, vectors: parsed };
+  } catch (error) {
+    const message = error instanceof Error ? `${error.name}: ${error.message}` : "unknown";
+    return { ok: false, reason: `the local embedding request failed: ${message}` };
+  }
+}
+
+/** One batch through whichever provider can answer. Cloudflare first, then local. */
+async function embedBatch(
+  texts: string[],
+): Promise<{ ok: true; vectors: number[][] } | { ok: false; reason: string }> {
+  const viaCloudflare = await embedWithCloudflare(texts);
+  if (viaCloudflare.ok) return viaCloudflare;
+  /* The free Cloudflare allocation is small enough to run out mid-day. The
+     local service serves the same weights, so its vectors are comparable —
+     this is a fallback in availability, not in meaning. */
+  const viaLocal = await embedWithLocal(texts);
+  if (viaLocal.ok) return viaLocal;
+  return {
+    ok: false,
+    reason: `${viaCloudflare.reason} | ${viaLocal.reason}`,
+  };
+}
+
 export async function embedTexts(texts: string[]): Promise<{ model: string; vectors: number[][] }> {
   const clean = texts.map((text) => text.replace(/\s+/g, " ").trim() || "empty");
   if (preferredEmbedModel() === BGE_EMBED_MODEL) {
     const batches: number[][] = [];
     for (let index = 0; index < clean.length; index += 16) {
       const slice = clean.slice(index, index + 16);
-      const remote = await embedWithCloudflare(slice);
+      const remote = await embedBatch(slice);
       if (!remote.ok) {
-        /* Credentials are configured, so the hash is not the intended model: it
+        /* A BGE model is configured, so the hash is not the intended model: it
            is a different space than the stored vectors. Writing it would make
            every downstream comparison meaningless without an error, so this
-           stops instead. `reason` carries the status and body; `message` stays
-           readable on the job screen. */
+           stops instead. `reason` carries both providers' status and body;
+           `message` stays readable on the job screen. */
         logger.error("embedding provider unavailable", {
           reason: remote.reason,
           expected: BGE_EMBED_MODEL,

@@ -117,6 +117,51 @@ describe("embedTexts when the provider is configured", () => {
     expect(result.model).toBe(BGE_EMBED_MODEL);
     expect(result.vectors[0]).toHaveLength(768);
   });
+
+  it("falls back to the local service when Cloudflare is out of quota", async () => {
+    configure();
+    process.env.EMBEDDINGS_LOCAL_URL = "http://embeddings:3030";
+    const calls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        calls.push(String(url));
+        if (String(url).includes("api.cloudflare.com")) {
+          return new Response('{"errors":[{"code":4006}],"success":false}', { status: 429 });
+        }
+        /* Same width as the stored column. `embedBatch` must accept it and keep
+           the BGE model name, or every stored vector becomes incomparable. */
+        return new Response(JSON.stringify({ model: BGE_EMBED_MODEL, vectors: [new Array(768).fill(0.25)] }), { status: 200 });
+      }),
+    );
+    try {
+      const result = await embedTexts(["artificial intelligence"]);
+      expect(result.model).toBe(BGE_EMBED_MODEL);
+      expect(result.vectors[0]).toHaveLength(768);
+      expect(calls.some((url) => url.includes("api.cloudflare.com"))).toBe(true);
+      expect(calls.some((url) => url.endsWith("/embed"))).toBe(true);
+    } finally {
+      delete process.env.EMBEDDINGS_LOCAL_URL;
+    }
+  });
+
+  it("still throws when neither provider answers", async () => {
+    configure();
+    process.env.EMBEDDINGS_LOCAL_URL = "http://embeddings:3030";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) =>
+        String(url).includes("api.cloudflare.com")
+          ? new Response('{"errors":[{"code":4006}],"success":false}', { status: 429 })
+          : new Response('{"error":"model not loaded"}', { status: 503 }),
+      ),
+    );
+    try {
+      await expect(embedTexts(["artificial intelligence"])).rejects.toBeInstanceOf(EmbeddingProviderError);
+    } finally {
+      delete process.env.EMBEDDINGS_LOCAL_URL;
+    }
+  });
 });
 
 describe("embedTexts without a provider", () => {

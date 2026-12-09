@@ -52,6 +52,29 @@ services:
       redis:
         condition: service_healthy
 
+  # Serves BAAI/bge-base-en-v1.5 — the same weights Cloudflare hosts — so the
+  # catalog stays searchable when the free neuron allocation runs out. A separate
+  # container keeps CPU inference off the worker's job loop.
+  embeddings:
+    build: .
+    command: npm run embeddings
+    env_file: .env
+    environment:
+      EMBEDDINGS_PORT: "3030"
+      # Home for the downloaded weights. Docker keeps it, so a redeploy does not
+      # re-download ~110 MB from Hugging Face.
+      HF_HOME: /app/data/models
+      TRANSFORMERS_CACHE: /app/data/models
+    volumes:
+      - findmail-data:/app/data
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3030/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 20s
+      timeout: 5s
+      retries: 10
+      # The first start downloads the model; do not mark it unhealthy meanwhile.
+      start_period: 180s
+
 volumes:
   postgres:
   findmail-data:
