@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DISCOVERY_DOMAINS } from "@/lib/discovery-catalog";
-import { MARKET_SEARCH, marketSearch, marketSearchLanguage } from "@/lib/youtube/market-aliases";
+import { MARKET_SEARCH, marketSearch, marketSearchLanguage, marketSearchLanguages } from "@/lib/youtube/market-aliases";
 import { searchLanguage, searchQueries, searchTerms } from "@/lib/youtube/terms";
 
 describe("market search aliases", () => {
@@ -56,6 +56,19 @@ describe("market search aliases", () => {
     expect(marketSearchLanguage("MA")).toBe("fr");
     expect(marketSearchLanguage("AE")).toBe("en");
     expect(marketSearchLanguage(null)).toBeUndefined();
+  });
+
+  /* Which channels belong to a market is a different question from which wording
+     to search: US and GB have no search entry at all, yet their creators write in
+     English, and a Belgian channel may be Dutch or French. */
+  it("names the languages a market's creators publish in", () => {
+    expect(marketSearchLanguages("FR")).toEqual(["fr"]);
+    expect(marketSearchLanguages("be")).toEqual(["nl", "fr"]);
+    expect(marketSearchLanguages("MA")).toEqual(["fr", "ar"]);
+    expect(marketSearchLanguages("US")).toEqual(["en"]);
+    expect(marketSearchLanguages("GB")).toEqual(["en"]);
+    expect(marketSearchLanguages("JP")).toEqual([]);
+    expect(marketSearchLanguages(null)).toEqual([]);
   });
 
   it("carries both wordings where a market publishes in two languages", () => {

@@ -124,22 +124,49 @@ function labelKey(label: string): string {
     .trim();
 }
 
+/**
+ * Locales whose country labels YouTube may print.
+ *
+ * The page follows the requesting IP as much as `accept-language`, so a server
+ * sitting in Europe receives `"États-Unis"` even when English is asked for. The
+ * English table alone turned that into `null`, and a channel with no country is
+ * dropped downstream — which is how an entire French marketing sweep ended up
+ * "0 kept, 46% wrong country" while being full of French creators.
+ *
+ * Every label is folded to a diacritic-free key (`labelKey`), so "États-Unis",
+ * "Etats Unis" and "etats-unis" are one entry. English is built first, so where
+ * two languages disagree about a name the English code wins.
+ *
+ * A label in a script `labelKey` cannot fold (Arabic) yields an empty key and is
+ * skipped — it contributes nothing rather than colliding with everything.
+ */
+const COUNTRY_NAME_LOCALES = ["en", "fr", "de", "es", "it", "nl", "pt", "pl", "sv"] as const;
+
 function regionNames(): Map<string, string> {
   if (namesToCode) return namesToCode;
   const names = new Map<string, string>();
-  const display = new Intl.DisplayNames(["en"], { type: "region" });
-  for (const code of ISO_COUNTRY_CODES) {
-    let label: string | undefined;
+  for (const locale of COUNTRY_NAME_LOCALES) {
+    let display: Intl.DisplayNames;
     try {
-      label = display.of(code);
+      display = new Intl.DisplayNames([locale], { type: "region" });
     } catch {
-      label = undefined;
+      /* An ICU build without the locale: the others still answer. */
+      continue;
     }
-    if (!label) continue;
-    // "Myanmar (Burma)" also answers to "Myanmar"; the bare name is what people type.
-    for (const variant of [label, label.replace(/\(.*?\)/g, " ")]) {
-      const key = labelKey(variant);
-      if (key && !names.has(key)) names.set(key, code);
+    for (const code of ISO_COUNTRY_CODES) {
+      let label: string | undefined;
+      try {
+        label = display.of(code);
+      } catch {
+        label = undefined;
+      }
+      /* An unsupported code comes back as the code itself — that is not a name. */
+      if (!label || label === code) continue;
+      // "Myanmar (Burma)" also answers to "Myanmar"; the bare name is what people type.
+      for (const variant of [label, label.replace(/\(.*?\)/g, " ")]) {
+        const key = labelKey(variant);
+        if (key && !names.has(key)) names.set(key, code);
+      }
     }
   }
   for (const [name, code] of Object.entries(NAME_ALIASES)) {
@@ -323,8 +350,14 @@ export type DeclaredCountryAttempt = {
 function aboutUrls(channelId: string, _invidiousOrigin?: string | null): Array<{ source: string; url: string }> {
   // About moved out of InnerTube browse into the /about page engagement panel.
   // Invidious HTML does not embed aboutChannelViewModel — always use YouTube.
+  //
+  // `hl=en` is not cosmetic: YouTube prints the country as a *localized label*,
+  // and the locale follows the requesting IP as much as `accept-language`. A
+  // server in Europe received `"country":"États-Unis"`, which no English name
+  // table can turn into `US` — every channel then looked country-less and was
+  // dropped as "wrong country". Asking for English pins the label.
   void _invidiousOrigin;
-  return [{ source: "youtube-about", url: `https://www.youtube.com/channel/${channelId}/about` }];
+  return [{ source: "youtube-about", url: `https://www.youtube.com/channel/${channelId}/about?hl=en` }];
 }
 
 async function fetchAboutOnce(

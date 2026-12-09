@@ -250,12 +250,22 @@ export async function recoverStaleHarvestRuns(now = new Date()): Promise<number>
  * Why the sweep cannot take a slice right now, in a line a person can read.
  * Both the scheduler and the dashboard button go through this, so the reason a
  * run was not queued is never a guess.
+ *
+ * `ignorePause` is for a slice an operator named by hand. The pause switch stops
+ * the *rotation* — the sweep that picks its own pair every half hour — and an
+ * explicit "read this slice now" is not the rotation. The dashboard already
+ * behaves this way: its Resume button lifts the pause, then queues. Naming a
+ * slice does the same thing without changing the setting, so the sweep stays
+ * parked afterwards. Every other gate still applies.
  */
-export async function harvestBlockedReason(now = new Date()): Promise<string | null> {
+export async function harvestBlockedReason(
+  now = new Date(),
+  options?: { ignorePause?: boolean },
+): Promise<string | null> {
   if (!invidiousInstance(process.env.INVIDIOUS_INSTANCE)) {
     return "Invidious is not configured. Set INVIDIOUS_INSTANCE on the server and restart the worker.";
   }
-  if (await isHarvestPaused()) return "The harvest is paused.";
+  if (!options?.ignorePause && (await isHarvestPaused())) return "The harvest is paused.";
   const cooldown = await harvestCooldownUntil();
   if (cooldown > now.getTime()) {
     return `Cooling down after a rate limit until ${new Date(cooldown).toISOString()}.`;
@@ -299,7 +309,9 @@ export async function ensureHarvestIcpJob(
       message: error instanceof Error ? error.message.slice(0, 300) : "unknown",
     });
   });
-  if (await harvestBlockedReason(now)) return null;
+  /* A named pair is a person's request, not the rotation, so the pause switch
+     does not stand in its way (see `harvestBlockedReason`). */
+  if (await harvestBlockedReason(now, { ignorePause: Boolean(named) })) return null;
 
   const target = named
     ? namedHarvestSlice({
@@ -621,12 +633,14 @@ export async function runHarvestIcp(jobId: string) {
           return;
         }
         live.countryFromContent += 1;
-        logger.info("harvest country read from content", {
+        logger.info("harvest country evidence", {
           jobId,
           channelId: channel.id,
           title: channel.title,
           declared: verdict.declared,
           inferred: verdict.inferred,
+          evidence: verdict.evidence,
+          language: verdict.language,
           expected: country,
         });
       }
@@ -699,7 +713,7 @@ export async function runHarvestIcp(jobId: string) {
       `${live.kept} kept · ${live.checked} browsed · ` +
       `${live.outOfBand} outside 5k–1M · ${live.missingCountry} wrong country · ` +
       `${live.noContact} no contact · ${live.duplicates} already in the catalog` +
-      (live.countryFromContent > 0 ? ` · ${live.countryFromContent} country read from content` : "");
+      (live.countryFromContent > 0 ? ` · ${live.countryFromContent} country proven from its own content` : "");
     const message = rateLimited
       ? `Invidious asked us to slow down — next slice after ${new Date(cooldownUntil!).toISOString()}.`
       : budgetExhausted

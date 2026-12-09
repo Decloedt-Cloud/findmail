@@ -81,4 +81,77 @@ describe("harvest country", () => {
     expect(verdict.ok).toBe(false);
     expect(verdict.inferred).toContain("FR");
   });
+
+  /* Through Invidious the declared country is empty on every channel and the
+     search `region` does nothing, so a slice is local only by its wording. A
+     French creator writes no place name — language is what is left. */
+  describe("language evidence", () => {
+    const frenchTitles = [
+      { videoId: "1", title: "Comment réussir votre stratégie marketing", publishedAt: null },
+      { videoId: "2", title: "Pourquoi votre business ne décolle pas", publishedAt: null },
+    ];
+
+    it("keeps a channel whose uploads are written in the market's language", async () => {
+      const verdict = await resolveHarvestCountry(
+        { listUploads: async () => frenchTitles },
+        channel({ country: null, description: "Conseils pour entrepreneurs." }),
+        "FR",
+      );
+      expect(verdict).toMatchObject({ ok: true, evidence: "language", language: "fr" });
+    });
+
+    it("rejects an English channel that a French query still returned", async () => {
+      const verdict = await resolveHarvestCountry(
+        {
+          listUploads: async () => [
+            { videoId: "1", title: "How to grow your business with this", publishedAt: null },
+            { videoId: "2", title: "What your customers are about", publishedAt: null },
+          ],
+        },
+        channel({ country: null, description: "Marketing tips." }),
+        "FR",
+      );
+      expect(verdict.ok).toBe(false);
+      expect(verdict.evidence).toBe("none");
+    });
+
+    it("needs a second title before trusting the language", async () => {
+      const verdict = await resolveHarvestCountry(
+        { listUploads: async () => [frenchTitles[0]] },
+        channel({ country: null, description: "Conseils." }),
+        "FR",
+      );
+      expect(verdict.ok).toBe(false);
+      expect(verdict.language).toBeNull();
+    });
+
+    it("accepts either language of a market that publishes in two", async () => {
+      const dutch = await resolveHarvestCountry(
+        {
+          listUploads: async () => [
+            { videoId: "1", title: "Waarom deze strategie niet werkt", publishedAt: null },
+            { videoId: "2", title: "Voor wie het ook niet lukt", publishedAt: null },
+          ],
+        },
+        channel({ country: null, description: "Ondernemen." }),
+        "BE",
+      );
+      const french = await resolveHarvestCountry(
+        { listUploads: async () => frenchTitles },
+        channel({ country: null, description: "Entreprendre." }),
+        "BE",
+      );
+      expect(dutch).toMatchObject({ ok: true, evidence: "language", language: "nl" });
+      expect(french).toMatchObject({ ok: true, evidence: "language", language: "fr" });
+    });
+
+    it("keeps the place as the stronger evidence when the texts state one", async () => {
+      const verdict = await resolveHarvestCountry(
+        { listUploads: async () => frenchTitles },
+        channel({ country: null, description: "Une agence de marketing à Paris." }),
+        "FR",
+      );
+      expect(verdict.evidence).toBe("content");
+    });
+  });
 });

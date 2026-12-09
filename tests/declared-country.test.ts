@@ -51,6 +51,29 @@ describe("declared country", () => {
     expect(countryCodeFromName("Not a country")).toBeNull();
   });
 
+  /* Measured on the production server: the About page answered
+     `"country":"États-Unis"` — the label follows the requesting IP, not just
+     `accept-language`. An English-only table read that as no country at all, so
+     every channel was dropped as "wrong country". */
+  it("reads the label YouTube prints in a language other than English", () => {
+    expect(countryCodeFromName("États-Unis")).toBe("US");
+    expect(countryCodeFromName("Etats-Unis")).toBe("US");
+    expect(countryCodeFromName("Allemagne")).toBe("DE");
+    expect(countryCodeFromName("Royaume-Uni")).toBe("GB");
+    expect(countryCodeFromName("España")).toBe("ES");
+    expect(countryCodeFromName("Deutschland")).toBe("DE");
+    expect(countryCodeFromName("Italia")).toBe("IT");
+    expect(countryCodeFromName("Brasil")).toBe("BR");
+    expect(countryCodeFromName("Sverige")).toBe("SE");
+  });
+
+  it("keeps the English answer when two languages spell a name differently", () => {
+    /* English is built first, so a shared spelling keeps the English code. */
+    expect(countryCodeFromName("France")).toBe("FR");
+    expect(countryCodeFromName("Canada")).toBe("CA");
+    expect(countryCodeFromName("Mexico")).toBe("MX");
+  });
+
   it("never picks a retired code that ICU still aliases to a live country", () => {
     // DD, BU, CS, VD, RH, NH, YD, AN all resolve to a live country's label in
     // ICU. Taking the alphabetically first code picked the retired one.

@@ -16,7 +16,7 @@
 import "../lib/load-env";
 import { DISCOVERY_DOMAINS } from "../lib/discovery-catalog";
 import { prisma } from "../lib/db";
-import { ensureHarvestIcpJob, HARVEST_COUNTRIES, nextHarvestTarget } from "../lib/jobs/harvest-icp";
+import { ensureHarvestIcpJob, HARVEST_COUNTRIES, harvestBlockedReason, nextHarvestTarget } from "../lib/jobs/harvest-icp";
 import { namedHarvestSlice } from "../lib/jobs/harvest-slice";
 
 /** `--domain=a/b/c` and `--country=FR`, in either order. */
@@ -72,16 +72,21 @@ async function main() {
     return;
   }
 
+  /* The reason was already computed inside the queue call; printing a checklist
+     instead made a blocked run look like five possibilities rather than one
+     fact. Say which gate closed. A named slice ignores the pause, so read the
+     same ways the job did. */
+  const blocked = await harvestBlockedReason(new Date(), { ignorePause: Boolean(named) });
+  if (blocked) {
+    console.error(`Nothing was queued: ${blocked}`);
+    return;
+  }
+
   const target = await nextHarvestTarget();
   const next = target ? `${target.domain.label} · ${target.country}` : "none";
-  console.log(
+  console.error(
     [
-      "Nothing was queued. The harvest runs only when all of these are true:",
-      "  · INVIDIOUS_INSTANCE is set",
-      "  · the harvest is not paused from the dashboard",
-      "  · no harvest run is already QUEUED or RUNNING",
-      "  · no Discover or ICP match job is running",
-      "  · the cooldown after a rate limit has passed",
+      "Nothing was queued: no slice was available.",
       "",
       `Next slice: ${next}`,
     ].join("\n"),

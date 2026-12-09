@@ -892,6 +892,45 @@ export function marketSearch(country: string | null | undefined): MarketSearch |
   return MARKET_SEARCH[code] ?? null;
 }
 
+/**
+ * Languages a market's creators actually publish in.
+ *
+ * Separate from `MarketSearch`, which is about *search wording* and deliberately
+ * says nothing for US and GB (`marketSearch` returns null there). Deciding which
+ * channels belong to a market needs the other question answered: a Belgian
+ * channel may be Dutch *or* French, an Emirati one English or Arabic.
+ *
+ * Used by the harvest to accept a channel whose own titles are written in the
+ * market's language — see `resolveHarvestCountry`.
+ */
+const MARKET_LANGUAGES: Record<string, string[]> = {
+  FR: ["fr"],
+  BE: ["nl", "fr"],
+  DE: ["de"],
+  IT: ["it"],
+  ES: ["es"],
+  NL: ["nl"],
+  PT: ["pt"],
+  PL: ["pl"],
+  SE: ["sv"],
+  MA: ["fr", "ar"],
+  AE: ["en", "ar"],
+  CA: ["en", "fr"],
+  US: ["en"],
+  GB: ["en"],
+};
+
+export function marketSearchLanguages(country: string | null | undefined): string[] {
+  const code = (country ?? "").trim().toUpperCase();
+  if (!code) return [];
+  const listed = MARKET_LANGUAGES[code];
+  if (listed) return listed;
+  /* A market the table above does not name: fall back to the single language its
+     search wording is published in, when the search taxonomy knows one. */
+  const language = marketSearch(code)?.language;
+  return language ? [language] : [];
+}
+
 /** relevanceLanguage for a market, or undefined when the market is English/unlisted. */
 export function marketSearchLanguage(country: string | null | undefined): string | undefined {
   return marketSearch(country)?.language;
