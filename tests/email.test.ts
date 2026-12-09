@@ -12,7 +12,7 @@ import {
   mapZeroBounceStatus,
   verificationProviderFromEnv,
 } from "@/lib/email/providers";
-import { EmailDiscoveryService } from "@/lib/email/discovery";
+import { EmailDiscoveryService, metadataText } from "@/lib/email/discovery";
 import { channelOriginLabel, emailOriginLabel, matchableEmails, pickPrimaryEmail, pickVerifiedEmail, usablePublicEmails, verifiedPublicEmails } from "@/lib/creators/email";
 
 describe("email normalization", () => {
@@ -186,6 +186,69 @@ describe("website selection", () => {
       fetchText: async () => ({ ok: false, url: "", error: "unused" }),
     });
     expect(service.websiteFromMetadata("Follow me on https://youtube.com/@creator").websiteStatus).toBe("UNAVAILABLE");
+  });
+});
+
+describe("about links as metadata", () => {
+  it("joins the description and the links into one text", () => {
+    expect(metadataText("Une école de commerce.", ["em-lyon.com", "linkedin.com/school/emlyon"])).toBe(
+      "Une école de commerce.\nem-lyon.com\nlinkedin.com/school/emlyon",
+    );
+    expect(metadataText(null, [])).toBe("");
+    expect(metadataText("  ", ["em-lyon.com"])).toBe("em-lyon.com");
+  });
+
+  it("finds the site of a channel whose description carries no link", async () => {
+    /* The measured case: emlyon's description is 458 characters of prose and its
+       About Links carry `em-lyon.com`. The crawl had no page to visit, so the
+       channel was dropped as `no-contact` while the site was one field away. */
+    const fetched: string[] = [];
+    const service = new EmailDiscoveryService({
+      maxPages: 3,
+      fetchPage: async (url) => {
+        fetched.push(url);
+        return url.includes("contact")
+          ? { ok: true, url, status: 200, body: "<a href='mailto:contact@em-lyon.com'>Écrire</a>" }
+          : { ok: true, url, status: 200, body: "<h1>emlyon</h1>" };
+      },
+      fetchText: async (url) => ({ ok: true, url, status: 404, body: "" }),
+    });
+    const outcome = await service.discover({
+      description: "emlyon business school, une école de commerce à Lyon.",
+      channelUrl: "https://www.youtube.com/channel/UC_x",
+      links: ["em-lyon.com"],
+    });
+    expect(outcome.website.officialWebsiteUrl).toBe("https://em-lyon.com");
+    expect(fetched.some((url) => url.includes("em-lyon.com"))).toBe(true);
+    expect(outcome.emails.map((email) => email.normalizedEmail)).toContain("contact@em-lyon.com");
+  });
+
+  it("keeps a social profile found only among the links", async () => {
+    const service = new EmailDiscoveryService({
+      maxPages: 1,
+      fetchPage: async () => ({ ok: false, url: "", error: "unused" }),
+      fetchText: async () => ({ ok: false, url: "", error: "unused" }),
+    });
+    const outcome = await service.discover({
+      description: "Créateur indépendant.",
+      channelUrl: "https://www.youtube.com/channel/UC_y",
+      links: ["instagram.com/creator"],
+    });
+    expect(outcome.socials.instagram).toBe("https://instagram.com/creator");
+  });
+
+  it("changes nothing for a channel that publishes no links", async () => {
+    const service = new EmailDiscoveryService({
+      maxPages: 1,
+      fetchPage: async () => ({ ok: false, url: "", error: "unused" }),
+      fetchText: async () => ({ ok: false, url: "", error: "unused" }),
+    });
+    const outcome = await service.discover({
+      description: "Une chaîne de marketing.",
+      channelUrl: "https://www.youtube.com/channel/UC_z",
+    });
+    expect(outcome.website.officialWebsiteUrl).toBeNull();
+    expect(outcome.socials).toEqual({ instagram: null, twitter: null, tiktok: null });
   });
 });
 

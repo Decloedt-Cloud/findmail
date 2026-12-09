@@ -39,6 +39,21 @@ export type EmailDiscoveryOutcome = {
   notes: string[];
 };
 
+/**
+ * Everything the channel published about itself, as one block of text.
+ *
+ * The description and the About links are read by the same extractors, and a
+ * link is only useful if it looks like the rest of the description. Joining them
+ * means `extractUrls`, `chooseOfficialWebsite` and `socialProfilesFromText` see
+ * one document instead of two — no second code path, no second set of rules.
+ */
+export function metadataText(description: string | null | undefined, links?: readonly string[]): string {
+  const parts = [description ?? "", ...(links ?? [])]
+    .map((part) => (part ?? "").trim())
+    .filter(Boolean);
+  return parts.join("\n");
+}
+
 export class EmailDiscoveryService {
   constructor(
     private readonly options: {
@@ -60,17 +75,27 @@ export class EmailDiscoveryService {
     };
   }
 
+  /**
+   * The channel's public metadata for one crawl.
+   *
+   * `links` are the About panel's Links — URLs the creator published but did not
+   * write in the description paragraph. They are read as part of the same text:
+   * a channel whose description is one sentence of prose and whose Links carry
+   * the site is otherwise "no description" to every reader below.
+   */
   async discover(input: {
     description: string | null;
     channelUrl: string;
     existingWebsite?: string | null;
+    links?: string[];
   }): Promise<EmailDiscoveryOutcome> {
     const notes: string[] = [];
-    const website = this.websiteFromMetadata(input.description ?? "", input.existingWebsite);
+    const metadata = metadataText(input.description, input.links);
+    const website = this.websiteFromMetadata(metadata, input.existingWebsite);
     const emails: EmailCandidate[] = [];
-    let socials = socialProfilesFromText(input.description ?? "");
+    let socials = socialProfilesFromText(metadata);
 
-    for (const found of extractEmailsFromText(input.description ?? "")) {
+    for (const found of extractEmailsFromText(metadata)) {
       emails.push(
         this.toCandidate(found.original, found.method === "MAILTO_LINK" ? "MAILTO" : "CHANNEL_DESCRIPTION", "CHANNEL_DESCRIPTION", input.channelUrl, null, website.officialWebsiteUrl, found.genericInbox, false),
       );

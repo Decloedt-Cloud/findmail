@@ -1,6 +1,7 @@
 import "../lib/load-env";
 import { hasUsableContact, probeContact, usableEmailOf } from "../lib/creators/contact-probe";
 import { extractEmailsFromText } from "../lib/email/extract";
+import { metadataText } from "../lib/email/discovery";
 import { extractUrls } from "../lib/email/website";
 import { createCallPacer } from "../lib/jobs/harvest-pace";
 import { createInvidiousClient, invidiousInstance } from "../lib/youtube/invidious";
@@ -49,12 +50,16 @@ function ids(): string[] {
 
 type Verdict = "kept" | "description-empty" | "no-link" | "crawl-no-email" | "rejected" | "no-channel";
 
-function classify(outcome: Awaited<ReturnType<typeof probeContact>>, description: string, channelFound: boolean): Verdict {
+function classify(
+  outcome: Awaited<ReturnType<typeof probeContact>>,
+  metadata: string,
+  channelFound: boolean,
+): Verdict {
   if (!channelFound) return "no-channel";
   if (hasUsableContact(outcome)) return "kept";
-  if (!description.trim()) return "description-empty";
-  const links = extractUrls(description);
-  if (links.length === 0 && extractEmailsFromText(description).length === 0) return "no-link";
+  if (!metadata.trim()) return "description-empty";
+  const links = extractUrls(metadata);
+  if (links.length === 0 && extractEmailsFromText(metadata).length === 0) return "no-link";
   if (outcome.emails.length > 0 && !usableEmailOf(outcome.emails)) return "rejected";
   return "crawl-no-email";
 }
@@ -91,19 +96,21 @@ async function main() {
     }
 
     const description = channel.description ?? "";
-    const links = extractUrls(description);
+    const links = channel.links ?? [];
+    const metadata = metadataText(description, links);
     let outcome: Awaited<ReturnType<typeof probeContact>>;
     try {
       outcome = await probeContact({
         description: description || null,
         channelUrl: `https://www.youtube.com/channel/${channel.id}`,
+        links,
       });
     } catch (error) {
       console.log(`${channel.title.slice(0, 30).padEnd(30)} | crawl jeté : ${error instanceof Error ? error.message.slice(0, 80) : "?"}`);
       continue;
     }
 
-    const verdict = classify(outcome, description, true);
+    const verdict = classify(outcome, metadata, true);
     tally.set(verdict, (tally.get(verdict) ?? 0) + 1);
     const socials = [outcome.socials.instagram, outcome.socials.twitter, outcome.socials.tiktok].filter(Boolean);
 
@@ -111,7 +118,7 @@ async function main() {
     console.log(`${channel.title.slice(0, 40)} | ${channel.subscriberCount ?? "?"} abonnés | ${country}`);
     console.log(`   verdict     : ${verdict}`);
     console.log(`   description : ${description.length} caractères`);
-    console.log(`   liens       : ${links.length === 0 ? "aucun" : links.slice(0, 3).join(" ")}`);
+    console.log(`   liens About : ${links.length === 0 ? "aucun" : links.join(" ").slice(0, 200)}`);
     console.log(`   site choisi : ${outcome.website.officialWebsiteUrl ?? "aucun"} (${outcome.website.websiteStatus})`);
     console.log(`   emails      : ${outcome.emails.length === 0 ? "aucun" : outcome.emails.slice(0, 3).map((e) => e.emailAddress).join(" ")}`);
     console.log(`   sociaux     : ${socials.length === 0 ? "aucun" : socials.join(" ")}`);

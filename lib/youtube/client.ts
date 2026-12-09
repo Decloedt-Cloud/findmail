@@ -40,6 +40,14 @@ export type YouTubeChannel = {
   viewCount: string | null;
   keywords: string[];
   uploadsPlaylistId: string | null;
+  /**
+   * URLs from the About panel's Links section.
+   *
+   * Invidious does not expose them (its channel JSON carries only `authorUrl`
+   * and the description text), and the Data API does not either, so both
+   * clients fill this from the About page they already fetch for the country.
+   */
+  links?: string[];
 };
 
 export type YouTubeFetch = (url: string, init?: {

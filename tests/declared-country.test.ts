@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { YouTubeFetch } from "@/lib/youtube/client";
 import {
+  channelLinksFromAbout,
   countryCodeFromName,
   declaredCountryFromBrowse,
   extractYtInitialData,
   readDeclaredCountry,
+  readDeclaredCountryDetailed,
 } from "@/lib/youtube/declared-country";
 import { createInvidiousClient } from "@/lib/youtube/invidious";
 
@@ -38,6 +40,17 @@ function aboutHtml(country: string) {
           },
         },
       },
+    ],
+  };
+  return `<!doctype html><html><script>var ytInitialData = ${JSON.stringify(data)};</script></html>`;
+}
+
+/** The same About panel, with a country and a Links section. */
+function aboutHtmlWithLinks(country: string | null, links: string[]) {
+  const data = {
+    contents: [
+      ...(country ? [{ aboutChannelViewModel: { country } }] : []),
+      ...links.map((content) => ({ channelExternalLinkViewModel: { title: { content }, link: { content } } })),
     ],
   };
   return `<!doctype html><html><script>var ytInitialData = ${JSON.stringify(data)};</script></html>`;
@@ -190,5 +203,92 @@ describe("declared country", () => {
     const country = await readDeclaredCountry("UCada", fetchImpl);
     expect(aboutCalls).toBe(2);
     expect(country).toBe("MA");
+  });
+});
+
+/* Measured on the production server against a real channel: Invidious returns
+   only `authorUrl`, `description` and `descriptionHtml` — no link list — while
+   the About page embeds `channelExternalLinkViewModel.link.content`, e.g.
+   `em-lyon.com` and `linkedin.com/school/emlyon-business-school`. The harvest
+   fetches that page for the country of every candidate already. */
+describe("about links", () => {
+  function linkBlock(content: string, redirect?: string) {
+    return {
+      channelExternalLinkViewModel: {
+        title: { content },
+        link: {
+          content,
+          ...(redirect
+            ? { commandRuns: [{ onTap: { innertubeCommand: { commandMetadata: { webCommandMetadata: { url: redirect } } } } }] }
+            : {}),
+        },
+      },
+    };
+  }
+
+  it("reads the links a creator publishes in the About panel", () => {
+    const body = {
+      contents: [linkBlock("em-lyon.com"), linkBlock("linkedin.com/school/emlyon-business-school")],
+    };
+    expect(channelLinksFromAbout(body)).toEqual(["em-lyon.com", "linkedin.com/school/emlyon-business-school"]);
+  });
+
+  it("falls back to the click-through target when the label is not a URL", () => {
+    /* A creator can name a link "My shop"; the wrapper still carries the target. */
+    const body = {
+      contents: [
+        linkBlock(
+          "Mon site",
+          "https://www.youtube.com/redirect?event=channel_description&q=https%3A%2F%2Fagence-nova.fr%2Fcontact",
+        ),
+      ],
+    };
+    expect(channelLinksFromAbout(body)).toContain("https://agence-nova.fr/contact");
+  });
+
+  it("finds the links beside the country in one read", async () => {
+    const html = aboutHtmlWithLinks("France", ["em-lyon.com"]);
+    const fetchImpl: YouTubeFetch = async (url) => {
+      if (new URL(url).pathname.includes("/channel/UCada")) {
+        return { ok: true, status: 200, json: async () => ({}), text: async () => html };
+      }
+      return { ok: false, status: 404, json: async () => ({}), text: async () => "" };
+    };
+    const read = await readDeclaredCountryDetailed("UCada", fetchImpl);
+    expect(read.country).toBe("FR");
+    expect(read.links).toEqual(["em-lyon.com"]);
+  });
+
+  it("keeps the links when the About page declares no country", async () => {
+    const html = aboutHtmlWithLinks(null, ["agence-nova.fr"]);
+    const fetchImpl: YouTubeFetch = async (url) => {
+      if (new URL(url).pathname.includes("/channel/UCada")) {
+        return { ok: true, status: 200, json: async () => ({}), text: async () => html };
+      }
+      return { ok: false, status: 404, json: async () => ({}), text: async () => "" };
+    };
+    const read = await readDeclaredCountryDetailed("UCada", fetchImpl);
+    expect(read.country).toBeNull();
+    expect(read.links).toEqual(["agence-nova.fr"]);
+  });
+
+  it("attaches the links to the channel the client returns", async () => {
+    const fetchImpl: YouTubeFetch = async (url) => {
+      const path = new URL(url).pathname;
+      if (path === "/api/v1/channels/UCada") {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ author: "Ada", authorId: "UCada", subCount: 12000 }),
+          text: async () => "",
+        };
+      }
+      if (path.includes("/channel/UCada")) {
+        return { ok: true, status: 200, json: async () => ({}), text: async () => aboutHtmlWithLinks("France", ["ada.dev"]) };
+      }
+      return { ok: false, status: 404, json: async () => ({}), text: async () => "" };
+    };
+    const [channel] = await createInvidiousClient("https://invidious.example", fetchImpl).listChannels(["UCada"]);
+    expect(channel?.links).toEqual(["ada.dev"]);
   });
 });

@@ -206,6 +206,10 @@ export class InvidiousClient {
       invidiousOrigin: this.origin,
     });
     channel.country = result.country;
+    /* Same page, same parse: the Links section is the only place a channel
+       publishes its site without writing it in the description, and it is what
+       the contact crawl follows. */
+    if (result.links.length > 0) channel.links = result.links;
     /* A null country drops the channel downstream. Say why here, once: the
        callers only see the empty value, not a consent wall or a 429. */
     if (!result.country) {

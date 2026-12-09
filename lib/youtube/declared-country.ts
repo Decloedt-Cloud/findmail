@@ -237,6 +237,91 @@ function countryFromAboutRecord(about: Record<string, unknown>): string | null {
   );
 }
 
+/** The string a YouTube text node carries, whichever shape it took. */
+function contentText(value: unknown): string | null {
+  if (typeof value === "string" && value.trim()) return value.trim();
+  const record = asRecord(value);
+  if (!record) return null;
+  if (typeof record.content === "string" && record.content.trim()) return record.content.trim();
+  if (typeof record.simpleText === "string" && record.simpleText.trim()) return record.simpleText.trim();
+  return null;
+}
+
+/**
+ * The destination of a YouTube click-through wrapper.
+ *
+ * A link in the About panel is wrapped in `youtube.com/redirect?...&q=<target>`.
+ * The display text ("em-lyon.com") is usually enough, but it is creator-typed
+ * and can be a label ("My shop"); the wrapper always carries the real target.
+ */
+function redirectTarget(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const at = value.indexOf("/redirect?");
+  if (at < 0) return null;
+  try {
+    const url = new URL(value.startsWith("http") ? value : `https://www.youtube.com${value.slice(at)}`);
+    const target = url.searchParams.get("q");
+    return target ? decodeURIComponent(target) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** More than any creator publishes; a bound so a malformed page cannot loop. */
+const ABOUT_MAX_LINKS = 20;
+
+function externalLinkBlocks(node: unknown, found: Record<string, unknown>[]): void {
+  if (found.length >= ABOUT_MAX_LINKS) return;
+  if (Array.isArray(node)) {
+    for (const item of node) externalLinkBlocks(item, found);
+    return;
+  }
+  const record = asRecord(node);
+  if (!record) return;
+  const block = asRecord(record.channelExternalLinkViewModel);
+  if (block) {
+    found.push(block);
+    return;
+  }
+  for (const value of Object.values(record)) externalLinkBlocks(value, found);
+}
+
+/**
+ * The URLs the About panel's Links section publishes.
+ *
+ * Deliberately not part of the country read's contract: a channel can declare a
+ * country and still list no link, and a page can list links while omitting the
+ * country. Both live on one page, one parse, so both are returned together —
+ * the harvest fetches this page for every candidate already.
+ */
+export function channelLinksFromAbout(body: unknown): string[] {
+  const blocks: Record<string, unknown>[] = [];
+  externalLinkBlocks(body, blocks);
+  const links: string[] = [];
+  const seen = new Set<string>();
+  const push = (value: string | null) => {
+    const clean = (value ?? "").trim();
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    links.push(clean);
+  };
+  for (const block of blocks) {
+    /* The creator-typed text first: it is the readable form the crawler's
+       bare-domain reader was built for. The wrapper's target is the fallback for
+       a block that only carries a label. */
+    push(contentText(block.link) ?? contentText(asRecord(block.link)?.content));
+    const runs = Array.isArray(asRecord(block.link)?.commandRuns) ? (asRecord(block.link)!.commandRuns as unknown[]) : [];
+    for (const run of runs) {
+      const command = asRecord(asRecord(asRecord(run)?.onTap)?.innertubeCommand);
+      const web = asRecord(asRecord(asRecord(command)?.commandMetadata)?.webCommandMetadata);
+      push(redirectTarget(contentText(web?.url)));
+    }
+  }
+  return links;
+}
+
 /** The About-panel country as YouTube spells it, before ISO mapping. */
 export function declaredCountryLabelFromBrowse(body: unknown): string | null {
   return findAboutCountry(body);
@@ -347,6 +432,15 @@ export type DeclaredCountryAttempt = {
   label?: string | null;
 };
 
+/** What one About read leaves behind: the country, and the links beside it. */
+export type DeclaredCountryRead = {
+  country: string | null;
+  label: string | null;
+  /** About-panel links, in the order YouTube lists them. Empty when unreadable. */
+  links: string[];
+  attempts: DeclaredCountryAttempt[];
+};
+
 function aboutUrls(channelId: string, _invidiousOrigin?: string | null): Array<{ source: string; url: string }> {
   // About moved out of InnerTube browse into the /about page engagement panel.
   // Invidious HTML does not embed aboutChannelViewModel — always use YouTube.
@@ -364,7 +458,7 @@ async function fetchAboutOnce(
   url: string,
   source: string,
   fetchImpl: YouTubeFetch,
-): Promise<{ country: string | null; label: string | null; attempt: DeclaredCountryAttempt }> {
+): Promise<{ country: string | null; label: string | null; links: string[]; attempt: DeclaredCountryAttempt }> {
   let response: Awaited<ReturnType<YouTubeFetch>>;
   try {
     response = await fetchImpl(url, {
@@ -382,6 +476,7 @@ async function fetchAboutOnce(
     return {
       country: null,
       label: null,
+      links: [],
       attempt: {
         source,
         status: null,
@@ -396,6 +491,7 @@ async function fetchAboutOnce(
     return {
       country: null,
       label: null,
+      links: [],
       attempt: { source, status: response.status, ok: false, country: null },
     };
   }
@@ -406,6 +502,7 @@ async function fetchAboutOnce(
     return {
       country: null,
       label: null,
+      links: [],
       attempt: {
         source,
         status: response.status,
@@ -425,6 +522,7 @@ async function fetchAboutOnce(
   return {
     country,
     label,
+    links: channelLinksFromAbout(data),
     attempt: {
       source,
       status: response.status,
@@ -450,23 +548,29 @@ export async function readDeclaredCountryDetailed(
   channelId: string,
   fetchImpl: YouTubeFetch,
   options?: { invidiousOrigin?: string | null },
-): Promise<{ country: string | null; label: string | null; attempts: DeclaredCountryAttempt[] }> {
+): Promise<DeclaredCountryRead> {
   const attempts: DeclaredCountryAttempt[] = [];
-  if (!channelId.startsWith("UC")) return { country: null, label: null, attempts };
+  /* Kept even when the country is missing: the links are the reason the About
+     page is worth reading at all, and a page that omits the country often still
+     lists the channel's site. */
+  let links: string[] = [];
+  if (!channelId.startsWith("UC")) return { country: null, label: null, links, attempts };
 
   for (const target of aboutUrls(channelId, options?.invidiousOrigin)) {
     const first = await fetchAboutOnce(target.url, target.source, fetchImpl);
     attempts.push(first.attempt);
-    if (first.country) return { country: first.country, label: first.label, attempts };
+    if (first.links.length > 0) links = first.links;
+    if (first.country) return { country: first.country, label: first.label, links, attempts };
 
     await new Promise<void>((resolve) => setTimeout(resolve, ABOUT_RETRY_GAP_MS));
     const second = await fetchAboutOnce(target.url, target.source, fetchImpl);
     attempts.push(second.attempt);
-    if (second.country) return { country: second.country, label: second.label, attempts };
+    if (second.links.length > 0) links = second.links;
+    if (second.country) return { country: second.country, label: second.label, links, attempts };
   }
 
   // No code came back. Keep the label when YouTube printed one, so a missing
   // alias shows up as "Germany → ?" instead of a silent "no country".
   const printed = attempts.find((attempt) => attempt.label)?.label ?? null;
-  return { country: null, label: printed, attempts };
+  return { country: null, label: printed, links, attempts };
 }
