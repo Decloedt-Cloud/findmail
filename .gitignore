@@ -34,6 +34,12 @@ yarn-error.log*
 .env*
 !.env.example
 
+# Per-server compose settings (extra networks, restart policy, ports). Compose
+# merges this automatically, so production values never live in the tracked file
+# and never block a `git pull`.
+docker-compose.override.yml
+docker-compose.override.yaml
+
 # local data, uploads, exports, and embedded Postgres
 /data
 
