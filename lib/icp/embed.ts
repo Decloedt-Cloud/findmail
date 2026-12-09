@@ -169,7 +169,14 @@ function parseLocalVectors(payload: unknown, expected: number): number[][] | nul
   return parsed;
 }
 
-async function embedWithLocal(
+/**
+ * Local only: no Cloudflare attempt.
+ *
+ * `scripts/verify-local-embeddings.ts` calls this directly. Routing the check
+ * through `embedTexts` made it depend on Cloudflare first, so a quota error hid
+ * whether the local service was even reachable.
+ */
+export async function embedWithLocal(
   texts: string[],
 ): Promise<{ ok: true; vectors: number[][] } | { ok: false; reason: string }> {
   const base = localEmbedUrl();

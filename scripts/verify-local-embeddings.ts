@@ -4,7 +4,7 @@ import {
   BGE_EMBED_MODEL,
   channelEmbeddingText,
   embeddingContentHash,
-  embedTexts,
+  embedWithLocal,
   localEmbedUrl,
   preferredEmbedModel,
 } from "@/lib/icp/embed";
@@ -73,7 +73,8 @@ type Row = {
 };
 
 async function main() {
-  if (!localEmbedUrl()) {
+  const base = localEmbedUrl();
+  if (!base) {
     console.error("EMBEDDINGS_LOCAL_URL is not set, so there is nothing to verify against.");
     process.exit(1);
   }
@@ -81,6 +82,24 @@ async function main() {
     console.error(`preferredEmbedModel() is ${preferredEmbedModel()}, not ${BGE_EMBED_MODEL}.`);
     process.exit(1);
   }
+
+  /* Reachability first, on its own. A failed `fetch` otherwise surfaces as the
+     provider error for the batch and reads like a model problem. */
+  console.log(`Local service: ${base}`);
+  const health = await fetch(`${base}/health`, { signal: AbortSignal.timeout(10_000) })
+    .then(async (response) => ({ ok: response.ok, body: await response.text().catch(() => "") }))
+    .catch((error: unknown) => ({ ok: false, body: error instanceof Error ? `${error.name}: ${error.message}` : "unknown" }));
+  if (!health.ok) {
+    console.error(`\nThe local service did not answer ${base}/health.\n  ${health.body.slice(0, 300)}`);
+    console.error(
+      "\nCheck that the container is up and on the same network:\n"
+      + "  docker compose ps embeddings\n"
+      + "  docker compose logs embeddings\n"
+      + "  docker compose exec -T worker node -e \"fetch(process.env.EMBEDDINGS_LOCAL_URL + '/health').then(r=>r.text()).then(console.log)\"",
+    );
+    process.exit(1);
+  }
+  console.log(`Health: ${health.body.slice(0, 200)}\n`);
 
   const rows = await prisma.$queryRaw<Row[]>`
     SELECT c.id, c."channelName", c.description, c.keywords, c."channelIcp",
@@ -118,7 +137,13 @@ async function main() {
       skipped += 1;
       continue;
     }
-    const local = await embedTexts([text]);
+    const local = await embedWithLocal([text]);
+    if (!local.ok) {
+      /* No Cloudflare in the loop: if the local service cannot answer, this is
+         the whole result, said plainly instead of as a provider error. */
+      console.error(`\nThe local service failed on "${row.channelName.slice(0, 40)}": ${local.reason}`);
+      process.exit(1);
+    }
     const score = cosine(stored, local.vectors[0]);
     compared += 1;
     total += score;
