@@ -503,7 +503,7 @@ export async function runMatchIcpChannels(processingJobId: string) {
       for (const creatorId of createdCandidateIds) {
         /* A channel whose emails did not answer yet is not dead: its site is the
            crawl's next entry point, and the profile beside it is expensive. */
-        await discardCreatorIfUnreachable(creatorId, { keepForContactSearch: true });
+        await discardCreatorIfUnreachable(creatorId);
       }
     } else {
       logger.warn("icp domain gate unanswered", {
@@ -798,7 +798,7 @@ async function pruneUnusableMatches(brandIcpId: string) {
   for (const creatorId of [...new Set(dropped.map((row) => row.creatorId))]) {
     const stillLinked = await prisma.icpChannelMatch.count({ where: { creatorId } });
     if (stillLinked > 0) continue;
-    await discardCreatorIfUnreachable(creatorId, { keepForContactSearch: true });
+    await discardCreatorIfUnreachable(creatorId);
   }
 }
 

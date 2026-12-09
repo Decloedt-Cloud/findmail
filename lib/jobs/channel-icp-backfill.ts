@@ -17,7 +17,8 @@ import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
 import { discardCreatorIfUnreachable } from "@/lib/creators/contact";
 import { writeChannelDomain } from "@/lib/icp/channel-domain";
-import { writeChannelIcp } from "@/lib/icp/channel-icp";
+import { writeChannelIcpDetailed } from "@/lib/icp/channel-icp";
+import { channelIcpWaitingWhere, holdChannelIcp } from "@/lib/icp/icp-hold";
 import { mapPool } from "@/lib/icp/map-pool";
 import { discoverPublicEmail } from "@/lib/icp/public-email";
 import { rememberCreatorEmbedding } from "@/lib/icp/vector-search";
@@ -45,6 +46,9 @@ const BATCH = 25;
 const PENDING: Prisma.CreatorWhereInput = {
   channelIcp: { equals: Prisma.DbNull },
   hidden: false,
+  /* A row the model could not describe waits out the retry window instead of
+     taking the front of every run's budget. */
+  AND: [channelIcpWaitingWhere()],
 };
 
 type Candidate = {
@@ -73,38 +77,45 @@ async function enrich(candidate: Candidate) {
     keywords: candidate.keywords,
     country: candidate.country,
   };
+  let written = false;
   try {
-    const profile = await writeChannelIcp(source);
-    const domain = await writeChannelDomain({ ...source, channelIcp: profile });
-    await prisma.creator.update({
-      where: { id: candidate.id },
-      data: { channelIcp: profile, ...(domain ? { channelDomain: domain } : {}) },
-    });
-    /* The embedding is computed from the profile, so it is written again now
-       that there is one — `upsertMatchedChannel` ran when there was nothing. */
-    await rememberCreatorEmbedding(candidate.id).catch((error) => {
-      logger.warn("channel icp backfill embedding skipped", {
-        creatorId: candidate.id,
-        message: error instanceof Error ? error.message.slice(0, 300) : "unknown",
+    const { profile, generated } = await writeChannelIcpDetailed(source);
+    if (!generated) {
+      /* Nothing was written, so there is no profile to store and no embedding to
+         compute. The row is parked, not rejected. */
+      await holdChannelIcp(candidate.id);
+    } else {
+      const domain = await writeChannelDomain({ ...source, channelIcp: profile });
+      await prisma.creator.update({
+        where: { id: candidate.id },
+        data: { channelIcp: profile, ...(domain ? { channelDomain: domain } : {}) },
       });
-    });
+      /* The embedding is computed from the profile, so it is written again now
+         that there is one — `upsertMatchedChannel` ran when there was nothing. */
+      await rememberCreatorEmbedding(candidate.id).catch((error) => {
+        logger.warn("channel icp backfill embedding skipped", {
+          creatorId: candidate.id,
+          message: error instanceof Error ? error.message.slice(0, 300) : "unknown",
+        });
+      });
+      written = true;
+    }
   } catch (error) {
     logger.error("channel icp backfill failed", {
       creatorId: candidate.id,
       message: error instanceof Error ? error.message : "unknown",
     });
-    return false;
   }
-  /* Still no address to write to, and no profile: the row was only ever a
-     search hit, so it leaves the catalog instead of accumulating — unless it still
-     has a site the crawl can read. */
-  await discardCreatorIfUnreachable(candidate.id, { fromSharedPool: true, keepForContactSearch: true }).catch((error) => {
+  /* Still no address to write to: the row was only ever a search hit, so it
+     leaves the catalog instead of accumulating — unless it still has a site the
+     crawl can read, or a profile write is still owed. */
+  await discardCreatorIfUnreachable(candidate.id, { fromSharedPool: true }).catch((error) => {
     logger.warn("channel icp backfill discard skipped", {
       creatorId: candidate.id,
       message: error instanceof Error ? error.message.slice(0, 300) : "unknown",
     });
   });
-  return true;
+  return written;
 }
 
 export async function ensureChannelIcpBackfillJob() {
@@ -132,6 +143,12 @@ export async function ensureChannelIcpBackfillJob() {
 
   const pending = await prisma.creator.count({ where: PENDING });
   if (pending === 0) return null;
+
+  /* The queue drains by writing a profile, or by parking the row for a retry
+     when the model does not answer. What stays behind is budget: `RUN_LIMIT`
+     model calls per run, every second hour. Logged so the size of the wait is a
+     number instead of an assumption. */
+  logger.info("channel icp backfill queued", { pending, perRun: RUN_LIMIT });
 
   const job = await prisma.processingJob.create({
     data: {

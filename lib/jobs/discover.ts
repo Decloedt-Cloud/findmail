@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/db";
 import { writeChannelDomain } from "@/lib/icp/channel-domain";
-import { writeChannelIcp } from "@/lib/icp/channel-icp";
+import { writeChannelIcpDetailed } from "@/lib/icp/channel-icp";
+import { holdChannelIcp } from "@/lib/icp/icp-hold";
 import { discardCreatorIfUnreachable } from "@/lib/creators/contact";
 import { logger } from "@/lib/logger";
 import { fetchPublicPage, fetchPublicText } from "@/lib/email/crawl";
@@ -125,21 +126,28 @@ export async function runDiscoverCreators(jobId: string) {
       const saved = await saveDiscoveredChannel(channel, { source: "YOUTUBE_SEARCH" });
       if (!saved.creator.channelIcp) {
         try {
-          const profile = await writeChannelIcp(channel);
-          const domain = await writeChannelDomain({
-            id: channel.id,
-            title: channel.title,
-            description: channel.description,
-            keywords: channel.keywords,
-            channelIcp: profile,
-          });
-          await prisma.creator.update({
-            where: { id: saved.creator.id },
-            data: {
+          const { profile, generated } = await writeChannelIcpDetailed(channel);
+          if (!generated) {
+            /* No reply: the row keeps no profile and is parked for the backfill.
+               Storing the keyword fallback would make the channel matchable on an
+               audience nobody described. */
+            await holdChannelIcp(saved.creator.id);
+          } else {
+            const domain = await writeChannelDomain({
+              id: channel.id,
+              title: channel.title,
+              description: channel.description,
+              keywords: channel.keywords,
               channelIcp: profile,
-              ...(domain ? { channelDomain: domain } : {}),
-            },
-          });
+            });
+            await prisma.creator.update({
+              where: { id: saved.creator.id },
+              data: {
+                channelIcp: profile,
+                ...(domain ? { channelDomain: domain } : {}),
+              },
+            });
+          }
         } catch (error) {
           logger.error("channel icp failed", {
             creatorId: saved.creator.id,
@@ -164,6 +172,9 @@ export async function runDiscoverCreators(jobId: string) {
         });
         foundEmails = await applyEmailOutcome(saved.creator.id, outcome.website, outcome.emails, outcome.socials);
       }
+      /* A channel whose only entry point is a public website is not a rejection:
+         the row stays because the crawl can still find an address there, and the
+         item says "Saved without a public email yet", which is what happened. */
       if (await discardCreatorIfUnreachable(saved.creator.id)) {
         noEmail += 1;
         await prisma.jobItem.update({

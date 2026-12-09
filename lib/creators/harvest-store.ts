@@ -4,7 +4,8 @@ import { storableEmails } from "@/lib/creators/contact-probe";
 import { saveDiscoveredChannel } from "@/lib/creators/store";
 import { prisma } from "@/lib/db";
 import { writeChannelDomain } from "@/lib/icp/channel-domain";
-import { writeChannelIcp } from "@/lib/icp/channel-icp";
+import { writeChannelIcpDetailed } from "@/lib/icp/channel-icp";
+import { holdChannelIcp } from "@/lib/icp/icp-hold";
 import { rememberCreatorEmbedding } from "@/lib/icp/vector-search";
 import { fillMissingMatchCriteria } from "@/lib/jobs/import-criteria";
 import { logger } from "@/lib/logger";
@@ -85,18 +86,24 @@ export async function storeHarvestedChannel(
 
   if (!saved.creator.channelIcp) {
     try {
-      const profile = await writeChannelIcp(discovered);
-      const domain = await writeChannelDomain({
-        id: discovered.id,
-        title: discovered.title,
-        description: discovered.description,
-        keywords: discovered.keywords,
-        channelIcp: profile,
-      });
-      await prisma.creator.update({
-        where: { id: saved.creator.id },
-        data: { channelIcp: profile, ...(domain ? { channelDomain: domain } : {}) },
-      });
+      const { profile, generated } = await writeChannelIcpDetailed(discovered);
+      if (!generated) {
+        /* Parked, not described: the keyword fallback is not an audience, and a
+           stored profile is what makes the channel proposable. */
+        await holdChannelIcp(saved.creator.id);
+      } else {
+        const domain = await writeChannelDomain({
+          id: discovered.id,
+          title: discovered.title,
+          description: discovered.description,
+          keywords: discovered.keywords,
+          channelIcp: profile,
+        });
+        await prisma.creator.update({
+          where: { id: saved.creator.id },
+          data: { channelIcp: profile, ...(domain ? { channelDomain: domain } : {}) },
+        });
+      }
     } catch (error) {
       logger.error("harvest channel icp failed", {
         creatorId: saved.creator.id,
@@ -105,7 +112,8 @@ export async function storeHarvestedChannel(
     }
   }
 
-  /* Same guard the CSV import ran after saving: no contact, no channel. */
+  /* Same guard the CSV import ran after saving: no contact, and no site to read
+     one from later. A site-backed channel stays — the crawl is the way back. */
   if (await discardCreatorIfUnreachable(saved.creator.id)) {
     return { creatorId: null, created: false, dropped: "no-usable-contact" };
   }

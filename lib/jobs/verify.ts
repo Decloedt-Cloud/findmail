@@ -60,10 +60,7 @@ export async function runVerify(jobId: string) {
         await reopenContactSearch(email.creatorId);
         /* A verifier reads emails, not creators: it did not create this row, and
            a match run may be resolving it right now. */
-        dropped = await discardCreatorIfUnreachable(email.creatorId, {
-          fromSharedPool: true,
-          keepForContactSearch: true,
-        });
+        dropped = await discardCreatorIfUnreachable(email.creatorId, { fromSharedPool: true });
       }
       await prisma.jobItem.update({
         where: { id: item.id },

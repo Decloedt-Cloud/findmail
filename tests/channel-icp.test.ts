@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { diagnoseChannelIcp, parseChannelIcp, writeChannelIcp } from "@/lib/icp/channel-icp";
+import {
+  diagnoseChannelIcp,
+  parseChannelIcp,
+  writeChannelIcp,
+  writeChannelIcpDetailed,
+} from "@/lib/icp/channel-icp";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -57,6 +62,52 @@ describe("parseChannelIcp", () => {
       });
       expect(profile.name).toBe("Veterinary teams");
       expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      if (previousKey === undefined) delete process.env.DEEPSEEK_API_KEY;
+      else process.env.DEEPSEEK_API_KEY = previousKey;
+    }
+  });
+
+  it("reports the keyword fallback as not generated", async () => {
+    /* Without a key the profile is built from the channel's own keywords — a
+       placeholder for a live match, not an audience anybody described. A catalog
+       writer must be able to tell the two apart. */
+    const previousKey = process.env.DEEPSEEK_API_KEY;
+    delete process.env.DEEPSEEK_API_KEY;
+    try {
+      const outcome = await writeChannelIcpDetailed({
+        id: "channel-1",
+        title: "Vet channel",
+        description: "Clinical education",
+        keywords: ["veterinary", "clinics"],
+        country: "FR",
+      });
+      expect(outcome.generated).toBe(false);
+      expect(outcome.profile.name).toBe("Vet channel viewers");
+      expect(outcome.profile.interests).toEqual(["veterinary", "clinics"]);
+    } finally {
+      if (previousKey !== undefined) process.env.DEEPSEEK_API_KEY = previousKey;
+    }
+  });
+
+  it("marks a real reply as generated", async () => {
+    const previousKey = process.env.DEEPSEEK_API_KEY;
+    process.env.DEEPSEEK_API_KEY = "test-key";
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({
+        choices: [{ message: { content: '{"name":"Veterinary teams","description":"People working in veterinary clinics.","interests":[],"problems":[],"goals":[],"useCases":[],"productCategories":[]}' } }],
+      }), { status: 200 }),
+    ));
+    try {
+      const outcome = await writeChannelIcpDetailed({
+        id: "channel-1",
+        title: "Vet channel",
+        description: "Clinical education",
+        keywords: ["veterinary"],
+        country: "FR",
+      });
+      expect(outcome.generated).toBe(true);
+      expect(outcome.profile.name).toBe("Veterinary teams");
     } finally {
       if (previousKey === undefined) delete process.env.DEEPSEEK_API_KEY;
       else process.env.DEEPSEEK_API_KEY = previousKey;

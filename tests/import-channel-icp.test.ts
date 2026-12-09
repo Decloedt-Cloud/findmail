@@ -3,7 +3,7 @@ import type { ImportRow } from "@/lib/csv";
 import { discardCreatorIfUnreachable, creatorHasUsableEmail } from "@/lib/creators/contact";
 import { readSpokenLanguage } from "@/lib/icp/confirm-spoken";
 import { importRow, importRowError } from "@/lib/jobs/import";
-import { writeChannelIcp } from "@/lib/icp/channel-icp";
+import { writeChannelIcpDetailed } from "@/lib/icp/channel-icp";
 import { createYouTubeClient } from "@/lib/youtube/client";
 
 const db = vi.hoisted(() => ({
@@ -46,7 +46,7 @@ vi.mock("@/lib/jobs/discover", () => ({
 }));
 
 vi.mock("@/lib/icp/channel-icp", () => ({
-  writeChannelIcp: vi.fn(),
+  writeChannelIcpDetailed: vi.fn(),
 }));
 
 vi.mock("@/lib/icp/confirm-spoken", () => ({
@@ -111,7 +111,7 @@ const youtube = {
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(createYouTubeClient).mockReturnValue(youtube as unknown as ReturnType<typeof createYouTubeClient>);
-  vi.mocked(writeChannelIcp).mockResolvedValue(profile);
+  vi.mocked(writeChannelIcpDetailed).mockResolvedValue({ profile, generated: true });
   youtube.listChannels.mockResolvedValue([
     {
       id: CHANNEL_ID,
@@ -169,7 +169,7 @@ describe("CSV import builds the channel ICP", () => {
     await importRow(row, "SKIP");
 
     expect(youtube.listChannels).toHaveBeenCalledWith([CHANNEL_ID]);
-    expect(writeChannelIcp).toHaveBeenCalledWith(
+    expect(writeChannelIcpDetailed).toHaveBeenCalledWith(
       expect.objectContaining({ id: CHANNEL_ID, description: "Chaîne de jeux vidéo.", keywords: ["jeux", "noobs"] }),
     );
     expect(db.prisma.creator.create).toHaveBeenCalledWith(
@@ -211,7 +211,7 @@ describe("CSV import builds the channel ICP", () => {
     const result = await importRow(row, "SKIP");
 
     expect(result.duplicate).toBe(true);
-    expect(writeChannelIcp).toHaveBeenCalledTimes(1);
+    expect(writeChannelIcpDetailed).toHaveBeenCalledTimes(1);
     expect(readSpokenLanguage).toHaveBeenCalled();
     expect(db.prisma.creator.create).not.toHaveBeenCalled();
     expect(discardCreatorIfUnreachable).toHaveBeenCalledWith("c1");
@@ -235,7 +235,7 @@ describe("CSV import builds the channel ICP", () => {
     const result = await importRow(row, "SKIP");
 
     expect(result.duplicate).toBe(true);
-    expect(writeChannelIcp).not.toHaveBeenCalled();
+    expect(writeChannelIcpDetailed).not.toHaveBeenCalled();
     expect(readSpokenLanguage).not.toHaveBeenCalled();
     expect(discardCreatorIfUnreachable).toHaveBeenCalledWith("c1");
   });

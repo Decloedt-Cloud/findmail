@@ -2,7 +2,8 @@ import "../lib/load-env";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../lib/db";
 import { writeChannelDomain } from "../lib/icp/channel-domain";
-import { writeChannelIcp } from "../lib/icp/channel-icp";
+import { writeChannelIcpDetailed } from "../lib/icp/channel-icp";
+import { holdChannelIcp } from "../lib/icp/icp-hold";
 import { rememberCreatorEmbedding } from "../lib/icp/vector-search";
 import { createYouTubeClient, type YouTubeChannel } from "../lib/youtube/client";
 
@@ -74,36 +75,41 @@ async function main() {
         country: channel?.country || creator.country,
       };
       try {
-        const profile = await writeChannelIcp(source);
-        const domain = await writeChannelDomain({ ...source, channelIcp: profile });
-        // The fallback profile is named "<title> viewers"; count it so we know whether DeepSeek answered.
-        if (profile.name === `${source.title} viewers`.slice(0, 120)) fallback += 1;
-        await prisma.creator.update({
-          where: { id: creator.id },
-          data: {
-            channelIcp: profile,
-            ...(domain ? { channelDomain: domain } : {}),
-            ...(creator.description ? {} : { description: source.description || null }),
-          },
-        });
-        /* Without the vector the channel is never returned by the ICP search:
-           `channelSearchWhere` filters on `embedding IS NOT NULL`. */
-        await rememberCreatorEmbedding(creator.id).catch((error: unknown) => {
-          console.warn(`embedding skipped ${creator.youtubeChannelId}: ${error instanceof Error ? error.message : "unknown"}`);
-        });
+        const { profile, generated } = await writeChannelIcpDetailed(source);
+        if (!generated) {
+          /* No profile written, row parked: the keyword fallback is not an
+             audience, and storing it would make the channel matchable on it. */
+          fallback += 1;
+          await holdChannelIcp(creator.id);
+        } else {
+          const domain = await writeChannelDomain({ ...source, channelIcp: profile });
+          await prisma.creator.update({
+            where: { id: creator.id },
+            data: {
+              channelIcp: profile,
+              ...(domain ? { channelDomain: domain } : {}),
+              ...(creator.description ? {} : { description: source.description || null }),
+            },
+          });
+          /* Without the vector the channel is never returned by the ICP search:
+             `channelSearchWhere` filters on `embedding IS NOT NULL`. */
+          await rememberCreatorEmbedding(creator.id).catch((error: unknown) => {
+            console.warn(`embedding skipped ${creator.youtubeChannelId}: ${error instanceof Error ? error.message : "unknown"}`);
+          });
+        }
       } catch (error) {
         failed += 1;
         console.error(`failed ${creator.youtubeChannelId}: ${error instanceof Error ? error.message : "unknown"}`);
       }
       done += 1;
       if (done % 25 === 0 || done === creators.length) {
-        console.log(`progress ${done}/${creators.length} (fallback ${fallback}, failed ${failed})`);
+        console.log(`progress ${done}/${creators.length} (held ${fallback}, failed ${failed})`);
       }
     }
   }
 
   await Promise.all(Array.from({ length: CONCURRENCY }, () => worker()));
-  console.log(`done: ${done - failed} saved, ${fallback} used fallback, ${failed} failed`);
+  console.log(`done: ${done - failed - fallback} saved, ${fallback} held for retry, ${failed} failed`);
 }
 
 main()

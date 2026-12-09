@@ -14,9 +14,10 @@ import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
 import { USABLE_CONTACT } from "@/lib/creators/contact";
 import { writeChannelDomain } from "@/lib/icp/channel-domain";
-import { writeChannelIcp } from "@/lib/icp/channel-icp";
+import { writeChannelIcpDetailed } from "@/lib/icp/channel-icp";
 import { discoverPublicEmail } from "@/lib/icp/public-email";
 import { mapPool } from "@/lib/icp/map-pool";
+import { holdChannelIcp } from "@/lib/icp/icp-hold";
 import { upsertMatchedChannel } from "@/lib/icp/store";
 import type { YouTubeChannel } from "@/lib/youtube/client";
 
@@ -169,22 +170,30 @@ export async function writeMissingChannelIcps(
           country: creator.country,
         };
     try {
-      const profile = await writeChannelIcp(source);
-      const domain = await writeChannelDomain({ ...source, channelIcp: profile });
-      await prisma.creator.update({
-        where: { id: creator.id },
-        data: {
-          channelIcp: profile,
-          ...(domain ? { channelDomain: domain } : {}),
-        },
-      });
-      const { rememberCreatorEmbedding } = await import("@/lib/icp/vector-search");
-      await rememberCreatorEmbedding(creator.id).catch((error) => {
-        logger.warn("channel embedding skipped", {
-          creatorId: creator.id,
-          message: error instanceof Error ? error.message.slice(0, 300) : "unknown",
+      const { profile, generated } = await writeChannelIcpDetailed(source);
+      if (!generated) {
+        /* Nobody described this audience: the reply was missing or unreadable. A
+           stored profile would make the channel proposable on invented evidence,
+           so it is parked and the next run retries it. The links stay — they are
+           reused as soon as a real profile exists. */
+        await holdChannelIcp(creator.id);
+      } else {
+        const domain = await writeChannelDomain({ ...source, channelIcp: profile });
+        await prisma.creator.update({
+          where: { id: creator.id },
+          data: {
+            channelIcp: profile,
+            ...(domain ? { channelDomain: domain } : {}),
+          },
         });
-      });
+        const { rememberCreatorEmbedding } = await import("@/lib/icp/vector-search");
+        await rememberCreatorEmbedding(creator.id).catch((error) => {
+          logger.warn("channel embedding skipped", {
+            creatorId: creator.id,
+            message: error instanceof Error ? error.message.slice(0, 300) : "unknown",
+          });
+        });
+      }
     } catch (error) {
       logger.error("channel icp failed", {
         creatorId: creator.id,

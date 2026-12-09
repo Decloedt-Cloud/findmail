@@ -8,7 +8,8 @@ import { mapImportRows, normalizeImportCountry, parseCsv, toCsv, type CsvField, 
 import { prisma, isUniqueViolation } from "@/lib/db";
 import { assessEmail } from "@/lib/email/normalize";
 import { writeChannelDomain } from "@/lib/icp/channel-domain";
-import { writeChannelIcp } from "@/lib/icp/channel-icp";
+import { writeChannelIcpDetailed } from "@/lib/icp/channel-icp";
+import { holdChannelIcp } from "@/lib/icp/icp-hold";
 import { mapPool } from "@/lib/icp/map-pool";
 import { resolveStagedImport } from "@/lib/imports/staged";
 import { applyEmailOutcome } from "@/lib/jobs/discover";
@@ -294,9 +295,16 @@ async function channelIcpFor(source: {
   description: string;
   keywords: string[];
   country: string | null;
-}) {
+}, creatorId: string | null) {
   try {
-    return await writeChannelIcp(source);
+    const { profile, generated } = await writeChannelIcpDetailed(source);
+    if (generated) return profile;
+    /* No reply: keep no profile and park the row, so the import does not make the
+       channel matchable on a fallback built from its keywords. A brand-new row has
+       no id yet and needs no hold — `channelIcp` stays null, which is already the
+       backfill's queue. */
+    if (creatorId) await holdChannelIcp(creatorId);
+    return null;
   } catch (error) {
     // An ICP failure must not block the channel itself from being imported.
     logger.error("csv import channel icp failed", {
@@ -314,7 +322,7 @@ async function channelDomainFor(
     description: string;
     keywords: string[];
   },
-  icp: Awaited<ReturnType<typeof writeChannelIcp>>,
+  icp: Awaited<ReturnType<typeof writeChannelIcpDetailed>>["profile"],
 ) {
   try {
     return await writeChannelDomain({ ...source, channelIcp: icp });
@@ -413,7 +421,7 @@ export async function importRow(
     keywords,
     country: resolvedCountry,
   };
-  const icp = needsIcp ? await channelIcpFor(icpSource) : null;
+  const icp = needsIcp ? await channelIcpFor(icpSource, existing?.id ?? null) : null;
   const domain = icp
     ? await channelDomainFor({
         id: icpSource.id,
@@ -474,6 +482,9 @@ export async function importRow(
       }
     }
     await discoverContactIfMissing(existing.id);
+    /* A channel whose only entry point is its website is not a rejection: the row
+       stays, `hasEmail` reports false, and the job counts it as "no email" rather
+       than an error. Only a channel with no path at all is refused. */
     if (await discardCreatorIfUnreachable(existing.id)) {
       throw new Error("No usable public contact (email or social). The channel was not kept.");
     }
@@ -580,6 +591,8 @@ export async function importRow(
   }
 
   await discoverContactIfMissing(creatorId);
+  /* Same decision as the duplicate path above: a website is a way to a contact,
+     so the row stays and the job counts it as "no email". */
   if (await discardCreatorIfUnreachable(creatorId)) {
     throw new Error("No usable public contact (email or social). The channel was not kept.");
   }

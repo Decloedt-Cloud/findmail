@@ -55,7 +55,7 @@ export async function markInviteEmailsMissing(emails: string[]) {
     await reopenContactSearch(creatorId);
     /* The bounce feed names addresses, not creators: the invitee may be a catalog
        row a running match is about to propose. */
-    if (await discardCreatorIfUnreachable(creatorId, { fromSharedPool: true, keepForContactSearch: true })) {
+    if (await discardCreatorIfUnreachable(creatorId, { fromSharedPool: true })) {
       dropped += 1;
     }
   }

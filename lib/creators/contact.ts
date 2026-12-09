@@ -81,10 +81,6 @@ export function hasContactPath(row: {
   return filled(row.officialWebsiteUrl) || hasPublicContact(row);
 }
 
-function hasChannelIcp(value: unknown) {
-  return value != null && value !== Prisma.DbNull;
-}
-
 /**
  * How long a creator may still belong to the run that created it.
  *
@@ -144,30 +140,20 @@ export async function creatorHasUsableEmail(creatorId: string): Promise<boolean>
 }
 
 /**
- * Drop a creator when there is no usable public contact, or when channel ICP is missing.
- * INVALID / NOT_FOUND emails do not count as contact.
+ * Drop a creator when there is no way left to reach them.
+ *
+ * INVALID / NOT_FOUND emails do not count as contact, but a public website does
+ * count as a way: it is where `EmailDiscoveryService` looks next. A missing
+ * `channelIcp` does not count against the row either — the profile is a write the
+ * ICP backfill still owns (`PENDING` is `channelIcp == null`), not a dead end, so
+ * deleting a profiled-less row threw away a live contact and the row the backfill
+ * was about to finish.
  *
  * A creator already linked to an ICP match is kept: the link is what the
  * advertiser sees, and removing the row behind it is data loss, not cleanup.
  */
 export async function discardCreatorIfUnreachable(
   creatorId: string,
-  /**
-   * The caller found this row in a shared pool instead of creating it. Nothing
-   * then tells the caller who owns it, and two owners can be mid-flight:
-   *
-   *  - a run that created the row seconds ago and attaches its emails at the end
-   *    (`HELD_BY_RUN_MS`). Deleting it left 20 selected channels with no link and
-   *    failed the match on `IcpChannelMatch_creatorId_fkey`;
-   *  - a match run resolving older rows right now (`matchRunInFlight`), which
-   *    writes its links only once its domain gate returns.
-   *
-   * The ICP backfill, the email verifier and the invite-bounce ingestion pass
-   * this: each reads creators it never created — the backfill the whole catalog
-   * with `channelIcp == null`, the verifier an email list, the bounce feed a set
-   * of addresses. Discover, import and harvest do not: they created the row and
-   * are its only owner, so a deferred check would answer the wrong question.
-   */
   options: {
     /**
      * The caller found this row in a shared pool instead of creating it. Nothing
@@ -182,23 +168,10 @@ export async function discardCreatorIfUnreachable(
      * The ICP backfill, the email verifier and the invite-bounce ingestion pass
      * this: each reads creators it never created — the backfill the whole catalog
      * with `channelIcp == null`, the verifier an email list, the bounce feed a set
-     * of addresses.
+     * of addresses. Discover, import and harvest do not: they created the row and
+     * are its only owner, so a deferred check would answer the wrong question.
      */
     fromSharedPool?: boolean;
-    /**
-     * Keep the row when its only remaining entry point is a public website.
-     *
-     * Passed by the callers that reach a row whose *address died*, or whose
-     * address search is still open: the site is where `EmailDiscoveryService`
-     * looks next, so the row is a pending contact rather than a dead end, and
-     * deleting it discards the audience profile, the domain verdict and the
-     * embedding along with it.
-     *
-     * Not passed by discover, import and harvest: there `true` means "reject this
-     * channel, it has no contact", and they say so to the operator. Broadening
-     * them would turn a rejection into a silent keep.
-     */
-    keepForContactSearch?: boolean;
   } = {},
 ): Promise<boolean> {
   const creator = await prisma.creator.findUnique({
@@ -206,7 +179,6 @@ export async function discardCreatorIfUnreachable(
     select: {
       id: true,
       createdAt: true,
-      channelIcp: true,
       officialWebsiteUrl: true,
       instagramUrl: true,
       twitterUrl: true,
@@ -230,20 +202,22 @@ export async function discardCreatorIfUnreachable(
        check above cannot see that the run is about to write one. */
     if (await matchRunInFlight()) return false;
   }
-  const reachable = hasPublicContact({
+  /* A site is a way to a contact, not a contact: `hasContactPath` is the keep
+     rule, `hasPublicContact` stays the "can we write to them" rule. A channel
+     whose only entry point is its website is kept — the crawl has somewhere to
+     look, and the profile, the domain verdict and the embedding hang from this
+     row. Deleting it also kept the backfill queue permanently empty, since that
+     queue is `NOT: USABLE_CONTACT`.
+     The profile is deliberately absent from this test: an unwritten `channelIcp`
+     is work the backfill still owns, not a reason to delete a reachable row. */
+  if (hasContactPath({
+    officialWebsiteUrl: creator.officialWebsiteUrl,
     instagramUrl: creator.instagramUrl,
     twitterUrl: creator.twitterUrl,
     tiktokUrl: creator.tiktokUrl,
     emailCount: creator.emails.length,
-  });
-  if (reachable && hasChannelIcp(creator.channelIcp)) return false;
-  /* No address left, but a site that can still publish one. The row is what the
-     profile, the domain verdict and the embedding hang from, so it stays and the
-     crawl gets another entry point. */
-  if (options.keepForContactSearch && !reachable && hasContactPath({
-    officialWebsiteUrl: creator.officialWebsiteUrl,
-    emailCount: creator.emails.length,
   })) return false;
+
   await prisma.jobItem.updateMany({ where: { creatorId }, data: { creatorId: null } });
   /* `deleteMany` so a row removed by a concurrent job between the read above and
      this write is a no-op, not a P2025 that aborts the caller. */

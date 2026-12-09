@@ -2,7 +2,7 @@ import "../lib/load-env";
 import { fileURLToPath } from "node:url";
 import nodemailer from "nodemailer";
 import { prisma } from "../lib/db";
-import { discardCreatorIfUnreachable } from "../lib/creators/contact";
+import { discardCreatorIfUnreachable, reopenContactSearch } from "../lib/creators/contact";
 import { addressMissing, BOUNCE_SENDER_KEY, failedRecipient } from "../lib/email/bounce-mail";
 import { inviteImageFiles, creatorInviteEmail, inviteLocale } from "../lib/email/creator-invite";
 import { transitionEmailStatus, type EmailVerificationStatus } from "../lib/email/status";
@@ -193,6 +193,10 @@ async function checkBounces() {
       console.log(`${recipient} invalid`);
     }
     for (const creatorId of touchedCreators) {
+      /* Same event as the invite-bounce ingestion, so the same decision: the
+         status still says FOUND for the address that just died, so the site is
+         reopened for the crawl before asking whether anything is left. */
+      await reopenContactSearch(creatorId);
       if (await discardCreatorIfUnreachable(creatorId)) {
         console.log(`creator ${creatorId} removed (no usable contact)`);
       }

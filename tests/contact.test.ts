@@ -105,7 +105,11 @@ describe("discardCreatorIfUnreachable", () => {
     expect(deleteMany).toHaveBeenCalledWith({ where: { id: "c1" } });
   });
 
-  it("drops a creator missing channel icp even with contact", async () => {
+  it("keeps a reachable creator whose profile is not written yet", async () => {
+    /* `channelIcp == null` is the ICP backfill's queue (`PENDING`), not a dead
+       end. Deleting here destroyed a live contact and the row the backfill was
+       about to finish, which is how a batch that ran out of budget lost channels
+       it had already found. */
     findUnique.mockResolvedValue({
       id: "c1",
       createdAt: settled,
@@ -116,8 +120,8 @@ describe("discardCreatorIfUnreachable", () => {
       tiktokUrl: null,
       emails: [],
     });
-    expect(await discardCreatorIfUnreachable("c1")).toBe(true);
-    expect(deleteMany).toHaveBeenCalled();
+    expect(await discardCreatorIfUnreachable("c1")).toBe(false);
+    expect(deleteMany).not.toHaveBeenCalled();
   });
 
   it("keeps a creator whose only entry point is its site", async () => {
@@ -135,7 +139,7 @@ describe("discardCreatorIfUnreachable", () => {
       tiktokUrl: null,
       emails: [],
     });
-    expect(await discardCreatorIfUnreachable("c1", { keepForContactSearch: true })).toBe(false);
+    expect(await discardCreatorIfUnreachable("c1")).toBe(false);
     expect(deleteMany).not.toHaveBeenCalled();
     expect(updateMany).not.toHaveBeenCalled();
   });
@@ -154,26 +158,8 @@ describe("discardCreatorIfUnreachable", () => {
       tiktokUrl: null,
       emails: [],
     });
-    expect(await discardCreatorIfUnreachable("c1", { keepForContactSearch: true })).toBe(false);
+    expect(await discardCreatorIfUnreachable("c1")).toBe(false);
     expect(deleteMany).not.toHaveBeenCalled();
-  });
-
-  it("keeps the strict bar for a caller that rejects on missing contact", async () => {
-    /* Discover and import report "no usable public contact, not kept" to the
-       operator. A site would turn that rejection into a silent keep. */
-    findUnique.mockResolvedValue({
-      id: "c1",
-      createdAt: settled,
-      icpChannels: [],
-      channelIcp: { name: "Audience" },
-      officialWebsiteUrl: "https://ada.test",
-      instagramUrl: null,
-      twitterUrl: null,
-      tiktokUrl: null,
-      emails: [],
-    });
-    expect(await discardCreatorIfUnreachable("c1")).toBe(true);
-    expect(deleteMany).toHaveBeenCalled();
   });
 
   it("still drops a creator with nothing left at all", async () => {
@@ -188,7 +174,7 @@ describe("discardCreatorIfUnreachable", () => {
       tiktokUrl: null,
       emails: [],
     });
-    expect(await discardCreatorIfUnreachable("c1", { keepForContactSearch: true })).toBe(true);
+    expect(await discardCreatorIfUnreachable("c1")).toBe(true);
     expect(deleteMany).toHaveBeenCalled();
   });
 

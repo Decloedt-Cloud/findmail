@@ -111,9 +111,22 @@ function fallbackChannelIcp(channel: ChannelIcpSource): ChannelIcp {
   };
 }
 
-export async function writeChannelIcp(channel: ChannelIcpSource): Promise<ChannelIcp> {
+/**
+ * A profile, and whether the model actually wrote it.
+ *
+ * `generated: false` means the reply was missing, unreadable, or the API key was
+ * absent: the profile is `fallbackChannelIcp`, built from the channel's own
+ * keywords. It is a usable placeholder for a live match, and a fabricated
+ * audience when it is stored in the catalog — the caller decides which.
+ */
+export type ChannelIcpOutcome = {
+  profile: ChannelIcp;
+  generated: boolean;
+};
+
+export async function writeChannelIcpDetailed(channel: ChannelIcpSource): Promise<ChannelIcpOutcome> {
   const apiKey = process.env.DEEPSEEK_API_KEY?.trim();
-  if (!apiKey) return fallbackChannelIcp(channel);
+  if (!apiKey) return { profile: fallbackChannelIcp(channel), generated: false };
   const model = process.env.DEEPSEEK_MODEL?.trim() || "deepseek-chat";
   const url = process.env.DEEPSEEK_API_URL?.trim() || "https://api.deepseek.com/chat/completions";
   const requestBody = JSON.stringify({
@@ -157,7 +170,7 @@ export async function writeChannelIcp(channel: ChannelIcpSource): Promise<Channe
       const content = body.choices?.[0]?.message?.content ?? "";
       const parsed = diagnoseChannelIcp(content);
       if (response.ok) {
-        if (parsed.profile) return parsed.profile;
+        if (parsed.profile) return { profile: parsed.profile, generated: true };
       }
       const retryable = response.ok || response.status === 429 || response.status >= 500;
       if (attempt === 1 && retryable) {
@@ -178,7 +191,7 @@ export async function writeChannelIcp(channel: ChannelIcpSource): Promise<Channe
           ? (parsed.diagnostic ?? diagnostic(content, "unreadable"))
           : { reason: `http-${response.status}`, fields: [], preview: parsed.diagnostic?.preview || "" }),
       });
-      return fallbackChannelIcp(channel);
+      return { profile: fallbackChannelIcp(channel), generated: false };
     } catch (error) {
       if (attempt === 1) {
         logger.warn("channel icp retry", { channelId: channel.id, reason: error instanceof Error ? error.name : "request" });
@@ -187,5 +200,14 @@ export async function writeChannelIcp(channel: ChannelIcpSource): Promise<Channe
       logger.warn("channel icp fallback", { channelId: channel.id, reason: error instanceof Error ? error.name : "request" });
     }
   }
-  return fallbackChannelIcp(channel);
+  return { profile: fallbackChannelIcp(channel), generated: false };
+}
+
+/**
+ * The profile only. Kept for the callers that need something to store on a live
+ * match; a catalog writer that must not invent an audience reads
+ * `writeChannelIcpDetailed` instead and checks `generated`.
+ */
+export async function writeChannelIcp(channel: ChannelIcpSource): Promise<ChannelIcp> {
+  return (await writeChannelIcpDetailed(channel)).profile;
 }

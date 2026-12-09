@@ -41,10 +41,7 @@ describe("markInviteEmailsMissing", () => {
     /* The bounce feed names addresses, not creators: it must not delete a row a
        match run is resolving right now. It also passes the broad bar: the site
        is where the next address comes from. */
-    expect(db.discardCreatorIfUnreachable).toHaveBeenCalledWith("c1", {
-      fromSharedPool: true,
-      keepForContactSearch: true,
-    });
+    expect(db.discardCreatorIfUnreachable).toHaveBeenCalledWith("c1", { fromSharedPool: true });
     expect(result).toEqual({ marked: 2, dropped: 1, matched: 2 });
   });
 
@@ -56,10 +53,7 @@ describe("markInviteEmailsMissing", () => {
     const result = await markInviteEmailsMissing(["gone@brand.test"]);
 
     expect(db.prisma.emailContact.update).not.toHaveBeenCalled();
-    expect(db.discardCreatorIfUnreachable).toHaveBeenCalledWith("c2", {
-      fromSharedPool: true,
-      keepForContactSearch: true,
-    });
+    expect(db.discardCreatorIfUnreachable).toHaveBeenCalledWith("c2", { fromSharedPool: true });
     expect(result).toEqual({ marked: 0, dropped: 1, matched: 1 });
   });
 });

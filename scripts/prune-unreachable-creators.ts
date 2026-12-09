@@ -1,19 +1,15 @@
 import "../lib/load-env";
-import { Prisma } from "@prisma/client";
 import { prisma } from "../lib/db";
-import { hasContactPath, hasPublicContact } from "../lib/creators/contact";
+import { pruneReason } from "../lib/creators/prune";
 
 const BATCH = 100;
 const apply = process.argv.includes("--apply");
-
-function hasChannelIcp(value: unknown) {
-  return value != null && value !== Prisma.DbNull;
-}
 
 async function main() {
   let cursor: string | null = null;
   let scanned = 0;
   let marked = 0;
+  let expired = 0;
   let deleted = 0;
 
   for (;;) {
@@ -21,11 +17,12 @@ async function main() {
       id: string;
       channelName: string;
       youtubeChannelId: string;
-      channelIcp: unknown;
       instagramUrl: string | null;
       twitterUrl: string | null;
       tiktokUrl: string | null;
       officialWebsiteUrl: string | null;
+      emailSearchStatus: string;
+      discoveredAt: Date;
       emails: { id: string }[];
     }> = await prisma.creator.findMany({
       where: cursor ? { id: { gt: cursor } } : undefined,
@@ -35,11 +32,12 @@ async function main() {
         id: true,
         channelName: true,
         youtubeChannelId: true,
-        channelIcp: true,
         instagramUrl: true,
         twitterUrl: true,
         tiktokUrl: true,
         officialWebsiteUrl: true,
+        emailSearchStatus: true,
+        discoveredAt: true,
         emails: {
           where: {
             verificationStatus: { notIn: ["INVALID", "NOT_FOUND"] },
@@ -55,29 +53,23 @@ async function main() {
     for (const creator of rows) {
       scanned += 1;
       cursor = creator.id;
-      const addressReachable = hasPublicContact({
-        instagramUrl: creator.instagramUrl,
-        twitterUrl: creator.twitterUrl,
-        tiktokUrl: creator.tiktokUrl,
-        emailCount: creator.emails.length,
-      });
-      const hasPath = hasContactPath({
+      const reason = pruneReason({
         officialWebsiteUrl: creator.officialWebsiteUrl,
         instagramUrl: creator.instagramUrl,
         twitterUrl: creator.twitterUrl,
         tiktokUrl: creator.tiktokUrl,
         emailCount: creator.emails.length,
+        emailSearchStatus: creator.emailSearchStatus,
+        discoveredAt: creator.discoveredAt,
       });
-      /* Mirrors `discardCreatorIfUnreachable`, so a manual run cannot undo what
-         the worker keeps: an address plus a profile is usable, and no address
-         but a public site is a pending contact rather than a dead end. */
-      if (addressReachable && hasChannelIcp(creator.channelIcp)) continue;
-      if (!addressReachable && hasPath) continue;
+      /* The worker keeps any row with a way to reach the channel; this script only
+         removes what the keep rule cannot defend any more — nothing at all, or a
+         site the crawl read and found empty, past the grace window. */
+      if (!reason) continue;
       marked += 1;
+      if (reason === "site-crawl-exhausted") expired += 1;
       console.log(
-        `${apply ? "delete" : "would-delete"} ${creator.youtubeChannelId} · ${creator.channelName}` +
-          `${hasPath ? "" : " · no contact path"}` +
-          `${hasChannelIcp(creator.channelIcp) ? "" : " · no channel ICP"}`,
+        `${apply ? "delete" : "would-delete"} ${creator.youtubeChannelId} · ${creator.channelName} · ${reason}`,
       );
       if (!apply) continue;
       await prisma.jobItem.updateMany({ where: { creatorId: creator.id }, data: { creatorId: null } });
@@ -88,8 +80,8 @@ async function main() {
 
   console.log(
     apply
-      ? `Done. scanned=${scanned} deleted=${deleted}`
-      : `Dry run. scanned=${scanned} would-delete=${marked}. Re-run with --apply to delete.`,
+      ? `Done. scanned=${scanned} deleted=${deleted} (${expired} site-backed, crawl exhausted)`
+      : `Dry run. scanned=${scanned} would-delete=${marked} (${expired} site-backed, crawl exhausted). Re-run with --apply to delete.`,
   );
 }
 

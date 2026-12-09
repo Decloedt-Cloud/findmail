@@ -1,0 +1,13 @@
+-- The ICP backfill had no way to tell a channel it could not describe from one
+-- it had never reached: both were channelIcp NULL. When DeepSeek did not answer,
+-- `writeChannelIcp` returned a profile assembled from the channel's own
+-- keywords, so the row left the queue carrying an audience nobody wrote — and a
+-- stored channelIcp is half of what makes a channel proposable.
+--
+-- `channelIcpHeldAt` records the attempt instead. The backfill writes no profile
+-- for such a row, and skips it for a retry window, so an outage does not spend
+-- every run's budget on the same channels and starve the ones it can describe.
+--
+-- Its own column rather than `backfillHeldAt`: the language backfill settles a
+-- different fact, and must not inherit an ICP outage.
+ALTER TABLE "Creator" ADD COLUMN IF NOT EXISTS "channelIcpHeldAt" TIMESTAMP(3);

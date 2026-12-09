@@ -1,3 +1,4 @@
+import { Prisma } from "@prisma/client";
 import "../lib/load-env";
 import { USABLE_CONTACT, hasPublicContact } from "../lib/creators/contact";
 import { prisma } from "../lib/db";
@@ -45,6 +46,38 @@ function discoveryService() {
   });
 }
 
+/**
+ * What the queue is drawn from, printed when it comes back empty.
+ *
+ * "0 creator(s) without a usable public contact" is a true sentence that answers
+ * nothing: an empty catalog, a catalog where everything is contactable, and a
+ * query that cannot see the rows all print the same line. The split says which
+ * one happened, and the third count is the decisive one — a channel with no
+ * address but a website is exactly what this script exists to crawl.
+ */
+async function describeCatalog() {
+  const noSite: Prisma.CreatorWhereInput = {
+    OR: [{ officialWebsiteUrl: null }, { officialWebsiteUrl: "" }],
+  };
+  const [visible, withContact, siteOnly, nothing] = await Promise.all([
+    prisma.creator.count({ where: { hidden: false } }),
+    prisma.creator.count({ where: { hidden: false, AND: [USABLE_CONTACT] } }),
+    prisma.creator.count({
+      where: { hidden: false, AND: [{ NOT: USABLE_CONTACT }, { NOT: noSite }] },
+    }),
+    prisma.creator.count({
+      where: { hidden: false, AND: [{ NOT: USABLE_CONTACT }, noSite] },
+    }),
+  ]);
+  console.log(`  visible channels: ${visible}`);
+  console.log(`  with a usable contact: ${withContact}`);
+  console.log(`  no contact, but a website to crawl: ${siteOnly}`);
+  console.log(`  no contact and no website: ${nothing}`);
+  if (siteOnly > 0) {
+    console.log("  the site-backed ones should be in the queue above: the filter is the bug, not the catalog.");
+  }
+}
+
 async function main() {
   const limit = takeLimit();
   const preview = dryRun();
@@ -70,7 +103,10 @@ async function main() {
       (limit ? ` (limit ${limit})` : "") +
       (preview ? " · dry-run" : ""),
   );
-  if (creators.length === 0) return;
+  if (creators.length === 0) {
+    await describeCatalog();
+    return;
+  }
 
   if (preview) {
     for (const creator of creators) {
