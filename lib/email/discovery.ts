@@ -47,6 +47,12 @@ export type WebsiteDiscovery = {
    * wait for a resolution instead of reading `null` as a verdict.
    */
   resolvedWebsiteUrl: string | null;
+  /**
+   * The chosen site is a page *about* the channel on someone else's host — a
+   * venue's event page, an affiliate article. Addresses found there belong to
+   * that host, so they must never be promoted, whatever their domain says.
+   */
+  thirdPartyPage: boolean;
 };
 
 /** Everything one public crawl of a channel leaves behind. */
@@ -93,6 +99,7 @@ export class EmailDiscoveryService {
       crawlable: chosen.crawlable,
       /* Filled in by `discover` once the crawl reports where it landed. */
       resolvedWebsiteUrl: null,
+      thirdPartyPage: false,
     };
   }
 
@@ -209,6 +216,7 @@ export class EmailDiscoveryService {
     if (thirdPartyPage) {
       notes.push("Chosen site is a page about the channel on someone else's host; its addresses were downgraded");
     }
+    website.thirdPartyPage = thirdPartyPage;
 
     /* Never ask the licensed provider about a pointer: `bit.ly` is not a company
        whose employees we are looking for. A shortener that never landed has no

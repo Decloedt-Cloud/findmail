@@ -2,6 +2,7 @@ import "../lib/load-env";
 import { prisma } from "../lib/db";
 import { fetchPublicPage, fetchPublicText } from "../lib/email/crawl";
 import { EmailDiscoveryService } from "../lib/email/discovery";
+import { claimsFreeMailAsOwnDomain, verdictFromResolvedSite } from "../lib/email/reconcile";
 import { isFreeMailHost, isShortenerHost } from "../lib/email/website";
 import { hunterProviderFromEnv } from "../lib/email/providers";
 
@@ -73,10 +74,16 @@ async function repairFreeMailFlags(preview: boolean, limit: number): Promise<num
       id: true,
       normalizedEmail: true,
       confidenceStatus: true,
+      isOnOfficialDomain: true,
       creator: { select: { youtubeChannelId: true, channelName: true, officialWebsiteUrl: true } },
     },
   });
-  const wrong = rows.filter((row) => isFreeMailHost(row.normalizedEmail.split("@")[1] ?? ""));
+  const wrong = rows.filter((row) =>
+    claimsFreeMailAsOwnDomain({
+      normalizedEmail: row.normalizedEmail,
+      isOnOfficialDomain: row.isOnOfficialDomain,
+    }),
+  );
   const targets = wrong.slice(0, limit > 0 ? limit : undefined);
 
   console.log(`\n${wrong.length} contact(s) claim a mail provider as their official domain`);
@@ -202,36 +209,36 @@ async function main() {
         continue;
       }
 
-      const fresh = new Map(outcome.emails.map((email) => [email.normalizedEmail, email]));
+      /**
+       * Decided from the **stored** contacts and where the site resolved, not
+       * from the addresses this crawl happened to re-find. Driving it off the
+       * fresh list left six legitimate contacts demoted while the log claimed
+       * they "already matched" — the crawl simply had not reproduced them.
+       */
       let wrote = 0;
       for (const stored of row.emails) {
         if (!RECONCILABLE.includes(stored.verificationStatus)) continue;
-        const found = fresh.get(stored.normalizedEmail);
-        if (!found) continue;
-        /* A downgrade is as meaningful as an upgrade: an address that came back
-           from a venue page must stop claiming its host. Only a change is
-           written, so a second run is silent. */
-        if (
-          found.confidenceStatus === stored.confidenceStatus &&
-          found.verificationStatus === stored.verificationStatus
-        ) {
-          continue;
-        }
+        const verdict = verdictFromResolvedSite({
+          normalizedEmail: stored.normalizedEmail,
+          resolvedWebsiteUrl: outcome.website.resolvedWebsiteUrl,
+          thirdPartyPage: outcome.website.thirdPartyPage,
+        });
+        /* `null` is "no promotion justified". Never a demotion: the only
+           deterministic demotion is the free-mail pass above. */
+        if (!verdict) continue;
+        if (stored.confidenceStatus === verdict.confidenceStatus) continue;
         await prisma.emailContact.update({
           where: { id: stored.id },
           data: {
-            confidenceStatus: found.confidenceStatus,
-            isOnOfficialDomain: found.isOnOfficialDomain,
-            verificationStatus: found.verificationStatus,
-            sourceUrl: found.sourceUrl ?? undefined,
+            confidenceStatus: verdict.confidenceStatus,
+            isOnOfficialDomain: verdict.isOnOfficialDomain,
           },
         });
         upgraded += 1;
         wrote += 1;
         if (logEach) {
           console.log(
-            `  ${stored.normalizedEmail}: ${stored.confidenceStatus} → ${found.confidenceStatus}` +
-              (found.sourceUrl ? ` · ${found.sourceUrl.slice(0, 90)}` : ""),
+            `  ${stored.normalizedEmail}: ${stored.confidenceStatus} → ${verdict.confidenceStatus} · ${outcome.website.resolvedWebsiteUrl}`,
           );
         }
       }
@@ -239,7 +246,10 @@ async function main() {
       if (wrote === 0) {
         unchanged += 1;
         if (logEach) {
-          console.log(`unchanged ${row.youtubeChannelId} · ${row.channelName} (already matches where the link lands)`);
+          console.log(
+            `unchanged ${row.youtubeChannelId} · ${row.channelName}` +
+              ` (site ${outcome.website.resolvedWebsiteUrl}; no stored contact qualifies for promotion)`,
+          );
         }
       } else if (logEach) {
         console.log(`reconciled ${row.youtubeChannelId} · ${row.channelName} · ${wrote} contact(s)`);
