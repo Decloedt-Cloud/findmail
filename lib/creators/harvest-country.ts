@@ -105,8 +105,18 @@ export async function resolveHarvestCountry(
      measured slice it accepted a Brazilian channel ("1Soalheiro") and a Canadian
      one ("La Presse") as French creators, because their titles happened to read
      as French. A declaration that names another country outranks a title guess:
-     language only stands in for an About tab that is empty or unreadable. */
-  if (!(channel.country ?? "").trim()) {
+     language only stands in for an About tab that is empty or unreadable.
+
+     The same holds for a place the texts state. A second measured case — declared
+     country empty, uploads reading as French, texts naming Switzerland
+     (`Olivier Clovis`, inferred `["CH"]`) — was accepted as French by the title
+     guess while the channel itself said Switzerland. `readContentCountries` needs
+     two mentions before it calls a place, so a country it returns is a statement
+     the channel keeps making, not a passing word. A market asked as `FR` means
+     France: a channel that places itself elsewhere is not that market, and
+     language must not overrule it. Language answers "no country stated at all",
+     never "a country stated, but not ours". */
+  if (!(channel.country ?? "").trim() && read.countries.length === 0) {
     const language = languageOf(texts, marketSearchLanguages(country));
     if (language) {
       return { ok: true, evidence: "language", declared: channel.country, inferred: read.countries, language };

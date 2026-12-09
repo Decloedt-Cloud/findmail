@@ -165,6 +165,31 @@ describe("harvest country", () => {
       expect(french).toMatchObject({ ok: true, evidence: "language", language: "fr" });
     });
 
+    it("does not override a stated place with the titles' language", async () => {
+      /* Measured in an FR slice: `Olivier Clovis` — declared country empty, texts
+         naming Switzerland, uploads reading as French. The title guess accepted it
+         as French while the channel itself said CH. `readContentCountries` needs
+         two mentions, so a country it returns is a statement, not a passing word. */
+      const verdict = await resolveHarvestCountry(
+        { listUploads: async () => frenchTitles },
+        channel({ country: null, description: "Coach business, basé en Suisse depuis 2019." }),
+        "FR",
+      );
+      expect(verdict.ok).toBe(false);
+      expect(verdict.evidence).toBe("none");
+      expect(verdict.inferred).toContain("CH");
+    });
+
+    it("still accepts when the texts state the market alongside another place", async () => {
+      /* The place must be silent for language to decide — not merely accompanied. */
+      const verdict = await resolveHarvestCountry(
+        { listUploads: async () => frenchTitles },
+        channel({ country: null, description: "J'accompagne les entrepreneurs depuis Genève et Paris." }),
+        "FR",
+      );
+      expect(verdict).toMatchObject({ ok: true, evidence: "content" });
+    });
+
     it("keeps the place as the stronger evidence when the texts state one", async () => {
       const verdict = await resolveHarvestCountry(
         { listUploads: async () => frenchTitles },

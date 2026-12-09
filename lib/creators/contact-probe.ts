@@ -58,9 +58,13 @@ export function hasUsableContact(
 }
 
 /**
- * Crawl one channel and hand back everything the crawl found. A channel with no
- * description and no site still gets a chance: `discover` reads the channel
- * URL's own pages.
+ * Crawl one channel and hand back everything the crawl found.
+ *
+ * The crawl follows what the description publishes: its official website and any
+ * link hub (`linktr.ee` and friends). A channel whose description carries no link
+ * has no page to read — the description is then the only evidence, and a creator
+ * who writes a sentence without a URL is unreachable by this path whatever the
+ * crawler does. `notes` says which step stopped.
  */
 export async function probeContact(input: {
   description: string | null;
