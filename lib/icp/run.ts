@@ -761,14 +761,17 @@ async function pruneUnusableMatches(brandIcpId: string) {
           instagramUrl: true,
           twitterUrl: true,
           tiktokUrl: true,
-          emails: {
-            where: {
-              emailAddress: { not: "" },
-              verificationStatus: { notIn: ["INVALID", "NOT_FOUND"] },
-            },
-            select: { id: true },
-            take: 1,
+        emails: {
+          where: {
+            emailAddress: { not: "" },
+            verificationStatus: { notIn: ["INVALID", "NOT_FOUND"] },
+            /* Somebody else's inbox does not count as a contact, so the crawl
+               still runs and may find the creator's own address. */
+            isThirdParty: false,
           },
+          select: { id: true },
+          take: 1,
+        },
         },
       },
     },

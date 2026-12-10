@@ -627,6 +627,11 @@ async function discoverContactIfMissing(creatorId: string) {
         where: {
           emailAddress: { not: "" },
           verificationStatus: { notIn: ["INVALID", "NOT_FOUND"] },
+          /* An address that belongs to the page it was read on is not a contact,
+             so the crawl still runs and may find the creator's own. Counting it
+             here left a channel "already reachable" on a platform's inbox and
+             never looking for a real address. */
+          isThirdParty: false,
         },
         select: { id: true },
         take: 1,
