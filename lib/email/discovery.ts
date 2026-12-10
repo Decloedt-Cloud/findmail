@@ -1,7 +1,7 @@
 import { extractEmailsFromHtml, extractEmailsFromText, pageTitle } from "@/lib/email/extract";
 import { isSameSite } from "@/lib/email/normalize";
 import { statusAfterSyntaxCheck, type EmailVerificationStatus } from "@/lib/email/status";
-import { candidateContactUrls, chooseOfficialWebsite, domainFromWebsite, extractUrls, isShortenerHost } from "@/lib/email/website";
+import { candidateContactUrls, chooseOfficialWebsite, classifyUrl, domainFromWebsite, extractUrls, isShortenerHost } from "@/lib/email/website";
 import { isThirdPartyPage, pathNamesCreator } from "@/lib/email/ownership";
 import { mergeSocialProfiles, socialProfilesFromText, type SocialProfiles } from "@/lib/youtube/contacts";
 import { pathAllowedByRobots, parseRobots, type RobotRules } from "@/lib/robots";
@@ -48,9 +48,12 @@ export type WebsiteDiscovery = {
    */
   resolvedWebsiteUrl: string | null;
   /**
-   * The chosen site is a page *about* the channel on someone else's host — a
-   * venue's event page, an affiliate article. Addresses found there belong to
-   * that host, so they must never be promoted, whatever their domain says.
+   * The page the crawl read belongs to somebody else. Two ways that happens: a
+   * shortener lands on a platform (a payment page, a shared document, a shop),
+   * or the chosen site is an inner page *about* the channel on another host (a
+   * venue's event page, an affiliate article). Either way the addresses found
+   * there belong to that host, so they are never promoted, whatever their
+   * domain says.
    */
   thirdPartyPage: boolean;
 };
@@ -118,10 +121,29 @@ export class EmailDiscoveryService {
     links?: string[];
     /** Read only to judge whether the chosen site is really the creator's. */
     channelName?: string | null;
+    /**
+     * Crawl this URL instead of the site the metadata points at.
+     *
+     * A caller that already *stored* a URL is asking a question about that URL
+     * — "where does this shortener land?" — not about whichever link the
+     * description happens to name today. Without this, a description naming a
+     * different site sends the crawl there and the answer is about the wrong
+     * page: the reconciliation script read eight channels' descriptions, landed
+     * on the same unrelated site, and would have judged their contacts against
+     * it. The metadata is still read for addresses; only the site is forced.
+     */
+    forceWebsite?: string | null;
   }): Promise<EmailDiscoveryOutcome> {
     const notes: string[] = [];
     const metadata = metadataText(input.description, input.links);
     const website = this.websiteFromMetadata(metadata, input.existingWebsite);
+    if (input.forceWebsite) {
+      website.officialWebsiteUrl = input.forceWebsite;
+      website.websiteStatus = "FOUND";
+      website.websiteEvidence = "forced by caller";
+      website.crawlable = true;
+      website.resolvedWebsiteUrl = null;
+    }
     const emails: EmailCandidate[] = [];
     let socials = socialProfilesFromText(metadata);
 
@@ -182,13 +204,24 @@ export class EmailDiscoveryService {
       }
     }
 
+    /* A pointer can land on somebody else's product: a payment page, a shared
+       document, a marketplace shop, a social profile. That host is theirs, so
+       its addresses are theirs and it must never be offered to a licensed
+       provider — a measured run asked about `paypal.com` and `docs.google.com`
+       on behalf of two creators, and any address on those pages would have been
+       stored as the creator's own. */
+    const landedOnForeignHost = landed !== null && classifyUrl(landed) !== "website";
+    if (landedOnForeignHost) {
+      notes.push("The link lands on a platform or a document, not on the creator's own site");
+    }
+
     /* Is the chosen site a page about the creator on someone else's host?
        Asked only when the URL is an inner page that already names them — a root
        or an ordinary subpage costs no extra request. Deciding needs the host's
        own brand, which lives at its root; `scanSite` fetches the chosen URL, not
        the root, so this is the one request the judgement costs. */
     const aboutCreator =
-      website.crawlable && effectiveSite
+      !landedOnForeignHost && website.crawlable && effectiveSite
         ? pathNamesCreator({ channelName: input.channelName, websiteUrl: effectiveSite })
         : false;
     let rootTitle: string | null = null;
@@ -206,22 +239,30 @@ export class EmailDiscoveryService {
     }
 
     const thirdPartyPage =
-      aboutCreator && effectiveSite
+      landedOnForeignHost ||
+      (aboutCreator && effectiveSite
         ? isThirdPartyPage({
             channelName: input.channelName,
             websiteUrl: effectiveSite,
             rootTitle,
           })
-        : false;
-    if (thirdPartyPage) {
+        : false);
+    if (thirdPartyPage && !landedOnForeignHost) {
       notes.push("Chosen site is a page about the channel on someone else's host; its addresses were downgraded");
     }
     website.thirdPartyPage = thirdPartyPage;
 
     /* Never ask the licensed provider about a pointer: `bit.ly` is not a company
        whose employees we are looking for. A shortener that never landed has no
-       domain to ask about at all. */
-    if (website.crawlable && effectiveSite && !(shortener && !landed) && this.options.licensedLookup) {
+       domain to ask about at all, and a page that belongs to somebody else has
+       that somebody's domain in it. */
+    if (
+      website.crawlable &&
+      effectiveSite &&
+      !(shortener && !landed) &&
+      !thirdPartyPage &&
+      this.options.licensedLookup
+    ) {
       try {
         const domain = domainFromWebsite(effectiveSite);
         const licensed = await this.options.licensedLookup(domain);

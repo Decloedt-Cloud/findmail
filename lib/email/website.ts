@@ -85,6 +85,12 @@ export const PLATFORM_HOSTS = [
      the creator's space lives there, the inbox on that host is the platform's. */
   "udemy.com", "skillshare.com", "teachable.com", "skool.com", "fiverr.com", "upwork.com",
   "paypal.me", "paypal.com", "lydia-app.com", "leetchi.com", "gofundme.com",
+  /* Documents and forms the creator wrote but published on somebody else's host:
+     a Google Doc of commission rules, an order form, a shared folder. The text
+     may well contain their address, but the host belongs to Google, so it is
+     never the creator's site and never a domain to offer a licensed provider.
+     Measured: two short links in one reconciliation run landed here. */
+  "docs.google.com", "drive.google.com", "forms.gle", "dropbox.com",
   /* Catalogues that hold a page *about* the creator rather than belonging to
      them: a film profile, a book profile. */
   "imdb.com", "goodreads.com",

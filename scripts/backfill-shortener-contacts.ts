@@ -197,7 +197,12 @@ async function main() {
         channelUrl: row.channelUrl,
         existingWebsite: row.officialWebsiteUrl,
         channelName: row.channelName,
+        /* Ask about the link we stored, not the one the description names
+           today — the whole point is where *this* pointer lands. */
+        forceWebsite: row.officialWebsiteUrl,
       });
+
+      const trail = `${row.officialWebsiteUrl} → ${outcome.website.resolvedWebsiteUrl}`;
 
       /**
        * A shortener that never resolved is an absence of evidence, not a
@@ -207,8 +212,10 @@ async function main() {
        */
       if (outcome.website.resolvedWebsiteUrl === null) {
         skipped += 1;
-        if (logEach) {
-          console.log(`skipped ${row.youtubeChannelId} · ${row.channelName} (site never reached; nothing overwritten)`);
+        if (logEach || preview) {
+          console.log(
+            `skipped ${row.youtubeChannelId} · ${row.channelName} (${trail}; nothing overwritten)`,
+          );
         }
         continue;
       }
@@ -255,12 +262,12 @@ async function main() {
         if (logEach || preview) {
           console.log(
             `${preview ? "would-leave" : "unchanged"} ${row.youtubeChannelId} · ${row.channelName}` +
-              ` (site ${outcome.website.resolvedWebsiteUrl}; no stored contact qualifies for promotion)`,
+              ` (${trail}; no stored contact qualifies for promotion)`,
           );
         }
       } else if (logEach || preview) {
         console.log(
-          `${preview ? "would-reconcile" : "reconciled"} ${row.youtubeChannelId} · ${row.channelName} · ${wrote} contact(s)`,
+          `${preview ? "would-reconcile" : "reconciled"} ${row.youtubeChannelId} · ${row.channelName} · ${wrote} contact(s) · ${trail}`,
         );
       }
     } catch (error) {

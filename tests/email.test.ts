@@ -462,6 +462,42 @@ describe("a shortened link is a pointer, not a site", () => {
     expect(domains).toEqual(["ma-boutique.fr"]);
   });
 
+  /* Measured: a reconciliation run landed on `paypal.com` and `docs.google.com`
+     and would have queried the licensed provider about those hosts. Any address
+     on such a page belongs to the platform, not to the channel. */
+  it("treats a landing on a payment page as somebody else's site", async () => {
+    const domains: string[] = [];
+    const service = new EmailDiscoveryService({
+      maxPages: 1,
+      fetchPage: async (url) => ({
+        ok: true,
+        url: url.startsWith("https://bit.ly/") ? "https://www.paypal.com/donate/?hosted_button_id=X" : url,
+        status: 200,
+        body: "<a href='mailto:service@paypal.com'>Support</a>",
+      }),
+      fetchText: async (url) => ({ ok: true, url, status: 404, body: "" }),
+      licensedLookup: async (domain) => {
+        domains.push(domain);
+        return [];
+      },
+    });
+    const outcome = await service.discover({
+      description: "Soutenir la chaîne.",
+      channelUrl: "https://www.youtube.com/channel/UC_pay",
+      links: ["https://bit.ly/3paypal"],
+      channelName: "Raising Cades",
+    });
+
+    expect(outcome.website.resolvedWebsiteUrl).toBe("https://www.paypal.com/donate/?hosted_button_id=X");
+    expect(outcome.website.thirdPartyPage).toBe(true);
+    /* The platform's inbox is not the creator's contact: downgraded, not dropped. */
+    const support = outcome.emails.find((email) => email.normalizedEmail === "service@paypal.com");
+    expect(support?.confidenceStatus).toBe("LOW");
+    expect(support?.isOnOfficialDomain).toBe(false);
+    /* And the platform's host is never handed to the licensed provider. */
+    expect(domains).toEqual([]);
+  });
+
   it("never asks the licensed provider about a shortener that does not resolve", async () => {
     const domains: string[] = [];
     const service = new EmailDiscoveryService({
@@ -515,6 +551,39 @@ describe("a shortened link is a pointer, not a site", () => {
       links: ["https://bit.ly/3unreachable"],
     });
     expect(blind.website.resolvedWebsiteUrl).toBeNull();
+  });
+
+  /* Measured: a reconciliation run on the eight channels whose descriptions
+     named another site crawled that site instead of the stored pointer, so all
+     eight "landed" on `jonathanmacdonald.com/?page_id=5` and their contacts were
+     judged against a page that had nothing to do with them. */
+  it("crawls the URL the caller stored, not the one the description names", async () => {
+    const fetched: string[] = [];
+    const service = new EmailDiscoveryService({
+      maxPages: 1,
+      fetchPage: async (url) => {
+        fetched.push(url);
+        return {
+          ok: true,
+          url: url.startsWith("https://bit.ly/") ? "https://ma-boutique.fr/" : url,
+          status: 200,
+          body: "<html><body>contact@ma-boutique.fr</body></html>",
+        };
+      },
+      fetchText: async (url) => ({ ok: true, url, status: 404, body: "" }),
+    });
+
+    const outcome = await service.discover({
+      description: "Aussi sur https://autre-site.example/page",
+      channelUrl: "https://www.youtube.com/channel/UC_forced",
+      links: ["https://bit.ly/3stored"],
+      forceWebsite: "https://bit.ly/3stored",
+    });
+
+    expect(fetched).toContain("https://bit.ly/3stored");
+    expect(fetched.some((url) => url.includes("autre-site.example"))).toBe(false);
+    expect(outcome.website.officialWebsiteUrl).toBe("https://bit.ly/3stored");
+    expect(outcome.website.resolvedWebsiteUrl).toBe("https://ma-boutique.fr/");
   });
 });
 
