@@ -184,11 +184,22 @@ async function main() {
   }
 
   const discovery = discoveryService(!preview);
-  let upgraded = 0;
-  let unchanged = 0;
-  let skipped = 0;
-  let failed = 0;
 
+  /* Read every row first, write afterwards.
+     Two passes so a landing that *many distinct links* share can be recognised
+     before anything is written from it: eight unrelated short links pointing at
+     one page means the crawl is not distinguishing them, and a per-creator
+     verdict taken from that page is not evidence about any of them. */
+  type Attempt = {
+    row: (typeof targets)[number];
+    landing: string | null;
+    chain: string[];
+    thirdParty: boolean;
+    promotions: { id: string; email: string; from: string; to: "HIGH"; isOnOfficialDomain: boolean }[];
+    error: string | null;
+  };
+
+  const attempts: Attempt[] = [];
   for (let index = 0; index < targets.length; index += 1) {
     const row = targets[index]!;
     try {
@@ -202,31 +213,7 @@ async function main() {
         forceWebsite: row.officialWebsiteUrl,
       });
 
-      const trail = `${row.officialWebsiteUrl} → ${outcome.website.resolvedWebsiteUrl}`;
-
-      /**
-       * A shortener that never resolved is an absence of evidence, not a
-       * verdict. Writing here would compare a real contact to `bit.ly` and
-       * overwrite a correct `HIGH` with `LOW` — which is exactly what a run did
-       * to six legitimate contacts before this guard existed.
-       */
-      if (outcome.website.resolvedWebsiteUrl === null) {
-        skipped += 1;
-        if (logEach || preview) {
-          console.log(
-            `skipped ${row.youtubeChannelId} · ${row.channelName} (${trail}; nothing overwritten)`,
-          );
-        }
-        continue;
-      }
-
-      /**
-       * Decided from the **stored** contacts and where the site resolved, not
-       * from the addresses this crawl happened to re-find. Driving it off the
-       * fresh list left six legitimate contacts demoted while the log claimed
-       * they "already matched" — the crawl simply had not reproduced them.
-       */
-      let wrote = 0;
+      const promotions: Attempt["promotions"] = [];
       for (const stored of row.emails) {
         if (!RECONCILABLE.includes(stored.verificationStatus)) continue;
         const verdict = verdictFromResolvedSite({
@@ -238,50 +225,150 @@ async function main() {
            deterministic demotion is the free-mail pass above. */
         if (!verdict) continue;
         if (stored.confidenceStatus === verdict.confidenceStatus) continue;
-        if (!preview) {
-          await prisma.emailContact.update({
-            where: { id: stored.id },
-            data: {
-              confidenceStatus: verdict.confidenceStatus,
-              isOnOfficialDomain: verdict.isOnOfficialDomain,
-            },
-          });
-        }
-        upgraded += 1;
-        wrote += 1;
-        if (logEach || preview) {
-          console.log(
-            `  ${preview ? "would-write" : "wrote"} ${stored.normalizedEmail}: ` +
-              `${stored.confidenceStatus} → ${verdict.confidenceStatus} · ${outcome.website.resolvedWebsiteUrl}`,
-          );
-        }
+        promotions.push({
+          id: stored.id,
+          email: stored.normalizedEmail,
+          from: stored.confidenceStatus,
+          to: verdict.confidenceStatus,
+          isOnOfficialDomain: verdict.isOnOfficialDomain,
+        });
       }
 
-      if (wrote === 0) {
-        unchanged += 1;
-        if (logEach || preview) {
-          console.log(
-            `${preview ? "would-leave" : "unchanged"} ${row.youtubeChannelId} · ${row.channelName}` +
-              ` (${trail}; no stored contact qualifies for promotion)`,
-          );
-        }
-      } else if (logEach || preview) {
-        console.log(
-          `${preview ? "would-reconcile" : "reconciled"} ${row.youtubeChannelId} · ${row.channelName} · ${wrote} contact(s) · ${trail}`,
-        );
-      }
+      attempts.push({
+        row,
+        landing: outcome.website.resolvedWebsiteUrl,
+        chain: outcome.website.resolvedChain,
+        thirdParty: outcome.website.thirdPartyPage,
+        promotions,
+        error: null,
+      });
     } catch (error) {
-      failed += 1;
-      console.error(
-        `failed ${row.youtubeChannelId} · ${row.channelName}: ` +
-          (error instanceof Error ? error.message.slice(0, 300) : "unknown"),
-      );
+      attempts.push({
+        row,
+        landing: null,
+        chain: [],
+        thirdParty: false,
+        promotions: [],
+        error: error instanceof Error ? error.message.slice(0, 300) : "unknown",
+      });
     }
 
     if ((index + 1) % 10 === 0 || index + 1 === targets.length) {
+      console.log(`crawled ${index + 1}/${targets.length}`);
+    }
+  }
+
+  /* How many distinct links point at the same host. One or two is a creator who
+     publishes several links to their own site; a crowd is the signature of
+     something in front of the network answering for all of them. */
+  const CLUSTER_LIMIT = 3;
+  const linksByHost = new Map<string, Set<string>>();
+  for (const attempt of attempts) {
+    if (!attempt.landing) continue;
+    let host = "";
+    try {
+      host = new URL(attempt.landing).hostname.replace(/^www\./, "");
+    } catch {
+      continue;
+    }
+    const links = linksByHost.get(host) ?? new Set<string>();
+    links.add(attempt.row.officialWebsiteUrl ?? "");
+    linksByHost.set(host, links);
+  }
+  const crowded = new Set<string>();
+  for (const [host, links] of linksByHost) {
+    if (links.size >= CLUSTER_LIMIT) crowded.add(host);
+  }
+  if (crowded.size > 0) {
+    for (const host of crowded) {
       console.log(
-        `progress ${index + 1}/${targets.length} (` +
-          `${preview ? "would write" : "written"} ${upgraded}, unchanged ${unchanged}, skipped ${skipped}, failed ${failed})`,
+        `\nwarning: ${linksByHost.get(host)?.size} different stored links landed on ${host}.` +
+          `\n  The crawl cannot tell them apart, so none of them is treated as this creator's site.` +
+          `\n  Diagnose with: npm run probe:site -- <link>`,
+      );
+    }
+    console.log("");
+  }
+
+  let upgraded = 0;
+  let unchanged = 0;
+  let skipped = 0;
+  let failed = 0;
+  let held = 0;
+
+  for (const attempt of attempts) {
+    const { row } = attempt;
+    if (attempt.error) {
+      failed += 1;
+      console.error(`failed ${row.youtubeChannelId} · ${row.channelName}: ${attempt.error}`);
+      continue;
+    }
+
+    /* The published link, then every redirect it took, ending at the page that
+       answered. One line that shows who sent the request where. */
+    const trail =
+      attempt.chain.length > 1
+        ? attempt.chain.join(" → ")
+        : `${row.officialWebsiteUrl} → ${attempt.landing ?? "null"}`;
+
+    /**
+     * A shortener that never resolved is an absence of evidence, not a verdict.
+     * Writing here would compare a real contact to `bit.ly` and overwrite a
+     * correct `HIGH` with `LOW` — which is exactly what a run did to six
+     * legitimate contacts before this guard existed.
+     */
+    if (attempt.landing === null) {
+      skipped += 1;
+      if (logEach || preview) {
+        console.log(`skipped ${row.youtubeChannelId} · ${row.channelName} (${trail}; nothing overwritten)`);
+      }
+      continue;
+    }
+
+    let host = "";
+    try {
+      host = new URL(attempt.landing).hostname.replace(/^www\./, "");
+    } catch {
+      host = "";
+    }
+    if (host && crowded.has(host)) {
+      held += 1;
+      console.log(
+        `held ${row.youtubeChannelId} · ${row.channelName} (${trail}; a page ${linksByHost.get(host)?.size} links share is not evidence about this one)`,
+      );
+      continue;
+    }
+
+    /* Written only now, from the verdicts the crawl produced. */
+    for (const promotion of attempt.promotions) {
+      if (!preview) {
+        await prisma.emailContact.update({
+          where: { id: promotion.id },
+          data: {
+            confidenceStatus: promotion.to,
+            isOnOfficialDomain: promotion.isOnOfficialDomain,
+          },
+        });
+      }
+      upgraded += 1;
+      if (logEach || preview) {
+        console.log(
+          `  ${preview ? "would-write" : "wrote"} ${promotion.email}: ${promotion.from} → ${promotion.to} · ${attempt.landing}`,
+        );
+      }
+    }
+
+    if (attempt.promotions.length === 0) {
+      unchanged += 1;
+      if (logEach || preview) {
+        console.log(
+          `${preview ? "would-leave" : "unchanged"} ${row.youtubeChannelId} · ${row.channelName}` +
+            ` (${trail}; no stored contact qualifies for promotion)`,
+        );
+      }
+    } else if (logEach || preview) {
+      console.log(
+        `${preview ? "would-reconcile" : "reconciled"} ${row.youtubeChannelId} · ${row.channelName} · ${attempt.promotions.length} contact(s) · ${trail}`,
       );
     }
   }
@@ -289,9 +376,11 @@ async function main() {
   console.log(
     preview
       ? `dry run done: ${upgraded} contact(s) would be promoted, ${unchanged} row(s) would stay as they are, ` +
-          `${skipped} skipped (site never reached — nothing would be overwritten), ${failed} failed. Nothing was saved.`
+          `${skipped} skipped (site never reached — nothing would be overwritten), ` +
+          `${held} held (landing shared by several links), ${failed} failed. Nothing was saved.`
       : `done: ${upgraded} contact(s) reconciled, ${unchanged} row(s) unchanged, ` +
-          `${skipped} skipped (site never reached — nothing overwritten), ${failed} failed`,
+          `${skipped} skipped (site never reached — nothing overwritten), ` +
+          `${held} held (landing shared by several links), ${failed} failed`,
   );
 }
 

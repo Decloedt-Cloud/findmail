@@ -112,6 +112,16 @@ export type SafeResponse = {
   status: number;
   contentType: string;
   body: string;
+  /**
+   * Every URL requested, in order, ending with the one that answered.
+   *
+   * A short link hides its destination behind redirects, and "where it landed"
+   * is the whole question when deciding whether an address belongs to the
+   * creator. Without the chain, a surprising landing is indistinguishable from
+   * a broken crawl — a reconciliation run showed eight unrelated links landing
+   * on one page and there was no way to tell who sent them there.
+   */
+  hops: string[];
 };
 
 const ALLOWED_TYPES = ["text/html", "text/plain", "application/xhtml+xml"];
@@ -128,8 +138,10 @@ export async function safeFetch(
 ): Promise<SafeResponse> {
   const maxRedirects = options.maxRedirects ?? 3;
   let current = assertPublicHttpUrl(rawUrl).toString();
+  const hops: string[] = [];
 
   for (let hop = 0; hop <= maxRedirects; hop += 1) {
+    hops.push(current);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), options.timeoutMs);
     try {
@@ -161,7 +173,7 @@ export async function safeFetch(
 
       const reader = response.body?.getReader();
       if (!reader) {
-        return { url: current, status: response.status, contentType, body: "" };
+        return { url: current, status: response.status, contentType, body: "", hops };
       }
       const chunks: Uint8Array[] = [];
       let received = 0;
@@ -176,7 +188,7 @@ export async function safeFetch(
         chunks.push(next.value);
       }
       const body = new TextDecoder("utf-8", { fatal: false }).decode(Buffer.concat(chunks));
-      return { url: current, status: response.status, contentType, body };
+      return { url: current, status: response.status, contentType, body, hops };
     } finally {
       clearTimeout(timer);
     }

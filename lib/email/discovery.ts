@@ -1,13 +1,13 @@
 import { extractEmailsFromHtml, extractEmailsFromText, pageTitle } from "@/lib/email/extract";
 import { isSameSite } from "@/lib/email/normalize";
 import { statusAfterSyntaxCheck, type EmailVerificationStatus } from "@/lib/email/status";
-import { candidateContactUrls, chooseOfficialWebsite, classifyUrl, domainFromWebsite, extractUrls, isShortenerHost } from "@/lib/email/website";
+import { candidateContactUrls, chooseOfficialWebsite, classifyUrl, domainFromWebsite, extractUrls, isPlatformHost, isShortenerHost } from "@/lib/email/website";
 import { isThirdPartyPage, pathNamesCreator } from "@/lib/email/ownership";
 import { mergeSocialProfiles, socialProfilesFromText, type SocialProfiles } from "@/lib/youtube/contacts";
 import { pathAllowedByRobots, parseRobots, type RobotRules } from "@/lib/robots";
 
 export type PageFetchResult =
-  | { ok: true; url: string; status: number; body: string }
+  | { ok: true; url: string; status: number; body: string; chain?: string[] }
   | { ok: false; url: string; error: string };
 
 export type LicensedContact = { email: string; sourceUrl?: string | null };
@@ -21,6 +21,15 @@ export type EmailCandidate = {
   confidenceStatus: "HIGH" | "MEDIUM" | "LOW" | "AMBIGUOUS";
   verificationStatus: EmailVerificationStatus;
   isOnOfficialDomain: boolean;
+  /**
+   * The address belongs to the page it was read on, not to the creator: a
+   * payment page's support inbox, a venue's box office, a shop's help desk.
+   *
+   * Kept as a stored row for a reviewer, but never counted as a way to reach
+   * the channel — `USABLE_CONTACT` refuses it, so a creator whose only address
+   * is somebody else's is not proposed to an advertiser.
+   */
+  isThirdParty: boolean;
   isGenericInbox: boolean;
   pageTitle: string | null;
 };
@@ -47,6 +56,15 @@ export type WebsiteDiscovery = {
    * wait for a resolution instead of reading `null` as a verdict.
    */
   resolvedWebsiteUrl: string | null;
+  /**
+   * The redirects that led there, when the site was reached. Empty otherwise.
+   *
+   * Kept so a surprising destination can be attributed: the last entry is the
+   * page that answered, the first is the link the channel published. A run that
+   * reported eight unrelated short links landing on one page could not tell
+   * whether that page was their real destination or an interception.
+   */
+  resolvedChain: string[];
   /**
    * The page the crawl read belongs to somebody else. Two ways that happens: a
    * shortener lands on a platform (a payment page, a shared document, a shop),
@@ -102,6 +120,7 @@ export class EmailDiscoveryService {
       crawlable: chosen.crawlable,
       /* Filled in by `discover` once the crawl reports where it landed. */
       resolvedWebsiteUrl: null,
+      resolvedChain: [],
       thirdPartyPage: false,
     };
   }
@@ -143,6 +162,7 @@ export class EmailDiscoveryService {
       website.websiteEvidence = "forced by caller";
       website.crawlable = true;
       website.resolvedWebsiteUrl = null;
+      website.resolvedChain = [];
     }
     const emails: EmailCandidate[] = [];
     let socials = socialProfilesFromText(metadata);
@@ -173,13 +193,14 @@ export class EmailDiscoveryService {
     let landed: string | null = null;
 
     for (const startUrl of pagesToScan) {
-      const { pages, rules } = await this.scanSite(startUrl, notes);
+      const { pages, rules, chain } = await this.scanSite(startUrl, notes);
       if (startUrl === website.officialWebsiteUrl) {
         siteRules = rules;
         landed = pages[0]?.url ?? null;
         /* Recorded even when it equals the stored URL: a caller must be able to
            tell "reached, address is right" from "never reached". */
         website.resolvedWebsiteUrl = landed;
+        website.resolvedChain = chain;
         if (shortener && landed) effectiveSite = landed;
       }
       for (const page of pages) {
@@ -287,9 +308,16 @@ export class EmailDiscoveryService {
            address. Downgraded, never dropped: the row keeps the contact and a
            reviewer can still see it. */
         const foreignHost = thirdPartyPage && email.isOnOfficialDomain;
+        /* Where the address itself decides: a support inbox on a marketplace or
+           a payment page is the platform's, whoever crawled it. Where the page
+           decides: a crawl that read somebody else's page cannot vouch for any
+           mailbox on it, even one on the creator's own domain — which is what
+           `NEEDS_REVIEW` already said, and what kept such a row proposable. */
+        const isThirdParty = isPlatformHost(domainOfEmail(email.normalizedEmail)) || foreignHost;
         return {
           ...email,
           isOnOfficialDomain: foreignHost ? false : email.isOnOfficialDomain,
+          isThirdParty,
           verificationStatus: statusAfterSyntaxCheck(true, foreignHost || (ambiguous && !email.isOnOfficialDomain)),
           confidenceStatus: foreignHost
             ? "LOW"
@@ -331,6 +359,9 @@ export class EmailDiscoveryService {
       confidenceStatus: onDomain ? "HIGH" : mailto ? "MEDIUM" : "LOW",
       verificationStatus: "SYNTAX_VALID",
       isOnOfficialDomain: onDomain,
+      /* Decided once the whole crawl is known: it needs the page verdict, and
+         that is only settled after every site has been read. */
+      isThirdParty: false,
       isGenericInbox: genericInbox,
       pageTitle: title,
     };
@@ -346,13 +377,13 @@ export class EmailDiscoveryService {
   private async scanSite(
     startUrl: string,
     notes: string[],
-  ): Promise<{ pages: { url: string; body: string }[]; rules: RobotRules | null }> {
+  ): Promise<{ pages: { url: string; body: string }[]; rules: RobotRules | null; chain: string[] }> {
     let origin: URL;
     try {
       origin = new URL(startUrl);
     } catch {
       notes.push(`Skipped an invalid website URL`);
-      return { pages: [], rules: null };
+      return { pages: [], rules: null, chain: [] };
     }
     const robotsUrl = `${origin.origin}/robots.txt`;
     const robotsResponse = await this.options.fetchText(robotsUrl);
@@ -360,13 +391,13 @@ export class EmailDiscoveryService {
     if (!robotsResponse.ok) {
       if (!/404/.test(robotsResponse.error)) {
         notes.push(`Skipped ${origin.hostname} because robots.txt could not be read`);
-        return { pages: [], rules: null };
+        return { pages: [], rules: null, chain: [] };
       }
     } else if (robotsResponse.status === 404) {
       rules = { allow: [], disallow: [] };
     } else if (robotsResponse.status >= 400) {
       notes.push(`Skipped ${origin.hostname} because robots.txt returned ${robotsResponse.status}`);
-      return { pages: [], rules: null };
+      return { pages: [], rules: null, chain: [] };
     } else {
       rules = parseRobots(robotsResponse.body, "WayoAdsCreatorEmailFinder");
     }
@@ -374,10 +405,12 @@ export class EmailDiscoveryService {
     const pages: { url: string; body: string }[] = [];
     const homeAllowed = pathAllowedByRobots(origin.pathname || "/", rules);
     let homepage = "";
+    let chain: string[] = [];
     if (homeAllowed) {
       const home = await this.options.fetchPage(origin.toString());
       if (home.ok && home.status < 400) {
         homepage = home.body;
+        chain = home.chain ?? [home.url];
         pages.push({ url: home.url, body: home.body });
       } else if (!home.ok) {
         notes.push(home.error);
@@ -407,11 +440,16 @@ export class EmailDiscoveryService {
       if (page.status >= 400 || !page.body) continue;
       pages.push({ url: page.url, body: page.body });
     }
-    return { pages, rules };
+    return { pages, rules, chain };
   }
 }
 
 function rank(email: EmailCandidate) {
   const confidence = { HIGH: 3, MEDIUM: 2, LOW: 1, AMBIGUOUS: 0 }[email.confidenceStatus];
   return confidence + (email.isOnOfficialDomain ? 2 : 0) + (email.extractionMethod === "MAILTO_LINK" ? 1 : 0);
+}
+
+/** Domain of an address, lowercased. Empty when it is not a usable address. */
+function domainOfEmail(address: string) {
+  return (address.split("@")[1] ?? "").trim().toLowerCase();
 }

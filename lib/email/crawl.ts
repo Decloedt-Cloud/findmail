@@ -27,7 +27,7 @@ async function fetchLimited(url: string, accept?: string[]): Promise<PageFetchRe
         userAgent: crawlerUserAgent(),
         accept,
       });
-      return { ok: true, url: response.url, status: response.status, body: response.body };
+      return { ok: true, url: response.url, status: response.status, body: response.body, chain: response.hops };
     } catch (error) {
       const message = error instanceof Error ? error.message : "Fetch failed";
       return { ok: false, url, error: message };

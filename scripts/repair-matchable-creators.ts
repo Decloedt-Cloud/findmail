@@ -101,10 +101,14 @@ const select = Prisma.validator<Prisma.CreatorSelect>()({
   instagramUrl: true,
   twitterUrl: true,
   tiktokUrl: true,
-  /* Same emails `USABLE_CONTACT` accepts: a blank address or an INVALID /
-     NOT_FOUND one is not a way to reach anybody. */
+  /* Same emails `USABLE_CONTACT` accepts: a blank address, an INVALID /
+     NOT_FOUND one, or somebody else's address is not a way to reach anybody. */
   emails: {
-    where: { verificationStatus: { notIn: ["INVALID", "NOT_FOUND"] }, emailAddress: { not: "" } },
+    where: {
+      verificationStatus: { notIn: ["INVALID", "NOT_FOUND"] },
+      isThirdParty: false,
+      emailAddress: { not: "" },
+    },
     select: { id: true },
     take: 1,
   },

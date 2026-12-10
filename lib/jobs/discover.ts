@@ -429,6 +429,7 @@ export async function applyEmailOutcome(
           confidenceStatus: candidate.confidenceStatus,
           verificationStatus: candidate.verificationStatus,
           isOnOfficialDomain: candidate.isOnOfficialDomain,
+          isThirdParty: candidate.isThirdParty,
           isGenericInbox: candidate.isGenericInbox,
           pageTitle: candidate.pageTitle,
           provenanceNote: sourceNote(candidate.sourceType),

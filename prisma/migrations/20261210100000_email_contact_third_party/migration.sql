@@ -1,0 +1,14 @@
+-- An address read on somebody else's page is that somebody's address.
+--
+-- Measured: short links landed on `paypal.com` and `docs.google.com` and the
+-- crawl would have stored `service@paypal.com` as the channel's contact. Those
+-- addresses stayed proposable because the only bar was `INVALID`/`NOT_FOUND`,
+-- so a channel with no real contact could still be offered to an advertiser.
+--
+-- Defaults to false, so no existing row changes meaning here. The rows that
+-- can be settled without a crawl are flagged by `db:backfill-third-party`.
+--
+-- No index: every read of this table starts from a creator (`@@unique` on
+-- `(creatorId, normalizedEmail)` covers the prefix), and the column is true for
+-- a handful of rows, so an index would cost writes and buy nothing.
+ALTER TABLE "EmailContact" ADD COLUMN "isThirdParty" BOOLEAN NOT NULL DEFAULT false;

@@ -91,6 +91,8 @@ export const PLATFORM_HOSTS = [
      never the creator's site and never a domain to offer a licensed provider.
      Measured: two short links in one reconciliation run landed here. */
   "docs.google.com", "drive.google.com", "forms.gle", "dropbox.com",
+  /* An app listing is the store's page, not the developer's site. */
+  "play.google.com",
   /* Catalogues that hold a page *about* the creator rather than belonging to
      them: a film profile, a book profile. */
   "imdb.com", "goodreads.com",
@@ -163,6 +165,20 @@ export const FREE_MAIL_HOSTS = [
 export function isFreeMailHost(value: string): boolean {
   const host = hostOfLoose(value);
   return host !== "" && matchesHost(host, FREE_MAIL_HOSTS);
+}
+
+/**
+ * The host belongs to a marketplace, a streaming service, a payment page or a
+ * document host — never to the creator.
+ *
+ * Asked about an **address** here, not a site: `service@paypal.com` is read on
+ * PayPal's own page, so it is the platform's inbox. A crawl that only checks
+ * whether the mailbox exists cannot see that, and the channel then looked
+ * reachable to an advertiser it could never be written to.
+ */
+export function isPlatformHost(value: string): boolean {
+  const host = hostOfLoose(value);
+  return host !== "" && matchesHost(host, PLATFORM_HOSTS);
 }
 
 function matchesHost(host: string, suffixes: string[]) {

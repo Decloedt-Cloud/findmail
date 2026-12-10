@@ -58,6 +58,35 @@ describe("email normalization", () => {
     expect(matchableEmails(emails).map((email) => email.emailAddress)).toEqual(["ada@brand.com", "press@brand.com"]);
   });
 
+  /* Measured: a short link landed on `paypal.com` and the crawl kept
+     `service@paypal.com` as the channel's contact. The channel stayed proposable
+     because the only bar was INVALID / NOT_FOUND, so an advertiser could be
+     offered a creator whose single address was the platform's help desk. */
+  it("never proposes an address that belongs to the page it was read on", () => {
+    const emails = [
+      {
+        verificationStatus: "NEEDS_REVIEW" as const,
+        confidenceStatus: "LOW" as const,
+        isThirdParty: true,
+        emailAddress: "service@paypal.com",
+      },
+    ];
+    expect(matchableEmails(emails)).toEqual([]);
+    expect(usablePublicEmails(emails)).toEqual([]);
+    expect(pickPrimaryEmail(emails)).toBeNull();
+    /* Not even a provider confirmation makes somebody else's inbox the
+       creator's contact. */
+    expect(verifiedPublicEmails([{ ...emails[0]!, verificationStatus: "VERIFIED" as const }])).toEqual([]);
+  });
+
+  it("still proposes the creator's own address beside a third party's", () => {
+    const emails = [
+      { verificationStatus: "NEEDS_REVIEW" as const, confidenceStatus: "LOW" as const, isThirdParty: true, emailAddress: "billetterie@casinodeparis.fr" },
+      { verificationStatus: "SYNTAX_VALID" as const, confidenceStatus: "MEDIUM" as const, isThirdParty: false, emailAddress: "anne@anne-roumanoff.com" },
+    ];
+    expect(matchableEmails(emails).map((email) => email.emailAddress)).toEqual(["anne@anne-roumanoff.com"]);
+  });
+
   it("hands Wayo only an address a provider confirmed", () => {
     const emails = [
       { verificationStatus: "VERIFIED" as const, confidenceStatus: "HIGH" as const, isGenericInbox: true, normalizedEmail: "info@brand.com" },
@@ -387,8 +416,10 @@ describe("a page about the creator on someone else's host", () => {
     const contact = outcome.emails.find((email) => email.normalizedEmail === "billetterie@bobino.fr");
     expect(contact).toBeDefined();
     /* It is the venue's address, not the performer's. Kept for a human, no
-       longer claimed as belonging to the creator. */
+       longer claimed as belonging to the creator — and no longer counted as a
+       way to reach them, so the channel is not proposed on it. */
     expect(contact?.isOnOfficialDomain).toBe(false);
+    expect(contact?.isThirdParty).toBe(true);
     expect(contact?.confidenceStatus).toBe("LOW");
     expect(contact?.verificationStatus).toBe("NEEDS_REVIEW");
   });
@@ -490,10 +521,12 @@ describe("a shortened link is a pointer, not a site", () => {
 
     expect(outcome.website.resolvedWebsiteUrl).toBe("https://www.paypal.com/donate/?hosted_button_id=X");
     expect(outcome.website.thirdPartyPage).toBe(true);
-    /* The platform's inbox is not the creator's contact: downgraded, not dropped. */
+    /* The platform's inbox is not the creator's contact: downgraded, not dropped,
+       and flagged so no catalog query counts it. */
     const support = outcome.emails.find((email) => email.normalizedEmail === "service@paypal.com");
     expect(support?.confidenceStatus).toBe("LOW");
     expect(support?.isOnOfficialDomain).toBe(false);
+    expect(support?.isThirdParty).toBe(true);
     /* And the platform's host is never handed to the licensed provider. */
     expect(domains).toEqual([]);
   });

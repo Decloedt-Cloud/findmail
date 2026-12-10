@@ -13,6 +13,7 @@ function candidate(emailAddress: string): EmailCandidate {
     confidenceStatus: "HIGH",
     verificationStatus: "SYNTAX_VALID",
     isOnOfficialDomain: true,
+    isThirdParty: false,
     isGenericInbox: false,
     pageTitle: null,
   };
@@ -53,6 +54,18 @@ describe("usableEmailOf", () => {
 
   it("returns the first address that would be stored", () => {
     expect(usableEmailOf([candidate("noreply"), candidate("Hello@Ada.fr")])).toBe("hello@ada.fr");
+  });
+
+  /* Measured: a short link landed on a payment page and the harvest would have
+     kept the channel on `service@paypal.com` — an address it cannot write to. */
+  it("skips somebody else's inbox", () => {
+    const support = { ...candidate("service@paypal.com"), isThirdParty: true };
+    expect(usableEmailOf([support])).toBeNull();
+    expect(hasUsableContact(outcome([support]))).toBe(false);
+    /* A social profile still makes the channel reachable, and the flagged
+       address is stored beside it for a reviewer. */
+    expect(hasUsableContact(outcome([support], { instagram: "https://instagram.com/ada", twitter: null, tiktok: null }))).toBe(true);
+    expect(storableEmails([support]).map((email) => email.normalizedEmail)).toEqual(["service@paypal.com"]);
   });
 });
 

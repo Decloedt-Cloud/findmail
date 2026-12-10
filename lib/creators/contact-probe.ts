@@ -31,9 +31,15 @@ export function contactDiscoveryService() {
 /**
  * The one address worth keeping: a channel is stored with an email only when it
  * passes syntax and placeholder checks, so this is the same bar the store holds.
+ *
+ * An address that belongs to the page it was read on is not a way to reach the
+ * creator, so it does not make a channel reachable — and therefore does not make
+ * the harvest keep it as a contact. It is still stored when the channel has
+ * another reason to be kept, marked `isThirdParty`, for a reviewer.
  */
 export function usableEmailOf(emails: EmailCandidate[]): string | null {
   for (const email of emails) {
+    if (email.isThirdParty) continue;
     const assessment = assessEmail(email.normalizedEmail);
     if (assessment.validSyntax && !assessment.placeholder) return assessment.normalized;
   }

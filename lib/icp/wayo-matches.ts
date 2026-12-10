@@ -168,6 +168,7 @@ export async function listWayoIcpMatches(input: {
               verificationProvider: true,
               isGenericInbox: true,
               confidenceStatus: true,
+              isThirdParty: true,
             },
           },
         },

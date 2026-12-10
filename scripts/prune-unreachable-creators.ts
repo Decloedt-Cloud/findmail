@@ -41,6 +41,9 @@ async function main() {
         emails: {
           where: {
             verificationStatus: { notIn: ["INVALID", "NOT_FOUND"] },
+            /* Same bar as `USABLE_CONTACT`: somebody else's inbox is not a way
+               to reach the channel, so it cannot defend the row. */
+            isThirdParty: false,
             emailAddress: { not: "" },
           },
           select: { id: true },

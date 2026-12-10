@@ -153,6 +153,7 @@ export async function saveEmailCandidate(creatorId: string, candidate: EmailCand
         confidenceStatus: candidate.confidenceStatus,
         verificationStatus: candidate.verificationStatus,
         isOnOfficialDomain: candidate.isOnOfficialDomain,
+        isThirdParty: candidate.isThirdParty,
         isGenericInbox: candidate.isGenericInbox,
         pageTitle: candidate.pageTitle,
         provenanceNote: provenanceNote(candidate.sourceType),

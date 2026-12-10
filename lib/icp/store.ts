@@ -83,6 +83,7 @@ async function attachDescriptionContacts(creatorId: string, description: string)
         confidenceStatus: candidate.confidenceStatus,
         verificationStatus: candidate.verificationStatus,
         isOnOfficialDomain: candidate.isOnOfficialDomain,
+        isThirdParty: candidate.isThirdParty,
         isGenericInbox: candidate.isGenericInbox,
         pageTitle: candidate.pageTitle,
         provenanceNote: "Public email written in the YouTube channel description.",

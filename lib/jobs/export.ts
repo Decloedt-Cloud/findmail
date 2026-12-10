@@ -142,10 +142,14 @@ export async function runExport(jobId: string) {
   }
 }
 
-function eligibleEmails<T extends { verificationStatus: string }>(scope: string, emails: T[]) {
-  if (scope === "VERIFIED_ONLY") return emails.filter((email) => email.verificationStatus === "VERIFIED");
+function eligibleEmails<T extends { verificationStatus: string; isThirdParty?: boolean }>(scope: string, emails: T[]) {
+  if (scope === "VERIFIED_ONLY") {
+    return emails.filter((email) => email.verificationStatus === "VERIFIED" && email.isThirdParty !== true);
+  }
   if (scope === "WITHOUT_EMAIL") return [];
-  return emails.filter((email) => email.verificationStatus !== "INVALID");
+  /* An address read on somebody else's page is not the creator's contact, so it
+     is not exported as one. The row stays; the column stays empty. */
+  return emails.filter((email) => email.verificationStatus !== "INVALID" && email.isThirdParty !== true);
 }
 
 async function exportWhere(userId: string | null, scope: string, filters: Prisma.JsonValue, payload: Prisma.JsonValue): Promise<Prisma.CreatorWhereInput> {

@@ -24,6 +24,8 @@
     "db:backfill-countries": "tsx scripts/backfill-creator-countries.ts",
     "db:backfill-contacts": "tsx scripts/backfill-creator-contacts.ts",
     "db:backfill-shortener-contacts": "tsx scripts/backfill-shortener-contacts.ts",
+    "db:backfill-third-party": "tsx scripts/backfill-third-party-contacts.ts",
+    "probe:site": "tsx scripts/probe-site.ts",
     "db:backfill-domains": "tsx scripts/backfill-channel-domains.ts",
     "db:backfill-icp": "tsx scripts/backfill-channel-icp.ts",
     "db:reset-fallback-icp": "tsx scripts/reset-fallback-channel-icp.ts",

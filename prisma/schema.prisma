@@ -229,6 +229,14 @@ model EmailContact {
   bounceProbeSentAt    DateTime?
   bounceProbeMessageId String?
   isOnOfficialDomain   Boolean                 @default(false)
+  /**
+   * The address belongs to whoever owned the page it was read from, not to the
+   * creator: a payment page's support inbox, a venue's box office, a shop's
+   * help desk. Such an address is worth keeping for a reviewer and worthless as
+   * a contact, so `USABLE_CONTACT` refuses it — a channel with nothing else is
+   * not proposable.
+   */
+  isThirdParty         Boolean                 @default(false)
   isGenericInbox       Boolean                 @default(false)
   pageTitle            String?
   provenanceNote       String?

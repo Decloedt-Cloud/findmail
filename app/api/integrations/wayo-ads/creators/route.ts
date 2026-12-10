@@ -42,6 +42,10 @@ export async function GET(request: Request) {
       emails: {
         some: {
           verificationStatus: VERIFIED_EMAIL,
+          /* A verified mailbox on the platform's own domain still belongs to the
+             platform. Excluded in the filter as well as the mapping, so the
+             total below counts the rows actually returned. */
+          isThirdParty: false,
           emailAddress: { not: "" },
         },
       },
@@ -95,6 +99,7 @@ export async function GET(request: Request) {
               verificationStatus: true,
               isGenericInbox: true,
               confidenceStatus: true,
+              isThirdParty: true,
             },
           },
         },

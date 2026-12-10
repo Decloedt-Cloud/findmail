@@ -18,6 +18,12 @@ function filled(value: string | null | undefined) {
  * would list channels nobody can contact, which is what `pruneUnusableMatches`
  * exists to prevent. The crawl queue (`NOT: USABLE_CONTACT`) is the other side
  * of that choice: rows below this bar are exactly the ones still to be crawled.
+ *
+ * `isThirdParty` is refused for the same reason as a dead mailbox. An address
+ * read on somebody else's page — a payment page's support inbox, a venue's box
+ * office — is not a way to reach the creator. Measured: such a row stayed
+ * proposable because the only bar was `INVALID`/`NOT_FOUND`, so an advertiser
+ * could be offered a channel whose sole contact was the platform's help desk.
  */
 export const USABLE_CONTACT: Prisma.CreatorWhereInput = {
   OR: [
@@ -25,6 +31,7 @@ export const USABLE_CONTACT: Prisma.CreatorWhereInput = {
       emails: {
         some: {
           verificationStatus: { notIn: [...UNUSABLE_EMAIL] },
+          isThirdParty: false,
           emailAddress: { not: "" },
         },
       },
@@ -123,14 +130,19 @@ async function matchRunInFlight(): Promise<boolean> {
 
 /**
  * Whether a saved creator has an address an advertiser could write to.
- * Same bar as `discardCreatorIfUnreachable`: INVALID / NOT_FOUND do not count.
+ * Same bar as `USABLE_CONTACT`: INVALID / NOT_FOUND and a third party's
+ * address do not count.
  */
 export async function creatorHasUsableEmail(creatorId: string): Promise<boolean> {
   const creator = await prisma.creator.findUnique({
     where: { id: creatorId },
     select: {
       emails: {
-        where: { verificationStatus: { notIn: [...UNUSABLE_EMAIL] }, emailAddress: { not: "" } },
+        where: {
+          verificationStatus: { notIn: [...UNUSABLE_EMAIL] },
+          isThirdParty: false,
+          emailAddress: { not: "" },
+        },
         select: { id: true },
         take: 1,
       },

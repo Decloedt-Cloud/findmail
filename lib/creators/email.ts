@@ -19,11 +19,24 @@ const CONFIDENCE_RANK: Record<ConfidenceStatus, number> = {
 
 type RankedEmail = Pick<EmailContact, "verificationStatus" | "confidenceStatus"> & {
   isGenericInbox?: boolean;
+  isThirdParty?: boolean;
   emailAddress?: string | null;
   verificationProvider?: string | null;
 };
 
 const UNUSABLE_EMAIL = new Set(["INVALID", "NOT_FOUND"]);
+
+/**
+ * An address that belongs to the page it was read on rather than to the
+ * creator. Displayed, never counted: a support inbox on a payment page or a
+ * venue's box office is not a way to reach the channel.
+ *
+ * Optional so a select that was written before this column existed still type
+ * checks; an absent value is "not a third party", matching the SQL default.
+ */
+function thirdPartyAddress(email: { isThirdParty?: boolean | null }) {
+  return email.isThirdParty === true;
+}
 
 /** Gmail reported that this mailbox does not exist. */
 export function gmailRejectedAddress(email: { verificationStatus?: string | null; verificationProvider?: string | null }) {
@@ -56,6 +69,7 @@ export function matchableEmails<T extends RankedEmail>(emails: T[]) {
   return emails
     .filter((email) => {
       if (gmailRejectedAddress(email)) return false;
+      if (thirdPartyAddress(email)) return false;
       if (typeof email.emailAddress === "string" && !email.emailAddress.trim()) return false;
       return true;
     })
@@ -67,6 +81,7 @@ export function usablePublicEmails<T extends RankedEmail>(emails: T[]) {
   return emails
     .filter((email) => {
       if (UNUSABLE_EMAIL.has(email.verificationStatus)) return false;
+      if (thirdPartyAddress(email)) return false;
       if (typeof email.emailAddress === "string" && !email.emailAddress.trim()) return false;
       return true;
     })

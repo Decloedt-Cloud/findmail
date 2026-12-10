@@ -1,7 +1,7 @@
 import { extractEmailsFromText } from "@/lib/email/extract";
 import { isSameSite } from "@/lib/email/normalize";
 import { statusAfterSyntaxCheck } from "@/lib/email/status";
-import { chooseOfficialWebsite, extractUrls } from "@/lib/email/website";
+import { chooseOfficialWebsite, extractUrls, isPlatformHost } from "@/lib/email/website";
 import type { EmailCandidate } from "@/lib/email/discovery";
 
 export type SocialProfiles = {
@@ -37,6 +37,9 @@ export function extractPublicContacts(texts: string[]) {
     confidenceStatus: "MEDIUM",
     verificationStatus: statusAfterSyntaxCheck(true, false),
     isOnOfficialDomain: website.website ? isSameSite(email.normalized, website.website) : false,
+    /* Written in the channel's own description: the creator published it, so it
+       is theirs — unless the mailbox sits on a platform host. */
+    isThirdParty: isPlatformHost(email.normalized.split("@")[1] ?? ""),
     isGenericInbox: email.genericInbox,
     pageTitle: null,
   }));

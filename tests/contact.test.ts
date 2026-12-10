@@ -22,10 +22,24 @@ vi.mock("@/lib/db", () => ({
   },
 }));
 
-import { discardCreatorIfUnreachable, hasContactPath, hasPublicContact, reopenContactSearch } from "@/lib/creators/contact";
+import { discardCreatorIfUnreachable, hasContactPath, hasPublicContact, reopenContactSearch, USABLE_CONTACT } from "@/lib/creators/contact";
 
 /** A row the cleanup may delete: old enough that no run still holds it. */
 const settled = new Date(Date.now() - 60 * 60 * 1000);
+
+describe("USABLE_CONTACT", () => {
+  /* The bar is a SQL predicate, so the refusal has to live in it — a filter
+     applied only in memory would leave every `creators.some(...)` query (the
+     match catalog, the reuse pool, the fill pool, the crawl queue) unchanged. */
+  it("refuses an address that belongs to somebody else", () => {
+    const branches = (USABLE_CONTACT.OR ?? []) as {
+      emails?: { some?: { verificationStatus?: { notIn?: string[] }; isThirdParty?: boolean } };
+    }[];
+    const emailBranch = branches.find((branch) => branch.emails?.some);
+    expect(emailBranch?.emails?.some?.isThirdParty).toBe(false);
+    expect(emailBranch?.emails?.some?.verificationStatus?.notIn).toEqual(["INVALID", "NOT_FOUND"]);
+  });
+});
 
 describe("hasPublicContact", () => {
   it("ignores a zero usable email count without socials", () => {
