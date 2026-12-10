@@ -113,7 +113,13 @@ async function repairFreeMailFlags(preview: boolean, limit: number): Promise<num
   return targets.length;
 }
 
-function discoveryService() {
+/**
+ * `allowLicensedLookup` is off in preview: a dry-run must have no side effect,
+ * and a licensed provider lookup is billed. The verdict only needs the crawl —
+ * it compares a stored address to where the site resolved — so a preview can
+ * skip the paid path and reach the same answer.
+ */
+function discoveryService(allowLicensedLookup: boolean) {
   const hunter = hunterProviderFromEnv({
     provider: process.env.CONTACT_PROVIDER,
     apiKey: process.env.CONTACT_SEARCH_API_KEY,
@@ -122,7 +128,8 @@ function discoveryService() {
     maxPages: Number(process.env.MAX_PAGES_PER_DOMAIN || 10),
     fetchPage: fetchPublicPage,
     fetchText: fetchPublicText,
-    licensedLookup: hunter.configured ? (domain) => hunter.findByDomain(domain) : undefined,
+    licensedLookup:
+      allowLicensedLookup && hunter.configured ? (domain) => hunter.findByDomain(domain) : undefined,
   });
 }
 
@@ -169,17 +176,14 @@ async function main() {
     return;
   }
 
+  /* The preview crawls. It used to only list the rows, which says nothing about
+     what will be written — and a short link's destination is the whole question.
+     Previewing the verdicts is the only way to see the change before it lands. */
   if (preview) {
-    for (const row of targets) {
-      console.log(
-        `would-reconcile ${row.youtubeChannelId} · ${row.channelName} · ${row.officialWebsiteUrl}`,
-      );
-    }
-    console.log(`dry run done: ${targets.length} would be re-read. Re-run without --dry-run to write.`);
-    return;
+    console.log("dry-run: each row is read and resolved, then the pending write is shown. Nothing is saved.");
   }
 
-  const discovery = discoveryService();
+  const discovery = discoveryService(!preview);
   let upgraded = 0;
   let unchanged = 0;
   let skipped = 0;
@@ -227,32 +231,37 @@ async function main() {
            deterministic demotion is the free-mail pass above. */
         if (!verdict) continue;
         if (stored.confidenceStatus === verdict.confidenceStatus) continue;
-        await prisma.emailContact.update({
-          where: { id: stored.id },
-          data: {
-            confidenceStatus: verdict.confidenceStatus,
-            isOnOfficialDomain: verdict.isOnOfficialDomain,
-          },
-        });
+        if (!preview) {
+          await prisma.emailContact.update({
+            where: { id: stored.id },
+            data: {
+              confidenceStatus: verdict.confidenceStatus,
+              isOnOfficialDomain: verdict.isOnOfficialDomain,
+            },
+          });
+        }
         upgraded += 1;
         wrote += 1;
-        if (logEach) {
+        if (logEach || preview) {
           console.log(
-            `  ${stored.normalizedEmail}: ${stored.confidenceStatus} → ${verdict.confidenceStatus} · ${outcome.website.resolvedWebsiteUrl}`,
+            `  ${preview ? "would-write" : "wrote"} ${stored.normalizedEmail}: ` +
+              `${stored.confidenceStatus} → ${verdict.confidenceStatus} · ${outcome.website.resolvedWebsiteUrl}`,
           );
         }
       }
 
       if (wrote === 0) {
         unchanged += 1;
-        if (logEach) {
+        if (logEach || preview) {
           console.log(
-            `unchanged ${row.youtubeChannelId} · ${row.channelName}` +
+            `${preview ? "would-leave" : "unchanged"} ${row.youtubeChannelId} · ${row.channelName}` +
               ` (site ${outcome.website.resolvedWebsiteUrl}; no stored contact qualifies for promotion)`,
           );
         }
-      } else if (logEach) {
-        console.log(`reconciled ${row.youtubeChannelId} · ${row.channelName} · ${wrote} contact(s)`);
+      } else if (logEach || preview) {
+        console.log(
+          `${preview ? "would-reconcile" : "reconciled"} ${row.youtubeChannelId} · ${row.channelName} · ${wrote} contact(s)`,
+        );
       }
     } catch (error) {
       failed += 1;
@@ -263,13 +272,19 @@ async function main() {
     }
 
     if ((index + 1) % 10 === 0 || index + 1 === targets.length) {
-      console.log(`progress ${index + 1}/${targets.length} (contacts written ${upgraded}, unchanged ${unchanged}, skipped ${skipped}, failed ${failed})`);
+      console.log(
+        `progress ${index + 1}/${targets.length} (` +
+          `${preview ? "would write" : "written"} ${upgraded}, unchanged ${unchanged}, skipped ${skipped}, failed ${failed})`,
+      );
     }
   }
 
   console.log(
-    `done: ${upgraded} contact(s) reconciled, ${unchanged} row(s) unchanged, ` +
-      `${skipped} skipped (site never reached — nothing overwritten), ${failed} failed`,
+    preview
+      ? `dry run done: ${upgraded} contact(s) would be promoted, ${unchanged} row(s) would stay as they are, ` +
+          `${skipped} skipped (site never reached — nothing would be overwritten), ${failed} failed. Nothing was saved.`
+      : `done: ${upgraded} contact(s) reconciled, ${unchanged} row(s) unchanged, ` +
+          `${skipped} skipped (site never reached — nothing overwritten), ${failed} failed`,
   );
 }
 
