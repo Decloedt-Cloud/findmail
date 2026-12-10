@@ -22,7 +22,7 @@ vi.mock("@/lib/db", () => ({
   },
 }));
 
-import { discardCreatorIfUnreachable, hasContactPath, hasPublicContact, reopenContactSearch, USABLE_CONTACT } from "@/lib/creators/contact";
+import { countsAsUsableContact, discardCreatorIfUnreachable, hasContactPath, hasPublicContact, reopenContactSearch, USABLE_CONTACT } from "@/lib/creators/contact";
 
 /** A row the cleanup may delete: old enough that no run still holds it. */
 const settled = new Date(Date.now() - 60 * 60 * 1000);
@@ -38,6 +38,38 @@ describe("USABLE_CONTACT", () => {
     const emailBranch = branches.find((branch) => branch.emails?.some);
     expect(emailBranch?.emails?.some?.isThirdParty).toBe(false);
     expect(emailBranch?.emails?.some?.verificationStatus?.notIn).toEqual(["INVALID", "NOT_FOUND"]);
+  });
+});
+
+describe("countsAsUsableContact", () => {
+  /* The preview in `db:backfill-third-party` reads this to answer "who stops
+     being proposable?", and the first version of that preview asked the
+     database instead — before the write, so every row still said `false` and
+     the answer was always "nobody". */
+  it("mirrors USABLE_CONTACT: a dead, blank or third-party address is no contact", () => {
+    const creator = (emails: Parameters<typeof countsAsUsableContact>[0]["emails"], socials = {}) =>
+      countsAsUsableContact({
+        instagramUrl: null,
+        twitterUrl: null,
+        tiktokUrl: null,
+        ...socials,
+        emails,
+      });
+
+    expect(creator([{ verificationStatus: "SYNTAX_VALID", isThirdParty: false, emailAddress: "ada@brand.com" }])).toBe(true);
+    expect(creator([{ verificationStatus: "SYNTAX_VALID", isThirdParty: true, emailAddress: "support@paypal.com" }])).toBe(false);
+    expect(creator([{ verificationStatus: "INVALID", isThirdParty: false, emailAddress: "gone@brand.com" }])).toBe(false);
+    expect(creator([{ verificationStatus: "VERIFIED", isThirdParty: false, emailAddress: "   " }])).toBe(false);
+    expect(creator([])).toBe(false);
+    /* A social profile is still a way to reach the channel. */
+    expect(creator([], { instagramUrl: "https://instagram.com/ada" })).toBe(true);
+    /* One usable address beside a flagged one keeps the creator proposable. */
+    expect(
+      creator([
+        { verificationStatus: "NEEDS_REVIEW", isThirdParty: true, emailAddress: "billetterie@casinodeparis.fr" },
+        { verificationStatus: "SYNTAX_VALID", isThirdParty: false, emailAddress: "anne@anne-roumanoff.com" },
+      ]),
+    ).toBe(true);
   });
 });
 

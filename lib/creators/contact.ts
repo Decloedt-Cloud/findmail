@@ -64,6 +64,37 @@ export function hasPublicContact(row: {
   return (row.emailCount ?? 0) > 0 || filled(row.instagramUrl) || filled(row.twitterUrl) || filled(row.tiktokUrl);
 }
 
+/** Statuses a mailbox cannot be written to, whatever the mailbox is. */
+const DEAD_EMAIL_STATUS = new Set(["INVALID", "NOT_FOUND"]);
+
+/**
+ * `USABLE_CONTACT`, evaluated in memory on rows a caller already holds.
+ *
+ * Exists so a repair can answer "who stops being proposable if I flag these?"
+ * *before* writing, instead of asking the database and reading its current
+ * state back. The first version of that preview did the latter: it counted
+ * `USABLE_CONTACT` before the write, every row still had `isThirdParty: false`,
+ * and the answer was always "nobody loses their last contact" — a number that
+ * could not move, printed with the authority of a measurement.
+ *
+ * Must stay in step with the predicate above: a status that is dead, an address
+ * that is blank, or an address that belongs to somebody else is not a contact.
+ */
+export function countsAsUsableContact(row: {
+  instagramUrl?: string | null;
+  twitterUrl?: string | null;
+  tiktokUrl?: string | null;
+  emails: { verificationStatus: string; isThirdParty?: boolean | null; emailAddress?: string | null }[];
+}) {
+  const hasEmail = row.emails.some(
+    (email) =>
+      !DEAD_EMAIL_STATUS.has(email.verificationStatus) &&
+      email.isThirdParty !== true &&
+      filled(email.emailAddress),
+  );
+  return hasEmail || filled(row.instagramUrl) || filled(row.twitterUrl) || filled(row.tiktokUrl);
+}
+
 /**
  * A reason to keep the row, not a reason to show it.
  *
