@@ -149,7 +149,11 @@ async function main() {
     );
   } else if (stopped === "rate-limit") {
     console.error(
-      "The catalog source is rate-limiting the run. Lower HARVEST_CONCURRENCY or raise HARVEST_CALL_GAP_MS, then run again.",
+      "The catalog source is rate-limiting the run, even after retries. Lower HARVEST_CONCURRENCY or raise HARVEST_CALL_GAP_MS, then run again.",
+    );
+  } else if (stopped === "network") {
+    console.error(
+      "The catalog source stopped answering (timeouts or dropped connections). Check that the instance is up, then run again.",
     );
   } else if (stopped === "budget") {
     console.error("The run budget was reached; the remaining candidates were left for a later run.");

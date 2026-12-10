@@ -406,6 +406,49 @@ export type HfIngestOptions = {
 };
 
 /**
+ * A stopped run that still has channels to browse, if any.
+ *
+ * This is what makes an early stop recoverable. The row is terminal
+ * (`PARTIALLY_COMPLETED`) but its sample is intact, so the work continues from
+ * the first pending channel instead of a fresh draw — the difference between
+ * resuming at the 10 456th channel and paying for an hour of sampling first.
+ *
+ * The requested size decides: same target, continue; a different size means the
+ * operator changed their mind, so a new run is drawn instead. The markets are
+ * compared the same way, because the sample carries the markets it was drawn
+ * for. Without either, any resumable run wins.
+ *
+ * Only the five newest terminal rows are inspected: a stopped run that nobody
+ * resumed for five runs' worth is not one worth continuing.
+ */
+export async function findResumableHfIngest(
+  target?: number,
+  countries?: string[],
+): Promise<{ id: string; pending: number; target: number; bullJobId: string | null } | null> {
+  const rows = await prisma.processingJob.findMany({
+    where: { type: "INGEST_HF_CHANNELS", status: "PARTIALLY_COMPLETED" },
+    orderBy: { createdAt: "desc" },
+    take: 5,
+    select: { id: true, payload: true, bullJobId: true },
+  });
+  const wantedMarkets = countries && countries.length > 0 ? [...countries].sort().join(",") : null;
+  for (const row of rows) {
+    const payload = readPayload(row.payload);
+    /* A row that stopped before writing its sample has nothing to continue, and
+       `sampled` is what tells a complete sample from a batch that never landed. */
+    if (!payload || payload.sampled !== true) continue;
+    if (target !== undefined && payload.target !== target) continue;
+    if (wantedMarkets && [...payload.countries].sort().join(",") !== wantedMarkets) continue;
+    const pending = await prisma.jobCandidate.count({
+      where: { jobId: row.id, doneAt: null },
+    });
+    if (pending === 0) continue;
+    return { id: row.id, pending, target: payload.target, bullJobId: row.bullJobId };
+  }
+  return null;
+}
+
+/**
  * Close the runs a killed worker left behind — ours, and the user jobs whose
  * `RUNNING` row would otherwise hold the catalog source against us for good.
  *
@@ -438,6 +481,30 @@ export async function queueHfIngest(options: HfIngestOptions = {}): Promise<stri
   const countries = (options.countries ?? [])
     .map((code) => code.trim().toUpperCase())
     .filter((code) => /^[A-Z]{2}$/.test(code));
+
+  /* An early stop left a sample behind: continue it rather than drawing a new
+     one. The row is the same, so its counters and progress carry on, and the
+     operator sees one run making progress instead of a series of fresh starts. */
+  const resumable = await findResumableHfIngest(target, countries.length > 0 ? countries : undefined);
+  if (resumable) {
+    await removeQueuedBullJob(resumable.bullJobId).catch(() => undefined);
+    await prisma.processingJob.update({
+      where: { id: resumable.id },
+      data: {
+        status: "QUEUED",
+        completedAt: null,
+        errorSummary: null,
+        cancelRequested: false,
+      },
+    });
+    await enqueueProcessingJob(resumable.id);
+    logger.info("hf ingest resumed from a stopped run", {
+      processingJobId: resumable.id,
+      target: resumable.target,
+      pending: resumable.pending,
+    });
+    return resumable.id;
+  }
 
   const job = await prisma.processingJob.create({
     data: {
@@ -807,11 +874,13 @@ export async function runHfIngest(jobId: string, executionId?: string) {
           : " — stopped: the day's YouTube budget (YOUTUBE_DAILY_QUOTA) ran out during this run. It resumes after midnight Pacific; switching the catalog source to Invidious in Settings removes the budget entirely."
         : stopped === "rate-limit"
           ? " — stopped: the catalog source is rate-limiting; retry later."
-          : stopped === "yielded"
-            ? " — yielded: the harvest took the catalog source; the rest continues on the next run."
-            : stopped === "budget"
-              ? ` — stopped: the ${Math.round(budgetMs / 60_000)} min budget for ${payload.target} channels was reached; the rest continues on the next run.`
-              : "");
+          : stopped === "network"
+            ? " — stopped: the catalog source stopped answering (timeouts or dropped connections); retry later."
+            : stopped === "yielded"
+              ? " — yielded: the harvest took the catalog source; the rest continues on the next run."
+              : stopped === "budget"
+                ? ` — stopped: the ${Math.round(budgetMs / 60_000)} min budget for ${payload.target} channels was reached; the rest continues on the next run.`
+                : "");
 
     await prisma.processingJob.update({
       where: { id: jobId },
@@ -873,6 +942,22 @@ export async function runHfIngest(jobId: string, executionId?: string) {
   }
 }
 
+/**
+ * Whether a finished row keeps its sample.
+ *
+ * A run that stopped with work left — budget, rate-limit, network — must keep
+ * it: the next tick continues that list instead of drawing a fresh one, which is
+ * what makes "the rest continues on the next run" true. It used to be cleared
+ * here, so a 429 nine hours into a twelve-hour run threw away everything it had
+ * not reached yet, and the next run re-sampled from scratch.
+ *
+ * A completed, cancelled or failed row has nothing left to browse, so its rows
+ * go. So does a superseded execution's, decided by the caller.
+ */
+export function keepsHfSample(status: string): boolean {
+  return status === "PARTIALLY_COMPLETED";
+}
+
 async function dropSampleIfFinished(jobId: string, executionId?: string) {
   const row = await prisma.processingJob.findUnique({
     where: { id: jobId },
@@ -883,6 +968,7 @@ async function dropSampleIfFinished(jobId: string, executionId?: string) {
      "finished" must not delete the sample the current execution is browsing
      from — that would make the next resume start from nothing. */
   if (executionId && row.bullJobId && row.bullJobId !== executionId) return;
+  if (keepsHfSample(row.status)) return;
   await clearHfCandidates(jobId).catch((error) => {
     logger.warn("hf ingest sample cleanup failed", {
       jobId,

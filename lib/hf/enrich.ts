@@ -45,7 +45,26 @@ export type HfIngestCounters = {
   checked: number;
 };
 
-export type HfStopReason = "quota" | "rate-limit" | "budget" | "yielded" | null;
+/**
+ * `rate-limit` is the source answering 429 / 503, `network` a timeout or a
+ * dropped connection. The two used to share one label — both arrive as
+ * `RETRYABLE` — so a slow instance was reported as "rate-limiting" and sent the
+ * operator to tune a gap that was not the problem.
+ */
+export type HfStopReason = "quota" | "rate-limit" | "network" | "budget" | "yielded" | null;
+
+/**
+ * Attempts one browse gets after a retryable error, and the cooldown the whole
+ * batch shares between them.
+ *
+ * A single 429 used to end the batch: after nine hours of a twelve-hour run,
+ * one blip closed it and threw away the budget that was left. The instance is
+ * self-hosted, so its 429 is a burst that clears in seconds; waiting is cheaper
+ * than losing the run. A wall that survives every attempt still stops the batch,
+ * which is what the old behaviour did on the first one.
+ */
+export const HF_RETRYABLE_ATTEMPTS = 2;
+export const HF_RETRY_COOLDOWN_MS = 60_000;
 
 /** What settled one candidate. Persisted, so a resumed run does not redo it. */
 export type HfCandidateOutcome = "kept" | "duplicate" | "outOfBand" | "noContact" | "unreadable" | "error";
@@ -73,7 +92,17 @@ export type EnrichHfInput = {
   onCandidateDone?: (index: number, outcome: HfCandidateOutcome) => void | Promise<void>;
   /** Called after each candidate. */
   onProgress?: (counters: HfIngestCounters) => void | Promise<void>;
+  /**
+   * Retries one browse gets after a retryable error, and the cooldown shared by
+   * the whole batch. Defaults are the run policy; a caller overrides them to
+   * test the wall without spending two minutes in `setTimeout`.
+   */
+  retryableAttempts?: number;
+  retryCooldownMs?: number;
 };
+
+/** A browse that the source refused, so the candidate was never read. */
+type BrowseResult = { ok: true; channel: YouTubeChannel | null } | { ok: false };
 
 export function emptyCounters(): HfIngestCounters {
   return { kept: 0, duplicates: 0, outOfBand: 0, noContact: 0, unreadable: 0, errors: 0, checked: 0 };
@@ -83,12 +112,83 @@ function isRetryable(error: unknown) {
   return error instanceof YouTubeApiError && error.code === "RETRYABLE";
 }
 
+/** Which wall a retryable error was: the source throttling us, or it not answering. */
+function stopReasonOf(error: unknown): HfStopReason {
+  const status = error instanceof YouTubeApiError ? error.status : 0;
+  return status === 429 || status === 503 ? "rate-limit" : "network";
+}
+
 export async function enrichHfCandidates(
   input: EnrichHfInput,
 ): Promise<{ counters: HfIngestCounters; stopped: HfStopReason }> {
   const live = emptyCounters();
   const startedAt = Date.now();
   let stopped: HfStopReason = null;
+
+  const retryableAttempts = Math.max(
+    0,
+    Math.floor(input.retryableAttempts ?? HF_RETRYABLE_ATTEMPTS),
+  );
+  const retryCooldownMs = Math.max(0, input.retryCooldownMs ?? HF_RETRY_COOLDOWN_MS);
+
+  /**
+   * One cooldown window for the whole batch, not one per worker.
+   *
+   * Eight workers each sleeping their own minute would resume in eight bursts;
+   * parking them until the same instant gives the instance one quiet window.
+   * A window that outlives what is left of the run is not a retry — sleeping
+   * through the budget would end the run having crawled nothing — so the caller
+   * stops instead.
+   */
+  let cooldownUntil = 0;
+  const waitForCooldown = async (): Promise<boolean> => {
+    const now = Date.now();
+    if (cooldownUntil <= now) cooldownUntil = now + retryCooldownMs;
+    const wait = cooldownUntil - Date.now();
+    if (now + Math.max(0, wait) > startedAt + input.maxRunMs) return false;
+    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+    return true;
+  };
+
+  /**
+   * One channel browse, tolerant of a source that answers 429 / 503 / a timeout.
+   *
+   * `{ ok: false }` means the candidate was never read: the caller must leave it
+   * pending, not settle it as unreadable. Anything that is not retryable —
+   * including the quota wall — is rethrown for the caller's own branches.
+   */
+  const browseChannel = async (channelId: string): Promise<BrowseResult> => {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        const [found] = await input.client.listChannels([channelId]);
+        return { ok: true, channel: found ?? null };
+      } catch (error) {
+        if (!isRetryable(error)) throw error;
+        /* Another candidate already gave up: the rest must not walk back into
+           the same wall and fill the log with the same warning. */
+        if (stopped) return { ok: false };
+        if (attempt >= retryableAttempts) {
+          stopped = stopReasonOf(error);
+          logger.warn("hf ingest browse stopped by the source", {
+            channelId,
+            status: error instanceof YouTubeApiError ? error.status : 0,
+            attempts: attempt + 1,
+          });
+          return { ok: false };
+        }
+        if (!(await waitForCooldown())) {
+          stopped = stopReasonOf(error);
+          logger.warn("hf ingest cooldown outlived the run", { channelId });
+          return { ok: false };
+        }
+        logger.warn("hf ingest retrying a limited browse", {
+          channelId,
+          attempt: attempt + 1,
+          cooldownMs: retryCooldownMs,
+        });
+      }
+    }
+  };
 
   /**
    * Returns the bucket this candidate fell into, or null when it was left
@@ -116,21 +216,17 @@ export async function enrichHfCandidates(
 
     let channel: YouTubeChannel | null = null;
     try {
-      const [found] = await input.client.listChannels([candidate.channelId]);
-      channel = found ?? null;
+      const browsed = await browseChannel(candidate.channelId);
+      /* The source refused this browse: the candidate was never read, so it
+         stays pending for a later run instead of being settled as unreadable. */
+      if (!browsed.ok) return null;
+      channel = browsed.channel;
     } catch (error) {
       if (error instanceof YouTubeApiError && error.code === "QUOTA") {
         /* Every remaining channel would fail the same way: stop instead of
            walking into the wall for hours. */
         stopped = "quota";
         logger.warn("hf ingest quota reached", { channelId: candidate.channelId });
-        return null;
-      }
-      if (isRetryable(error)) {
-        /* One rate limit stops the batch: seven more workers would crawl into
-           the same wall and fill the log with the same warning. */
-        stopped = "rate-limit";
-        logger.warn("hf ingest browse rate limited", { channelId: candidate.channelId });
         return null;
       }
       live.errors += 1;
