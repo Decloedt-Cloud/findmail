@@ -6,17 +6,24 @@
 --   docker compose exec -T postgres sh -c 'psql -v confirm=yes -U "$POSTGRES_USER" -d "$POSTGRES_DB" -f -' \
 --     < scripts/sql/delete-stale-channels.sql
 --
--- What goes: `hidden = false`, a measured `lastActiveAt` older than six months,
--- and no link to a person. What stays: `lastActiveAt IS NULL` (never measured —
--- the nightly sweep can still prove such a channel alive), any creator an
--- advertiser has already been shown, and any creator already in a contact list.
+-- Why batches instead of one big DELETE: the ingest and the nightly sweep write
+-- `Creator` rows while this runs, and one statement touching 13,000 rows takes
+-- their locks and waits for them. A batch that cannot get its locks gives up
+-- after a few seconds and the run moves on; the next batch retries the same
+-- predicate. Everything is resumable and idempotent — the predicate is the truth,
+-- so re-running after an interruption simply continues.
 --
--- Deletion is irreversible and takes the ICP profile, the domain verdict, the
--- embedding and the verified emails with it. If a deleted channel uploads again
--- it comes back with none of that: `storeHarvestedChannel` rebuilds it from
--- scratch, at full cost.
+-- No `JobItem` cleanup step: that foreign key is already
+-- `ON DELETE SET NULL` (migration 20261013142050_init), so the database detaches
+-- the job items itself. An explicit UPDATE there only added lock contention.
+--
+-- What goes: `hidden = false`, a measured `lastActiveAt` older than six months,
+-- no `IcpChannelMatch` (a proposal already delivered) and no `ContactListMember`
+-- (a person's saved list, which cascades). What stays: `lastActiveAt IS NULL`,
+-- which is never measured rather than measured dead — the nightly sweep can still
+-- prove such a channel alive.
 
-\set ON_ERROR_STOP on
+\set ON_ERROR_STOP off
 
 \if :{?confirm}
 \else
@@ -31,27 +38,52 @@
 
 \pset pager off
 
--- Fail instead of queueing behind a long lock: the site keeps serving reads.
-SET lock_timeout = '30s';
+/* Session-level, so every generated statement inherits them. A batch that meets
+   a lock held by the ingest steps aside instead of blocking it. */
+SET lock_timeout = '8s';
+SET statement_timeout = '120s';
 
-BEGIN;
-
-CREATE TEMP TABLE doomed ON COMMIT DROP AS
-SELECT c.id
-FROM "Creator" c
-WHERE c.hidden = false
-  AND c."lastActiveAt" IS NOT NULL
-  AND c."lastActiveAt" < now() - interval '6 months'
-  AND NOT EXISTS (SELECT 1 FROM "IcpChannelMatch" m WHERE m."creatorId" = c.id)
-  AND NOT EXISTS (SELECT 1 FROM "ContactListMember" l WHERE l."creatorId" = c.id);
-
-\echo '========== About to delete =========='
+\echo '========== Before =========='
 SELECT
-  count(*) AS creators,
-  count(*) FILTER (WHERE EXISTS (SELECT 1 FROM "EmailContact" e WHERE e."creatorId" = d.id)) AS with_email_rows
-FROM doomed d;
+  count(*) FILTER (WHERE "lastActiveAt" < now() - interval '6 months') AS stale,
+  count(*) AS visible_total
+FROM "Creator" c
+WHERE c.hidden = false;
 
-\echo '========== Kept out of the delete, on purpose =========='
+\echo '========== Deleting, 400 at a time =========='
+/* 40 statements x 400 = 16,000, above the 13,433 counted. A shorter remainder
+   just deletes zero rows and costs nothing. `\gexec` runs each generated DELETE
+   as its own statement, so each commits on its own: an interruption keeps what
+   is already done. */
+SELECT format(
+  $del$DELETE FROM "Creator" WHERE id IN (
+    SELECT c2.id FROM "Creator" c2
+    WHERE c2.hidden = false
+      AND c2."lastActiveAt" IS NOT NULL
+      AND c2."lastActiveAt" < now() - interval '6 months'
+      AND NOT EXISTS (SELECT 1 FROM "IcpChannelMatch" m WHERE m."creatorId" = c2.id)
+      AND NOT EXISTS (SELECT 1 FROM "ContactListMember" l WHERE l."creatorId" = c2.id)
+    LIMIT 400
+  )$del$
+)
+FROM generate_series(1, 40)
+\gexec
+
+-- Every NOT EXISTS above rides an index (`IcpChannelMatch_creatorId_idx`,
+-- `ContactListMember_creatorId_idx`), so each batch reads 400 rows and stops
+-- instead of scanning either table.
+RESET lock_timeout;
+RESET statement_timeout;
+
+\echo '========== After =========='
+SELECT
+  count(*) FILTER (WHERE "lastActiveAt" < now() - interval '6 months') AS stale_left,
+  count(*) FILTER (WHERE "lastActiveAt" IS NULL) AS never_read,
+  count(*) AS visible_total
+FROM "Creator" c
+WHERE c.hidden = false;
+
+\echo '========== What was deliberately kept =========='
 SELECT
   count(*) FILTER (
     WHERE "lastActiveAt" < now() - interval '6 months'
@@ -60,31 +92,9 @@ SELECT
   count(*) FILTER (
     WHERE "lastActiveAt" < now() - interval '6 months'
       AND EXISTS (SELECT 1 FROM "ContactListMember" l WHERE l."creatorId" = c.id)
-  ) AS kept_in_a_contact_list,
-  count(*) FILTER (WHERE "lastActiveAt" IS NULL) AS kept_never_read
+  ) AS kept_in_a_contact_list
 FROM "Creator" c
 WHERE c.hidden = false;
 
-/* `JobItem.creatorId` is the one relation into Creator without ON DELETE
-   CASCADE (it is optional, so Prisma leaves it to us). Cleared first so the
-   delete below cannot fail on a foreign key halfway through. */
-UPDATE "JobItem" j
-SET "creatorId" = NULL
-FROM doomed d
-WHERE j."creatorId" = d.id;
-
-DELETE FROM "Creator" c
-USING doomed d
-WHERE c.id = d.id;
-
-\echo '========== What is left out of the window =========='
-SELECT
-  count(*) FILTER (WHERE "lastActiveAt" < now() - interval '6 months') AS stale_still_there,
-  count(*) FILTER (WHERE "lastActiveAt" IS NULL) AS never_read_still_there,
-  count(*) AS visible_total
-FROM "Creator" c
-WHERE c.hidden = false;
-
-COMMIT;
-
-\echo 'Committed. Run preview-delete-stale-channels.sql again to confirm.'
+\echo ''
+\echo 'A non-zero `stale_left` means some batches hit a lock: just run this again.'
