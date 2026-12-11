@@ -374,7 +374,7 @@ model JobCandidate {
   data      Json
   /// Set once this candidate is settled. NULL means still to browse.
   doneAt    DateTime?
-  /// How it ended: kept · duplicate · outOfBand · noContact · unreadable · error.
+  /// How it ended: kept · duplicate · outOfBand · noContact · stale · unreadable · error.
   outcome   String?
   createdAt DateTime      @default(now())
 

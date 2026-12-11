@@ -376,6 +376,7 @@ export async function runHarvestIcp(jobId: string) {
     outOfBand: 0,
     missingCountry: 0,
     noContact: 0,
+    stale: 0,
     errors: 0,
     countryFromContent: 0,
   };
@@ -694,7 +695,8 @@ export async function runHarvestIcp(jobId: string) {
           { channel, outcome, region: country, keyword: domain.query },
           client,
         );
-        if (stored.dropped || !stored.creatorId) live.noContact += 1;
+        if (stored.dropped === "stale") live.stale += 1;
+        else if (stored.dropped || !stored.creatorId) live.noContact += 1;
         else live.kept += 1;
       } catch (error) {
         live.errors += 1;
@@ -728,7 +730,8 @@ export async function runHarvestIcp(jobId: string) {
     const funnel =
       `${live.kept} kept · ${live.checked} browsed · ` +
       `${live.outOfBand} outside 5k–1M · ${live.missingCountry} wrong country · ` +
-      `${live.noContact} no contact · ${live.duplicates} already in the catalog` +
+      `${live.noContact} no contact · ${live.stale} no upload in the last 6 months · ` +
+      `${live.duplicates} already in the catalog` +
       (live.countryFromContent > 0 ? ` · ${live.countryFromContent} country proven from its own content` : "");
     const message = rateLimited
       ? `Invidious asked us to slow down — next slice after ${new Date(cooldownUntil!).toISOString()}.`

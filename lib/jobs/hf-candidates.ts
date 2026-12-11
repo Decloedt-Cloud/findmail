@@ -27,6 +27,7 @@ const OUTCOME_COUNTER: Record<HfCandidateOutcome, keyof HfIngestCounters> = {
   duplicate: "duplicates",
   outOfBand: "outOfBand",
   noContact: "noContact",
+  stale: "stale",
   unreadable: "unreadable",
   error: "errors",
 };

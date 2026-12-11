@@ -19,10 +19,18 @@ export type StoredMatchCriteria = {
   publishesShorts: boolean | null;
 };
 
+/** The language still has to be read and stored. Null is a channel never read. */
+export function languageReadDue(
+  stored: Pick<StoredMatchCriteria, "languageCheckedAt" | "languageReadVersion"> | null,
+): boolean {
+  if (!stored) return true;
+  return stored.languageCheckedAt == null || stored.languageReadVersion < LANGUAGE_READ_VERSION;
+}
+
 /** A stored channel still needs one YouTube read before matching can use it. */
 export function needsMatchRead(creator: StoredMatchCriteria | null): boolean {
   if (!creator) return true;
-  const languageDue = creator.languageCheckedAt == null || creator.languageReadVersion < LANGUAGE_READ_VERSION;
+  const languageDue = languageReadDue(creator);
   const countriesDue = creator.contentCountries == null;
   const viewsDue = creator.averageViews == null || creator.lastActiveAt == null;
   const videosDue = readRecentPublicVideos(creator.recentPublicVideos).length === 0;
@@ -63,6 +71,52 @@ export function matchCriteriaPatch(spoken: SpokenLanguageRead, languageDue: bool
 }
 
 /**
+ * The one channel read behind both admission and matching.
+ *
+ * `storeHarvestedChannel` runs this *before* it stores anything, so the activity
+ * bar that admits the row and the criteria written on it come from the same
+ * read. Two separate reads could disagree, and only one of them decides whether
+ * the row is ever proposable.
+ *
+ * A channel whose language is already settled is read without comments: the
+ * comment calls are the expensive part, and they only serve the language signal.
+ */
+export async function readMatchCriteria(
+  client: CatalogClient,
+  youtubeChannelId: string,
+  languageDue: boolean,
+  options?: { commentVideos?: number },
+): Promise<SpokenLanguageRead> {
+  return readSpokenLanguage(
+    client,
+    youtubeChannelId,
+    undefined,
+    languageDue
+      ? options?.commentVideos != null
+        ? { commentVideos: options.commentVideos }
+        : undefined
+      : { comments: false, uploadSample: STATS_SAMPLE },
+  );
+}
+
+/**
+ * Writes a read the caller already paid for.
+ *
+ * Exists so a caller that had to read a channel to decide on it does not pay for
+ * a second read just to store the answer. Returns whether anything was written.
+ */
+export async function saveMatchCriteria(
+  creatorId: string,
+  spoken: SpokenLanguageRead,
+  languageDue: boolean,
+): Promise<boolean> {
+  const data = matchCriteriaPatch(spoken, languageDue);
+  if (!data) return false;
+  await prisma.creator.update({ where: { id: creatorId }, data });
+  return true;
+}
+
+/**
  * Reads a channel once when language, views, format, or recent videos are missing.
  * A channel whose language is already current is read without comments.
  *
@@ -78,18 +132,7 @@ export async function fillMissingMatchCriteria(
   options?: { commentVideos?: number },
 ) {
   if (!needsMatchRead(stored)) return;
-  const languageDue = stored == null || stored.languageCheckedAt == null || stored.languageReadVersion < LANGUAGE_READ_VERSION;
-  const spoken = await readSpokenLanguage(
-    client,
-    youtubeChannelId,
-    undefined,
-    languageDue
-      ? options?.commentVideos != null
-        ? { commentVideos: options.commentVideos }
-        : undefined
-      : { comments: false, uploadSample: STATS_SAMPLE },
-  );
-  const data = matchCriteriaPatch(spoken, languageDue);
-  if (!data) return;
-  await prisma.creator.update({ where: { id: creatorId }, data });
+  const languageDue = languageReadDue(stored);
+  const spoken = await readMatchCriteria(client, youtubeChannelId, languageDue, options);
+  await saveMatchCriteria(creatorId, spoken, languageDue);
 }

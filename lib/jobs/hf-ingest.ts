@@ -188,6 +188,8 @@ export type HfIngestLive = {
   duplicates: number;
   outOfBand: number;
   noContact: number;
+  /** In band and reachable, but no upload inside the activity window. */
+  stale: number;
   unreadable: number;
   errors: number;
 };
@@ -249,6 +251,7 @@ function emptyLive(target: number): HfIngestLive {
     duplicates: 0,
     outOfBand: 0,
     noContact: 0,
+    stale: 0,
     unreadable: 0,
     errors: 0,
   };
@@ -544,7 +547,16 @@ export async function ensureHfIngestJob(now = new Date()): Promise<string | null
   return id;
 }
 
-const COUNTER_KEYS = ["kept", "duplicates", "outOfBand", "noContact", "unreadable", "errors", "checked"] as const;
+const COUNTER_KEYS = [
+  "kept",
+  "duplicates",
+  "outOfBand",
+  "noContact",
+  "stale",
+  "unreadable",
+  "errors",
+  "checked",
+] as const;
 
 /** `live` = what this run settled before + this page, so a resume keeps its totals. */
 function mergeCounters(live: HfIngestLive, base: HfIngestCounters, page: HfIngestCounters) {
@@ -867,6 +879,7 @@ export async function runHfIngest(jobId: string, executionId?: string) {
     const summary =
       `${live.kept} kept · ${live.checked} browsed · ${live.outOfBand} outside ` +
       `${MIN_CREATOR_SUBSCRIBERS}–${MAX_CREATOR_SUBSCRIBERS} · ${live.noContact} no usable contact · ` +
+      `${live.stale} no upload in the last 6 months · ` +
       `${live.unreadable} unreadable · ${live.duplicates} already in the catalog · ${live.errors} errors` +
       (stopped === "quota"
         ? live.checked === 0

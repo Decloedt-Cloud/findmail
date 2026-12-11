@@ -40,6 +40,8 @@ export type HfIngestCounters = {
   duplicates: number;
   outOfBand: number;
   noContact: number;
+  /** In band and reachable, but no upload inside the activity window: not stored. */
+  stale: number;
   unreadable: number;
   errors: number;
   checked: number;
@@ -67,7 +69,14 @@ export const HF_RETRYABLE_ATTEMPTS = 2;
 export const HF_RETRY_COOLDOWN_MS = 60_000;
 
 /** What settled one candidate. Persisted, so a resumed run does not redo it. */
-export type HfCandidateOutcome = "kept" | "duplicate" | "outOfBand" | "noContact" | "unreadable" | "error";
+export type HfCandidateOutcome =
+  | "kept"
+  | "duplicate"
+  | "outOfBand"
+  | "noContact"
+  | "stale"
+  | "unreadable"
+  | "error";
 
 export type EnrichHfInput = {
   candidates: HfChannel[];
@@ -105,7 +114,7 @@ export type EnrichHfInput = {
 type BrowseResult = { ok: true; channel: YouTubeChannel | null } | { ok: false };
 
 export function emptyCounters(): HfIngestCounters {
-  return { kept: 0, duplicates: 0, outOfBand: 0, noContact: 0, unreadable: 0, errors: 0, checked: 0 };
+  return { kept: 0, duplicates: 0, outOfBand: 0, noContact: 0, stale: 0, unreadable: 0, errors: 0, checked: 0 };
 }
 
 function isRetryable(error: unknown) {
@@ -301,7 +310,13 @@ export async function enrichHfCandidates(
         input.client,
         { commentVideos: input.commentVideos },
       );
-      if (stored.dropped || !stored.creatorId) {
+      if (stored.dropped === "stale") {
+        /* In band and reachable, but no upload inside the activity window: the
+           writer refuses the row outright, so the catalog never counts a channel
+           no search can return. */
+        live.stale += 1;
+        settled = "stale";
+      } else if (stored.dropped || !stored.creatorId) {
         live.noContact += 1;
         settled = "noContact";
       } else {

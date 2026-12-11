@@ -13,6 +13,8 @@ export type HarvestLive = {
   outOfBand: number;
   missingCountry: number;
   noContact: number;
+  /** In band and reachable, but no upload inside the activity window. */
+  stale: number;
   errors: number;
   /** Kept with a country read from its texts, because About had none. */
   countryFromContent: number;
@@ -40,6 +42,7 @@ export function readHarvestLive(raw: unknown): HarvestLive | null {
     outOfBand: count(live.outOfBand),
     missingCountry: count(live.missingCountry),
     noContact: count(live.noContact),
+    stale: count(live.stale),
     errors: count(live.errors),
     countryFromContent: count(live.countryFromContent),
   };

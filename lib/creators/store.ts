@@ -39,9 +39,6 @@ export async function saveDiscoveredChannel(
     viewCount: viewCount(channel.viewCount),
     thumbnailUrl: channel.thumbnailUrl,
     keywords: channel.keywords,
-    recentVideoPublishedAt: dateOrNull(channel.recentVideoPublishedAt),
-    lastActiveAt: dateOrNull(channel.lastActiveAt),
-    averageViews: channel.averageViews,
     averageViewsMethod: channel.averageViewsMethod,
     ...(typeof channel.publishesLongForm === "boolean" || typeof channel.publishesShorts === "boolean"
       ? {
@@ -59,6 +56,24 @@ export async function saveDiscoveredChannel(
     relevanceScore: channel.relevanceScore,
     lastMetadataSyncAt: new Date(),
     discoverySource: meta.source ?? "YOUTUBE_SEARCH",
+  } satisfies Prisma.CreatorUpdateInput;
+
+  /**
+   * The activity the caller actually measured, kept out of `data` on purpose.
+   *
+   * `discoveredFromHarvest` carries none: the harvest stores the channel through
+   * this writer and reads its uploads afterwards, so it fills these with null.
+   * Spreading that into an update erased the date an earlier read had published
+   * — a live channel left with `lastActiveAt = NULL`, invisible to every match
+   * until the night sweep happened to reach it. A re-store now writes only the
+   * activity it really has; a fresh row still starts from null.
+   */
+  const measuredActivity = {
+    ...(dateOrNull(channel.recentVideoPublishedAt)
+      ? { recentVideoPublishedAt: dateOrNull(channel.recentVideoPublishedAt) }
+      : {}),
+    ...(dateOrNull(channel.lastActiveAt) ? { lastActiveAt: dateOrNull(channel.lastActiveAt) } : {}),
+    ...(channel.averageViews != null ? { averageViews: channel.averageViews } : {}),
   } satisfies Prisma.CreatorUpdateInput;
 
   const website =
@@ -87,6 +102,7 @@ export async function saveDiscoveredChannel(
       where: { id: existing.id },
       data: {
         ...data,
+        ...measuredActivity,
         ...(channel.officialWebsiteUrl ? website : {}),
         ...(emailStatus ? { emailSearchStatus: emailStatus } : {}),
         hidden: false,
@@ -101,6 +117,9 @@ export async function saveDiscoveredChannel(
       data: {
         youtubeChannelId: channel.id,
         ...data,
+        recentVideoPublishedAt: dateOrNull(channel.recentVideoPublishedAt),
+        lastActiveAt: dateOrNull(channel.lastActiveAt),
+        averageViews: channel.averageViews,
         ...website,
         ...(emailStatus ? { emailSearchStatus: emailStatus } : {}),
         discoveredAt: new Date(),
@@ -115,6 +134,7 @@ export async function saveDiscoveredChannel(
       where: { youtubeChannelId: channel.id },
       data: {
         ...data,
+        ...measuredActivity,
         ...(channel.officialWebsiteUrl ? website : {}),
         ...(emailStatus ? { emailSearchStatus: emailStatus } : {}),
         hidden: false,
