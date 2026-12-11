@@ -14,7 +14,17 @@ function feedInterval() {
 
 export type FeedActivity =
   | { kind: "active"; publishedAt: string }
-  | { kind: "inactive" }
+  /**
+   * Measured, not assumed: the feed listed entries and the newest one is outside
+   * the activity window. Always carries the date it measured, so a caller may
+   * prune on this verdict.
+   *
+   * A feed with no parsable entry is `unavailable`, never this: an interstitial
+   * served with 200, a channel with no uploads, and a feed whose shape changed
+   * all look identical from here, and none of them is evidence that a live
+   * channel went quiet. Deleting a creator on that reading cannot be undone.
+   */
+  | { kind: "inactive"; publishedAt: string }
   | { kind: "missing" }
   | { kind: "unavailable" }
   | { kind: "rate-limited" };
@@ -42,7 +52,10 @@ export function activityFromFeed(status: number, body: string, now = new Date())
   if (status === 404 || status === 410) return { kind: "missing" };
   if (status !== 200) return { kind: "unavailable" };
   const publishedAt = latestFeedPublishedAt(body);
-  if (!publishedAt || !isRecentlyActive(publishedAt, now)) return { kind: "inactive" };
+  /* Nothing parsable: not a measurement. See `FeedActivity`: the sweep may only
+     prune on `inactive`, and `inactive` always carries a date. */
+  if (!publishedAt) return { kind: "unavailable" };
+  if (!isRecentlyActive(publishedAt, now)) return { kind: "inactive", publishedAt };
   return { kind: "active", publishedAt };
 }
 

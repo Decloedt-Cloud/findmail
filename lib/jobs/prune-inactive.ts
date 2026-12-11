@@ -63,7 +63,7 @@ export async function runPruneInactiveChannels(jobId: string) {
   };
   let cursor = readCursor(job.payload);
   let processed = job.processedRecords;
-  const removed = job.successCount;
+  let removed = job.successCount;
   let skipped = job.failureCount;
   const samples: PayloadSample[] = Array.isArray((job.payload as PrunePayload | null)?.samples)
     ? [...((job.payload as PrunePayload).samples as PayloadSample[])]
@@ -124,7 +124,7 @@ export async function runPruneInactiveChannels(jobId: string) {
           pushSample(samples, {
             subject: creator.channelName || creator.youtubeChannelId,
             outcome: "Feed unavailable",
-            reason: "YouTube uploads feed was unavailable. Channel left in the catalog — this sweep does not delete creators.",
+            reason: "The uploads feed could not be read, so inactivity was not measured. The channel stays in the catalog and is read again on a later run.",
           });
           logger.warn("uploads feed skipped", { creatorId: creator.id, channelId: creator.youtubeChannelId });
         } else if (activity.kind === "active") {
@@ -135,8 +135,45 @@ export async function runPruneInactiveChannels(jobId: string) {
               data: { lastActiveAt: published, recentVideoPublishedAt: published, lastMetadataSyncAt: new Date() },
             });
           }
+        } else if (activity.kind === "inactive") {
+          const published = new Date(activity.publishedAt);
+          /* Measured outside the window the matcher applies (`catalogWhere` ->
+             `activeSince()`), so no search can ever return this row: it is
+             removed. The date is real — `activityFromFeed` only reports
+             `inactive` when it read one.
+             Two links outrank the measurement, and both keep the row:
+             `icpChannels` is a proposal an advertiser already received, and
+             `listMembers` is a person's saved list (which cascades on delete).
+             `hidden` is a "do not contact" decision, so it is honoured too. */
+          const deleted = await prisma.creator.deleteMany({
+            where: {
+              id: creator.id,
+              hidden: false,
+              icpChannels: { none: {} },
+              listMembers: { none: {} },
+            },
+          });
+          if (deleted.count > 0) {
+            removed += 1;
+          } else {
+            skipped += 1;
+            pushSample(samples, {
+              subject: creator.channelName || creator.youtubeChannelId,
+              outcome: "Kept",
+              reason: "Outside the 6-month window, but already delivered to an advertiser, saved in a contact list, or hidden. Kept on purpose.",
+            });
+            /* Stored, not removed. Recording the measured date is what ends the
+               nightly re-read: the sweep's queue is `lastActiveAt` older than
+               the recheck margin, so a kept row it never dates stays due for
+               ever and the next run pays the same request again. */
+            await prisma.creator.updateMany({
+              where: { id: creator.id },
+              data: { lastActiveAt: published, recentVideoPublishedAt: published, lastMetadataSyncAt: new Date() },
+            });
+          }
         }
-        // Inactive / missing feeds are kept on purpose — this sweep never deletes creators.
+        // `missing` (404/410) is left alone: a channel gone from YouTube is not
+        // proof enough on its own for an automatic delete.
         processed += 1;
         cursor = creator.id;
       }

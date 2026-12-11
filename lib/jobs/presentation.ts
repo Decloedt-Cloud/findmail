@@ -78,7 +78,7 @@ const HELP: Record<string, string> = {
   MATCH_ICP_CHANNELS:
     "Matched channels fit this brand ICP. Inspected is how many candidates were looked at during the run.",
   PRUNE_INACTIVE_CHANNELS:
-    "This sweep refreshes activity from the YouTube uploads feed. Feed-unavailable channels are counted as skipped and kept — it does not delete creators. Open record details for examples.",
+    "This sweep refreshes activity from the YouTube uploads feed. A channel whose newest upload is outside the 6-month window is removed, unless an advertiser already received it or a person saved it in a contact list — those are kept and dated. Feed-unavailable channels are counted as skipped and kept. Open record details for examples.",
   BUILD_ICP_CSV:
     "Searches the taxonomy via Invidious (or YouTube), keeps PUBLIC 5k–1M channels with a declared About country and not already in the catalog, writes a staged CSV, then queues an import. Cancel stops the build; rows already flushed stay on disk until the next run.",
   HARVEST_ICP_CHANNELS:
