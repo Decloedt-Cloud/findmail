@@ -1,7 +1,7 @@
 /**
  * Sampling one public Hugging Face dataset of YouTube channels.
  *
- * The dataset is 9.2M records in one 14.7 GB Parquet file. We never download
+ * The dataset is 23.8M records in one 43.9 GB Parquet file. We never download
  * it: the Hugging Face datasets-server pages the rows over HTTP. Rows are read
  * at random offsets, which gives an unbiased draw over the whole population
  * instead of the first N rows of a file whose order means nothing.
@@ -25,11 +25,18 @@
 import { MAX_CREATOR_SUBSCRIBERS, MIN_CREATOR_SUBSCRIBERS } from "@/lib/constants";
 import { SLICE_COUNTRIES } from "@/lib/jobs/harvest-slice";
 
-export const HF_DATASET = "ScrapeExchange/youtube-channel-9m-plus";
+/**
+ * The upstream dataset. It is renamed (`9m-plus` → `7m-plus` → `23m-plus` …)
+ * as scrape.exchange republishes it, and a renamed name is an error on every
+ * page, not a slower run — see `isFatalDatasetError` below, and check
+ * `https://datasets-server.huggingface.co/is-valid?dataset=<name>` before
+ * bumping it.
+ */
+export const HF_DATASET = "ScrapeExchange/youtube-channel-23m-plus";
 const HF_CONFIG = "boinko-youtube-channel-0.0.2";
 const HF_SPLIT = "train";
 /** `num_rows_total` from the datasets-server, needed to pick random offsets. */
-const TOTAL_ROWS = 9_219_002;
+const TOTAL_ROWS = 23_777_467;
 const PAGE_SIZE = 100;
 
 /**
@@ -56,6 +63,22 @@ const DEFAULT_GAP_MS = 800;
 const PROGRESS_INTERVAL_MS = 5_000;
 /** How long one page may keep retrying before the run gives up on it. */
 const PAGE_BUDGET_MS = 10 * 60 * 1000;
+
+/**
+ * Errors that answer the same way on *every* page: the dataset was renamed,
+ * removed, gated, or the config/split no longer exists. `HTTP 401/403/404` is
+ * in the same family — the datasets-server answers it when the name is wrong.
+ *
+ * Retrying those is not slow, it is silent: each page would burn the whole
+ * `PAGE_BUDGET_MS` and the run would look frozen for days while writing its
+ * heartbeat. They end the run instead, with Hugging Face's own message.
+ */
+const FATAL_DATASET_ERROR =
+  /renamed|does not exist|not found|unknown (dataset|config|split)|unsupported dataset|invalid (dataset|config|split)|http 40[134]/i;
+
+function isFatalDatasetError(message: string): boolean {
+  return FATAL_DATASET_ERROR.test(message);
+}
 
 type HfRow = {
   channel_id: string | null;
@@ -253,8 +276,13 @@ async function fetchPage(offset: number): Promise<HfRow[]> {
       const payload = (await response.json()) as { rows?: { row: HfRow }[]; error?: string };
       if (payload.error) {
         lastError = payload.error;
+        /* The name is gone: waiting ten minutes on this page only makes the
+           run look alive while it can never read a row. */
+        if (isFatalDatasetError(payload.error)) break;
         if (/index is loading|may take longer/i.test(payload.error)) await sleep(30_000);
         else if (/too many requests|rate/i.test(payload.error)) await sleep(10_000);
+        /* Unclassified: back off a little instead of hammering the server. */
+        else await sleep(5_000);
         continue;
       }
       return (payload.rows ?? []).map((entry) => entry.row);
@@ -318,8 +346,9 @@ export async function sampleHfChannels(options: SampleOptions): Promise<SampleRe
       pages += 1;
       if (result.status === "rejected") {
         const message = result.reason instanceof Error ? result.reason.message : String(result.reason);
-        /* Nothing to wait for: every page would fail the same way. */
-        if (message.includes("HF_TOKEN")) {
+        /* Nothing to wait for: every page would fail the same way. A renamed
+           dataset lands here too — the page threw on its first answer. */
+        if (message.includes("HF_TOKEN") || isFatalDatasetError(message)) {
           fatal = message;
           break;
         }

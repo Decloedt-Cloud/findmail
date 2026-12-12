@@ -173,7 +173,9 @@ If nothing starts: check the worker (`docker compose logs worker`), Redis, and t
 
 ### Hugging Face ingest (scheduled job)
 
-`import:hf-ingest` fills the catalog from the public **ScrapeExchange/youtube-channel-9m-plus** dataset: rows are read at random offsets over HTTP (the 14.7 GB Parquet file is never downloaded), filtered on the dataset's own subscriber band and markets, then each channel is browsed and kept only when it passes the same bar as the harvest. It writes through `storeHarvestedChannel`, so a channel arrives with its **ICP profile, domain, match criteria and embedding** — there is no second import.
+`import:hf-ingest` fills the catalog from the public **ScrapeExchange/youtube-channel-23m-plus** dataset: rows are read at random offsets over HTTP (the 43.9 GB Parquet file is never downloaded), filtered on the dataset's own subscriber band and markets, then each channel is browsed and kept only when it passes the same bar as the harvest. It writes through `storeHarvestedChannel`, so a channel arrives with its **ICP profile, domain, match criteria and embedding** — there is no second import.
+
+The dataset name is upstream (`lib/hf/sample.ts`) and scrape.exchange renames it on republish: when `https://datasets-server.huggingface.co/is-valid?dataset=<name>` says `"The dataset has been renamed"`, every page answers the same way, so the run fails with that message instead of sampling nothing for hours. Bump `HF_DATASET` and `TOTAL_ROWS` together.
 
 The same pipeline also runs as a tracked job, so it appears on the dashboard and in Processing jobs, with a progress bar, a cancel button and stale-run recovery:
 

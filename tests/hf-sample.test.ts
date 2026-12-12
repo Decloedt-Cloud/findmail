@@ -61,4 +61,34 @@ describe("Hugging Face sampling", () => {
     expect(result.channels).toHaveLength(0);
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
+
+  it("stops on the first page when Hugging Face says the dataset was renamed", async () => {
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        error: "The dataset has been renamed. Please use the current dataset name.",
+      }),
+      headers: new Headers(),
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    const result = await sampleHfChannels({ target: 10, maxPages: 5, gapMs: 0, markets: ["FR"] });
+    expect(result.channels).toHaveLength(0);
+    expect(result.fatal).toContain("renamed");
+    /* One page, not five: a name that is gone is gone on every offset. */
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops on the first page when the dataset answers 404", async () => {
+    const fetchMock = vi.fn(async () => ({
+      ok: false,
+      status: 404,
+      json: async () => ({}),
+      headers: new Headers(),
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    const result = await sampleHfChannels({ target: 10, maxPages: 5, gapMs: 0, markets: ["FR"] });
+    expect(result.fatal).toContain("HTTP 404");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
 });
