@@ -60,6 +60,7 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
+killed_lots=0
 while true; do
   printf 'starting lot of %s\n' "$lot"
   : > "$lot_log"
@@ -73,9 +74,23 @@ while true; do
   child=
   set -e
   if [ "$status" -ne 0 ]; then
+    # 137 / 143 = SIGKILL / SIGTERM: the container was recreated by a deploy
+    # or restarted, not the lot itself failing. Resume instead of ending the
+    # whole backlog on a transient kill. A bounded number of retries keeps a
+    # genuinely broken container from looping forever.
+    if [ "$status" -eq 137 ] || [ "$status" -eq 143 ]; then
+      killed_lots=$((killed_lots + 1))
+      if [ "$killed_lots" -le 5 ]; then
+        printf 'lot interrupted (exit %s), retrying in 15s\n' "$status"
+        sleep 15
+        continue
+      fi
+      printf 'lot interrupted (exit %s) five times, stopping\n' "$status"
+    fi
     printf 'lot failed (exit %s), stopping\n' "$status"
     exit "$status"
   fi
+  killed_lots=0
   if grep -q "stopped: YouTube quota" "$lot_log"; then
     exit 0
   fi
