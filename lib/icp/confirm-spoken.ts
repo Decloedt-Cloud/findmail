@@ -12,7 +12,13 @@ import type { RecentPublicVideoEvidence } from "@/lib/icp/domain-types";
 
 type Stop = () => Promise<void>;
 
-const CREATOR_COMMENT_VIDEOS = 30;
+/**
+ * Comment reads are a fallback for a channel whose titles and descriptions named
+ * no language. They are the most expensive part of a read (one request per
+ * video), so they only run when the cheaper texts came back empty, and on a
+ * small sample: three replies settle the question without thirty requests.
+ */
+const CREATOR_COMMENT_VIDEOS = 3;
 const UPLOAD_SAMPLE = 200;
 /** Stored channels re-read on one search once the settled catalog comes up short. */
 const STORED_REREAD_LIMIT = 8;
@@ -256,6 +262,12 @@ export async function readSpokenLanguage(
   const uploads = channel.uploadsPlaylistId ? await client.listUploads(channel.uploadsPlaylistId, sample) : [];
   if (stop) await stop();
   let details = uploads.length ? await client.listVideos(uploads.map((item) => item.videoId)) : [];
+  /* A channel with fewer uploads than the 12-text sample cannot grow into the
+     bar by waiting: read every description it has instead of a 5-video sample,
+     and treat the read as complete once nothing is left to ask for. Without
+     this, a small channel whose titles name no language is held on every lot
+     and retried after the hold window forever. */
+  const shortChannel = uploads.length < 12;
   const buildPosts = (videos: YouTubeVideoDetails[]) => {
     const rows = videos.map((video) => ({
       id: video.id,
@@ -274,16 +286,24 @@ export async function readSpokenLanguage(
      titles name no language has no signal until the descriptions are read — and
      only then is the per-video request worth paying. */
   if (!channelLanguageRead(posts).language) {
-    const enriched = await enrichVideoDescriptions(client, details, stop);
+    const enriched = await enrichVideoDescriptions(
+      client,
+      details,
+      stop,
+      shortChannel ? uploads.length : DESCRIPTION_SAMPLE,
+    );
     if (enriched !== details) {
       details = enriched;
       posts = buildPosts(details);
     }
   }
-  if (options?.comments !== false) {
+  /* Comments only answer a question the titles and descriptions left open:
+     once those name a language, reading replies costs requests and changes
+     nothing. */
+  if (options?.comments !== false && !channelLanguageRead(posts).language) {
     /* Every comment read is one request, so the cap belongs to the caller: the
-       harvest keeps it at a handful, an import can afford the full sample. */
-    const commentVideos = Math.max(1, options?.commentVideos ?? CREATOR_COMMENT_VIDEOS);
+       harvest keeps it small, an import uses the default fallback sample. */
+    const commentVideos = Math.max(0, Math.floor(options?.commentVideos ?? CREATOR_COMMENT_VIDEOS));
     let fetched = 0;
     for (const post of posts) {
       if (stop) await stop();
@@ -292,7 +312,7 @@ export async function readSpokenLanguage(
       fetched += 1;
     }
   }
-  const read = channelLanguageRead(posts);
+  const read = channelLanguageRead(posts, { exhausted: shortChannel });
   const countries = readContentCountries(posts);
   const activity = await selectRecentPublicVideosWithFormat(details, aspectReader(client));
   const detailById = new Map(details.map((video) => [video.id, video]));

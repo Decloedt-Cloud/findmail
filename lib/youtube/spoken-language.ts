@@ -214,15 +214,28 @@ export function channelSpokenLanguages(videos: SpokenVideo[]): string[] {
   return [...spokenLanguageCounts(videos).keys()].sort();
 }
 
-/** A found language is final. A long sample that found nothing is final too. */
-export function channelLanguageRead(videos: SpokenVideo[]): { language: string | null; conclusive: boolean } {
+/**
+ * A found language is final. A long sample that found nothing is final too.
+ *
+ * `exhausted` says the reader had every upload the channel has (a channel with
+ * fewer than 12 videos can never reach the long-sample bar): there is no more
+ * text to ask for, so a read that found nothing is settled instead of being
+ * held and re-read forever.
+ */
+export function channelLanguageRead(
+  videos: SpokenVideo[],
+  options?: { exhausted?: boolean },
+): { language: string | null; conclusive: boolean } {
   let examined = 0;
   for (const video of videos) {
     if (video.title.trim()) examined += 1;
     if (descriptionText(video.description).trim()) examined += 1;
   }
   const language = channelSpokenLanguage(videos);
-  return { language, conclusive: Boolean(language) || examined >= 12 };
+  return {
+    language,
+    conclusive: Boolean(language) || examined >= 12 || options?.exhausted === true,
+  };
 }
 
 /** Languages joined for storage (`en,fr`). Null when none were confirmed. */

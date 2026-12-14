@@ -121,8 +121,9 @@ export async function saveMatchCriteria(
  * A channel whose language is already current is read without comments.
  *
  * `commentVideos` caps how many videos are asked for the creator's own comments.
- * Every comment read is one request, so a bulk path (the ICP harvest, forty
- * channels per run) passes a small number; a person's import keeps the default.
+ * Every comment read is one request, and comments are only read when titles and
+ * descriptions named no language. A bulk path (the ICP harvest, forty channels
+ * per run) passes a small number; a person's import keeps the default (3).
  */
 export async function fillMissingMatchCriteria(
   client: CatalogClient,

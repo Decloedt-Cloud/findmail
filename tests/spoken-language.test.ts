@@ -142,6 +142,17 @@ describe("spoken language", () => {
     ).conclusive).toBe(true);
   });
 
+  it("settles a short channel once every upload it has was read", () => {
+    const short = [
+      { title: "Episode 4" },
+      { title: "iPhone 16" },
+      { title: "GTX 4090" },
+    ];
+    expect(channelLanguageRead(short).conclusive).toBe(false);
+    expect(channelLanguageRead(short, { exhausted: true }).conclusive).toBe(true);
+    expect(channelLanguageRead(short, { exhausted: true }).language).toBeNull();
+  });
+
   it("reads a country the channel states, and ignores one passing mention", () => {
     expect(readContentCountries([
       { title: "", description: "Basée à Lyon. Vidéos chaque semaine.", about: true },

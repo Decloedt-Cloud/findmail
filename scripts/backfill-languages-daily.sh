@@ -18,6 +18,18 @@
 #   10 8 * * * cd /var/www/findmail && /bin/sh scripts/backfill-languages-daily.sh >> /var/log/findmail-language-backfill.log 2>&1
 set -eu
 cd "$(dirname "$0")/.."
+
+# One run at a time. The loop below can outlive the day (a backlog of thousands
+# of channels takes hours per lot), so without a lock today's cron starts a
+# second run beside yesterday's and both read the same channels in the same
+# order, doubling the requests on the catalog source. The second start exits
+# before touching the queue.
+exec 9>/var/lock/findmail-language-backfill.lock
+if ! flock -n 9; then
+  printf 'backfill already running, skipping this start\n'
+  exit 0
+fi
+
 lot=${1:-200}
 case $lot in
   ''|*[!0-9]*)
@@ -61,6 +73,7 @@ while true; do
   child=
   set -e
   if [ "$status" -ne 0 ]; then
+    printf 'lot failed (exit %s), stopping\n' "$status"
     exit "$status"
   fi
   if grep -q "stopped: YouTube quota" "$lot_log"; then
