@@ -222,19 +222,26 @@ export async function writeChannelIcpDetailed(channel: ChannelIcpSource): Promis
         body: requestBody(channel, attempt === 1 ? MAX_TOKENS : MAX_TOKENS_RETRY),
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
-      const body = (await response.json().catch(() => ({}))) as { choices?: DeepSeekChoice[] };
+      const body = (await response.json().catch(() => ({}))) as {
+        choices?: DeepSeekChoice[];
+        /* The provider's own refusal (a malformed request, a context limit).
+           Kept for the server log: `http-400` alone does not say what to fix. */
+        error?: { message?: string };
+      };
       const choice = body.choices?.[0];
       const content = choice?.message?.content ?? "";
       const finish = choice?.finish_reason ?? "";
       const parsed = diagnoseChannelIcp(content);
       if (response.ok && parsed.profile) return { profile: parsed.profile, generated: true };
       const retryable = response.ok || response.status === 429 || response.status >= 500;
+      const providerError = typeof body.error?.message === "string" ? body.error.message.slice(0, 300) : "";
       logger.warn(attempt === 1 && retryable ? "channel icp retry" : "channel icp fallback", {
         channelId: channel.id,
         attempt,
         status: response.status,
         ...(finish ? { finish } : {}),
         contentLength: content.length,
+        ...(providerError ? { providerError } : {}),
         ...(response.ok
           ? failureOf(content, finish)
           : { reason: `http-${response.status}`, fields: [], preview: parsed.diagnostic?.preview || "" }),

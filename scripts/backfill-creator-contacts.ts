@@ -1,6 +1,6 @@
 import { Prisma } from "@prisma/client";
 import "../lib/load-env";
-import { USABLE_CONTACT, hasPublicContact } from "../lib/creators/contact";
+import { USABLE_CONTACT, countsAsUsableContact } from "../lib/creators/contact";
 import { prisma } from "../lib/db";
 import { fetchPublicPage, fetchPublicText } from "../lib/email/crawl";
 import { EmailDiscoveryService } from "../lib/email/discovery";
@@ -144,22 +144,23 @@ async function main() {
           instagramUrl: true,
           twitterUrl: true,
           tiktokUrl: true,
+          /* Every stored address, so the same predicate as `USABLE_CONTACT`
+             decides success. A narrower select here counted a third-party
+             address as filled, while the catalog still refused it. */
           emails: {
-            where: {
-              emailAddress: { not: "" },
-              verificationStatus: { notIn: ["INVALID", "NOT_FOUND"] },
-            },
-            select: { id: true },
-            take: 1,
+            select: { emailAddress: true, verificationStatus: true, isThirdParty: true },
           },
         },
       });
-      const reachable = hasPublicContact({
-        instagramUrl: refreshed?.instagramUrl,
-        twitterUrl: refreshed?.twitterUrl,
-        tiktokUrl: refreshed?.tiktokUrl,
-        emailCount: refreshed?.emails.length ?? 0,
-      });
+      const reachable = Boolean(
+        refreshed &&
+          countsAsUsableContact({
+            instagramUrl: refreshed.instagramUrl,
+            twitterUrl: refreshed.twitterUrl,
+            tiktokUrl: refreshed.tiktokUrl,
+            emails: refreshed.emails,
+          }),
+      );
       if (reachable) {
         filled += 1;
         if (logEach) {

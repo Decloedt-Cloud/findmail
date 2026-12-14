@@ -188,6 +188,36 @@ describe("parseChannelIcp", () => {
     }
   });
 
+  it("keeps the provider's 400 message in the server log", async () => {
+    const previousKey = process.env.DEEPSEEK_API_KEY;
+    process.env.DEEPSEEK_API_KEY = "test-key";
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+      error: { message: "Maximum context length exceeded" },
+    }), { status: 400 })));
+
+    try {
+      const outcome = await writeChannelIcpDetailed({
+        id: "channel-1",
+        title: "chillotech",
+        description: "DevOps pour développeurs francophones",
+        keywords: ["devops"],
+        country: "FR",
+      });
+      expect(outcome.generated).toBe(false);
+      const last = JSON.parse(String(warn.mock.calls.at(-1)?.[0])) as Record<string, unknown>;
+      expect(last).toMatchObject({
+        msg: "channel icp fallback",
+        status: 400,
+        reason: "http-400",
+        providerError: "Maximum context length exceeded",
+      });
+    } finally {
+      if (previousKey === undefined) delete process.env.DEEPSEEK_API_KEY;
+      else process.env.DEEPSEEK_API_KEY = previousKey;
+    }
+  });
+
   it("tells padding apart from an empty answer", async () => {
     const previousKey = process.env.DEEPSEEK_API_KEY;
     process.env.DEEPSEEK_API_KEY = "test-key";
