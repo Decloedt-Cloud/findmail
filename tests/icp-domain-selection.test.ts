@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { modelCandidateCap, parseDomainSelection } from "@/lib/icp/select-creators";
+import { liveGateCandidateTarget } from "@/lib/icp/match-clock";
 
 const allowed = new Set(["fashion", "travel", "weak", "unsupported"]);
 
@@ -8,6 +9,20 @@ describe("modelCandidateCap", () => {
     expect(modelCandidateCap(0)).toBe(0);
     expect(modelCandidateCap(10)).toBe(20);
     expect(modelCandidateCap(50)).toBe(100);
+  });
+});
+
+describe("liveGateCandidateTarget", () => {
+  it("asks for a candidate pool above the matched target", () => {
+    expect(liveGateCandidateTarget(0)).toBe(0);
+    expect(liveGateCandidateTarget(20)).toBe(60);
+  });
+
+  it("never drops below the matched target when the clock is tight", () => {
+    const now = 1_000_000;
+    expect(liveGateCandidateTarget(20, now + 15_000, now)).toBe(20);
+    expect(liveGateCandidateTarget(20, now + 120_000, now)).toBe(40);
+    expect(liveGateCandidateTarget(20, now + 600_000, now)).toBe(60);
   });
 });
 

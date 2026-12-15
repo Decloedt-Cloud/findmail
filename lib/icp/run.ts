@@ -17,7 +17,7 @@ import { searchQueriesForIcp } from "@/lib/icp/deepseek";
 import { snapshotSearchLanguages } from "@/lib/icp/search-language";
 import { confirmSpokenCreatorIds, enrichVideoDescriptions, resumeUnreadCreators, skipSettledCountryMisses, skipSettledLanguageMisses } from "@/lib/icp/confirm-spoken";
 import { reuseStoredCreators } from "@/lib/icp/reuse";
-import { earlierDeadline, startMatchClock, budgetLabel } from "@/lib/icp/match-clock";
+import { earlierDeadline, startMatchClock, budgetLabel, liveGateCandidateTarget } from "@/lib/icp/match-clock";
 import { createStepTimer } from "@/lib/icp/step-timer";
 import { selectCreatorsForIcp } from "@/lib/icp/select-creators";
 import { upsertMatchedChannel } from "@/lib/icp/store";
@@ -177,6 +177,7 @@ export async function runMatchIcpChannels(processingJobId: string) {
       excludeCreatorIds: excludedCreatorIds,
       settledLanguage: true,
       stillCurrent,
+      deadlineAt: clock.at,
     });
     if (!(await stillCurrent())) {
       await releaseSupersededJob(processingJobId);
@@ -216,6 +217,7 @@ export async function runMatchIcpChannels(processingJobId: string) {
           excludeCreatorIds: [...new Set([...excludedCreatorIds, ...linkedIds.map((row) => row.creatorId)])],
           confirmIds: (ids) => confirmSpokenCreatorIds(catalogClient, ids, languages, stop, undefined, catalogReadDeadline),
           stillCurrent,
+          deadlineAt: catalogReadDeadline,
         });
         reused = Math.max(0, filled.linked - linkedBefore);
         remaining = Math.max(0, target - reused);
@@ -270,9 +272,12 @@ export async function runMatchIcpChannels(processingJobId: string) {
       });
       await markSearchPhase(brand.id, processingJobId, "youtube");
       steps.lap("writer", { queries: concepts.length });
+      /* The domain gate keeps only a fraction of read channels, so the live read
+         asks for a candidate pool above the matched target. The target still
+         counts the channels linked after the gate, never the candidates read. */
       found = await findAudienceChannels(
         concepts,
-        remaining,
+        liveGateCandidateTarget(remaining, clock.at),
         countries,
         skipChannelIds,
         languages,
@@ -408,6 +413,7 @@ export async function runMatchIcpChannels(processingJobId: string) {
         recentPublicVideos: creator.recentPublicVideos,
       })),
       limit: remaining,
+      deadlineAt: clock.at,
     });
     const selectedFresh = freshSelection.creatorIds;
     const deepseekSelected = selectedFresh.length;
@@ -561,12 +567,21 @@ export async function runMatchIcpChannels(processingJobId: string) {
       });
       return;
     }
-    /* A batch cut short by the run's clock is not a complete one. Saying so keeps
-       the Findmail job page honest and lets the next "search again" pick up the
+    /* The target counts links that survived the gate and the contact/ICP prune,
+       not candidates read. A run below it is not a complete batch: saying so
+       keeps the Findmail job page honest and lets "search again" pick up the
        rest instead of describing a finished list that stopped at 8 of 20. */
-    const cutShort = clock.spent() && channelCount < target;
+    const matchedThisRun = Math.max(0, channelCount - linkedBefore);
+    const cutShort = matchedThisRun < target;
+    const budgetHit = clock.spent();
+    const shortMessage = cutShort
+      ? budgetHit
+        ? `The search stopped after ${budgetLabel(clock.budgetMs)} with ${matchedThisRun} of ${target} channel(s). Search again for the rest.`
+        : `Found ${matchedThisRun} of ${target} matching channel(s). Search again for the rest.`
+      : null;
     steps.done({
       channels: channelCount,
+      matchedThisRun,
       target,
       reused,
       cutShort,
@@ -578,9 +593,7 @@ export async function runMatchIcpChannels(processingJobId: string) {
       data: {
         status: cutShort ? "PARTIALLY_COMPLETED" : "COMPLETED",
         matchedChannelCount: channelCount,
-        errorSummary: cutShort
-          ? `The search stopped after ${budgetLabel(clock.budgetMs)} with ${channelCount} of ${target} channel(s). Search again for the rest.`
-          : null,
+        errorSummary: shortMessage,
       },
     });
     await prisma.processingJob.updateMany({
@@ -592,7 +605,9 @@ export async function runMatchIcpChannels(processingJobId: string) {
         processedRecords: reused + found.inspected,
         successCount: channelCount,
         errorSummary: cutShort
-          ? `Stopped after ${budgetLabel(clock.budgetMs)} with ${channelCount} of ${target} channel(s).`
+          ? budgetHit
+            ? `Stopped after ${budgetLabel(clock.budgetMs)} with ${matchedThisRun} of ${target} channel(s).`
+            : `Found ${matchedThisRun} of ${target} matching channel(s).`
           : null,
         completedAt: new Date(),
       },

@@ -6,7 +6,7 @@ import {
   readChannelDomain,
 } from "@/lib/icp/channel-domain";
 import { readChannelIcp } from "@/lib/icp/channel-icp";
-import { confirmNeighborVideos, neighborDomainPair } from "@/lib/icp/neighbor-videos";
+import { confirmNeighborVideos, neighborDomainPair, type NeighborChannel } from "@/lib/icp/neighbor-videos";
 import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
 import { Prisma } from "@prisma/client";
@@ -31,16 +31,22 @@ const MODEL_READ_BATCH = 40;
 /** Model calls in flight at once. The batches stay the same size. */
 const MODEL_CALLS_AT_ONCE = 4;
 /**
- * Uncached channels the model may read for one batch target. Vector order is kept:
- * the nearest `limit × multiplier` without a trusted stored domain are classified,
- * not the whole neighborhood.
+ * Uncached channels one model wave may read for `limit` channels still to match.
+ * Vector order is kept: a wave reads the nearest `limit × multiplier` without a
+ * trusted stored domain, and a later wave continues behind them, so the batch
+ * limit counts matched channels instead of the candidates read first.
  */
 export const MODEL_CANDIDATE_MULTIPLIER = 2;
 
-/** Cap on live model reads for a request that needs `limit` channels. */
+/** Candidates one model wave reads for `limit` channels still to match. */
 export function modelCandidateCap(limit: number, multiplier = MODEL_CANDIDATE_MULTIPLIER): number {
   if (limit <= 0) return 0;
   return Math.max(limit, limit * multiplier);
+}
+
+/** A wave is at least one full model batch, so a shrinking target does not degrade into tiny calls. */
+function candidateWaveSize(remaining: number) {
+  return Math.max(modelCandidateCap(remaining), MODEL_READ_BATCH);
 }
 
 export type IcpSelectCandidate = {
@@ -141,6 +147,8 @@ type SelectInput = {
   advertiserDomain: DomainProfile;
   candidates: IcpSelectCandidate[];
   limit: number;
+  /** Stop starting new candidate waves once this instant has passed. */
+  deadlineAt?: number;
 };
 
 /** The channel's own domain. Recent videos are not part of this decision. */
@@ -385,32 +393,49 @@ export async function selectCreatorsForIcp(input: SelectInput): Promise<DomainSe
   }
 
   const roomAfterStored = Math.max(0, input.limit - storedMatched.length);
-  const modelQueue = needsModel.slice(0, modelCandidateCap(roomAfterStored));
   let agreed: DomainMatchAudit[] = [];
+  const neighborPool: NeighborChannel[] = [];
+  const classifiedIdList: string[] = [];
   let preliminaryCount = 0;
-  let modelRescued: DomainMatchAudit[] = [];
   let classifierMs = 0;
   let verifierMs = 0;
+  let model = "";
+  const byId = new Map(needsModel.map((candidate) => [candidate.id, candidate]));
 
-  if (roomAfterStored > 0 && modelQueue.length > 0) {
+  for (let cursor = 0; cursor < needsModel.length && agreed.length < roomAfterStored; ) {
+    if (input.deadlineAt != null && Date.now() >= input.deadlineAt) {
+      logger.info("icp domain selection budget spent", {
+        advertiserDomain: input.advertiserDomain.path,
+        accepted: storedMatched.length + agreed.length,
+        limit: input.limit,
+        queued: needsModel.length,
+        read: cursor,
+      });
+      break;
+    }
+    const remaining = roomAfterStored - agreed.length;
+    const wave = needsModel.slice(cursor, cursor + candidateWaveSize(remaining));
+    cursor += wave.length;
+    classifiedIdList.push(...wave.map((candidate) => candidate.id));
     const gateStartedAt = Date.now();
     const first = await classifyUntil(
       input,
-      modelQueue,
+      wave,
       "classifier",
       (decisions) =>
-        decisions.filter((decision) => isStrongFit(input.advertiserDomain.path, decision)).length >= roomAfterStored,
+        decisions.filter((decision) => isStrongFit(input.advertiserDomain.path, decision)).length >= remaining,
     );
     if (first.failed) gateFailed = true;
-    classifierMs = Date.now() - gateStartedAt;
+    classifierMs += Date.now() - gateStartedAt;
+    if (first.model) model = first.model;
     await rememberChannelDomains(first.storeDecisions, first.model);
     const preliminary = first.decisions.filter((decision) =>
       isStrongFit(input.advertiserDomain.path, decision) || isAdjacentCandidate(input.advertiserDomain.path, decision)
     );
-    preliminaryCount = preliminary.length;
+    preliminaryCount += preliminary.length;
     if (preliminary.length > 0) {
       const preliminaryIds = new Set(preliminary.map((decision) => decision.creatorId));
-      const verifyCandidates = modelQueue.filter((candidate) => preliminaryIds.has(candidate.id));
+      const verifyCandidates = wave.filter((candidate) => preliminaryIds.has(candidate.id));
       const verifierStartedAt = Date.now();
       const second = await classifyUntil(
         input,
@@ -421,45 +446,50 @@ export async function selectCreatorsForIcp(input: SelectInput): Promise<DomainSe
             advertiserPath: input.advertiserDomain.path,
             classifier: preliminary.filter((decision) => isStrongFit(input.advertiserDomain.path, decision)),
             verifier: decisions,
-            model: first.model,
-            limit: roomAfterStored,
-          }).length >= roomAfterStored,
+            model: model || first.model,
+            limit: remaining,
+          }).length >= remaining,
       );
       if (second.failed) gateFailed = true;
-      verifierMs = Date.now() - verifierStartedAt;
-      agreed = agreeDomainAudits({
+      verifierMs += Date.now() - verifierStartedAt;
+      const acceptedWave = agreeDomainAudits({
         advertiserPath: input.advertiserDomain.path,
         classifier: preliminary.filter((decision) => isStrongFit(input.advertiserDomain.path, decision)),
         verifier: second.decisions,
-        model: first.model || second.model,
-        limit: roomAfterStored,
+        model: model || first.model,
+        limit: remaining,
       });
+      agreed = [...agreed, ...acceptedWave];
       const accepted = new Set(agreed.map((audit) => audit.classifier.creatorId));
       const verified = new Map(second.decisions.map((decision) => [decision.creatorId, decision]));
-      const byId = new Map(modelQueue.map((candidate) => [candidate.id, candidate]));
-      const neighbors = preliminary.flatMap((decision) => {
-        if (accepted.has(decision.creatorId)) return [];
+      for (const decision of preliminary) {
+        if (accepted.has(decision.creatorId)) continue;
         const other = verified.get(decision.creatorId);
         const candidate = byId.get(decision.creatorId);
-        if (!other || !candidate) return [];
+        if (!other || !candidate) continue;
         const pair = neighborDomainPair(input.advertiserDomain.path, decision, other);
-        if (!pair) return [];
-        return [{
+        if (!pair) continue;
+        neighborPool.push({
           id: decision.creatorId,
           aligned: pair.aligned,
           neighbor: pair.neighbor,
           videos: readRecentPublicVideos(candidate.recentPublicVideos),
-        }];
-      });
-      const room = Math.max(0, roomAfterStored - agreed.length);
-      modelRescued = neighbors.length > 0 && room > 0
-        ? (await confirmNeighborVideos({
-          advertiserDomain: input.advertiserDomain,
-          snapshot: input.snapshot,
-          channels: neighbors,
-        })).slice(0, room)
-        : [];
+        });
+      }
+      if (second.failed) break;
     }
+    if (first.failed) break;
+  }
+
+  let modelRescued: DomainMatchAudit[] = [];
+  const roomForNeighbors = Math.max(0, roomAfterStored - agreed.length);
+  const neighborDeadlineHit = input.deadlineAt != null && Date.now() >= input.deadlineAt;
+  if (neighborPool.length > 0 && roomForNeighbors > 0 && !neighborDeadlineHit) {
+    modelRescued = (await confirmNeighborVideos({
+      advertiserDomain: input.advertiserDomain,
+      snapshot: input.snapshot,
+      channels: neighborPool.slice(0, Math.max(roomForNeighbors, MODEL_READ_BATCH)),
+    })).slice(0, roomForNeighbors);
   }
 
   const acceptedIds = new Set([
@@ -484,7 +514,7 @@ export async function selectCreatorsForIcp(input: SelectInput): Promise<DomainSe
     storedAdjacent: storedAdjacent.length,
     storedSkipped,
     modelCandidates: needsModel.length,
-    modelQueued: modelQueue.length,
+    modelQueued: classifiedIdList.length,
     classified: preliminaryCount,
     verified: agreed.length,
     rescued: modelRescued.length + storedRescued.length,
@@ -495,7 +525,7 @@ export async function selectCreatorsForIcp(input: SelectInput): Promise<DomainSe
   return {
     creatorIds: audits.map((audit) => audit.classifier.creatorId),
     audits,
-    classifiedIds: modelQueue.map((candidate) => candidate.id),
+    classifiedIds: classifiedIdList,
     gateFailed,
   };
 }

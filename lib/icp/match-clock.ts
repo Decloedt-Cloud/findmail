@@ -49,3 +49,21 @@ export function budgetLabel(budgetMs: number) {
   if (minutes >= 1) return `${minutes} min`;
   return `${Math.round(budgetMs / 1000)} s`;
 }
+
+/** Estimated wall time to read one live channel (uploads, stats, language). */
+export const LIVE_CANDIDATE_READ_MS = 3_000;
+/** The domain gate keeps a fraction of live channels, so read a pool above the matched target. */
+export const LIVE_GATE_CANDIDATE_MULTIPLIER = 3;
+
+/**
+ * How many read survivors the live search should hand to the domain gate for
+ * `remaining` matched channels. Never lower than `remaining`, bounded by the
+ * run clock: extra candidates are only read when there is time to read them.
+ */
+export function liveGateCandidateTarget(remaining: number, deadlineAt?: number, now = Date.now()) {
+  if (remaining <= 0) return 0;
+  const wanted = remaining * LIVE_GATE_CANDIDATE_MULTIPLIER;
+  if (deadlineAt == null) return wanted;
+  const affordable = Math.floor(Math.max(0, deadlineAt - now) / LIVE_CANDIDATE_READ_MS);
+  return Math.min(wanted, Math.max(remaining, affordable));
+}

@@ -218,6 +218,8 @@ export async function reuseStoredCreators(input: {
   language?: string | null;
   /** Channels already proposed for another request of this onboarding. */
   excludeCreatorIds?: string[];
+  /** Stop starting new domain-gate waves once this instant has passed. */
+  deadlineAt?: number;
   /** Drops ids whose texts do not use the requested language. */
   confirmIds?: (ids: string[]) => Promise<string[]>;
   /** Only channels whose language was read at the current version. No YouTube call. */
@@ -409,6 +411,7 @@ export async function reuseStoredCreators(input: {
     advertiserDomain: input.advertiserDomain,
     candidates: domainCandidates,
     limit: input.limit,
+    deadlineAt: input.deadlineAt,
   });
   const ids = catalogCreatorIds(selection.creatorIds, input.limit);
   if (input.stillCurrent && !(await input.stillCurrent())) {
