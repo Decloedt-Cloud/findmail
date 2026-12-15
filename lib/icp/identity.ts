@@ -13,6 +13,12 @@ export function icpIdentityKey(brandName: string, websiteUrl: string) {
 
 const PLACEHOLDER_HOST = /(?:^|\.)example\.com$/i;
 
+/** Synthetic site for a search that carries no website. Never crawled or shown. */
+export function briefPlaceholderSite(onboardingId: string) {
+  const safe = onboardingId.replace(/[^a-z0-9]/gi, "").slice(0, 16) || "brief";
+  return `https://brief-${safe}.example.com/`;
+}
+
 /** A brief with no website is stored under a synthetic example.com host. It is not a site. */
 export function isPlaceholderSite(websiteUrl: string | null | undefined) {
   if (!websiteUrl?.trim()) return false;

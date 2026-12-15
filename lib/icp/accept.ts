@@ -2,13 +2,19 @@ import { ICP_AUDIENCE_KEY } from "@/lib/icp/audience";
 import { normalizeSearchLanguage, normalizeSearchLanguages, snapshotSearchLanguages } from "@/lib/icp/search-language";
 import { ApiError } from "@/lib/authz";
 import { prisma } from "@/lib/db";
-import { icpHost, icpIdentityKey } from "@/lib/icp/identity";
+import { briefPlaceholderSite, icpHost, icpIdentityKey } from "@/lib/icp/identity";
 import { snapshotRequestId } from "@/lib/icp/request-snapshot";
 import { enqueueProcessingJob } from "@/lib/jobs/queue";
 import type { wayoAdsIcpSchema } from "@/lib/schemas";
 import type { z } from "zod";
 
 type IcpInput = z.infer<typeof wayoAdsIcpSchema>;
+
+/** The site this search belongs to. A search without one gets a synthetic host. */
+function siteOf(input: IcpInput) {
+  const raw = input.websiteUrl?.trim();
+  return raw || briefPlaceholderSite(input.onboardingId);
+}
 
 function buildSnapshot(input: IcpInput, maxChannels: number, rounds: number) {
   return {
@@ -53,7 +59,7 @@ async function queueBrand(
   const keptCount =
     existingId && appendMatches ? await prisma.icpChannelMatch.count({ where: { brandIcpId: existingId } }) : 0;
   const data = {
-    websiteUrl: input.websiteUrl,
+    websiteUrl: siteOf(input),
     brandName: input.brandName,
     snapshot,
     searchQueries: [] as string[],
@@ -135,7 +141,7 @@ async function findBrandCopies(brandName: string, websiteUrl: string) {
 
 async function acceptUnlocked(input: IcpInput) {
   const maxChannels = input.maxChannels ?? (input.stage === "complex" ? 20 : 50);
-  const copies = await findBrandCopies(input.brandName, input.websiteUrl);
+  const copies = await findBrandCopies(input.brandName, siteOf(input));
 
   if (input.stage === "complex" && input.requestId) {
     const same = copies.find((row) => snapshotRequestId(row.snapshot) === input.requestId) ?? null;
@@ -203,7 +209,8 @@ async function acceptUnlocked(input: IcpInput) {
  * never wait on each other.
  */
 export async function acceptWayoIcp(input: IcpInput) {
-  const key = `icp-accept:${input.requestId ?? icpHost(input.websiteUrl) ?? input.websiteUrl}`;
+  const site = siteOf(input);
+  const key = `icp-accept:${input.requestId ?? (icpHost(site) || site)}`;
   return prisma.$transaction(
     async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${key}))`;

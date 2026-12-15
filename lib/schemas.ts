@@ -39,9 +39,16 @@ const icpList = z
   .array(icpText)
   .transform((list) => list.slice(0, ICP_LIST_MAX));
 
+const optionalWebsiteUrl = z.preprocess(
+  (value) => (value == null || (typeof value === "string" && value.trim() === "") ? undefined : value),
+  z.string().trim().url().max(300).optional(),
+);
+
 export const wayoAdsIcpSchema = z.object({
   onboardingId: z.string().trim().min(4).max(80),
-  websiteUrl: z.string().trim().url().max(300),
+  /* A campaign or brief can search from its text alone: a missing site is
+     stored under a synthetic host, never a reason to refuse the search. */
+  websiteUrl: optionalWebsiteUrl,
   brandName: z.string().trim().min(1).max(120),
   stage: z.enum(["simplified", "complex"]).optional().default("simplified"),
   requestId: z.string().trim().min(4).max(80).optional(),

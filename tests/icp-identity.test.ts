@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { icpIdentityKey, icpSiteLabel, uniqueIcpOptions, uniqueIcpsByName, uniqueIcpsBySite } from "@/lib/icp/identity";
+import { briefPlaceholderSite, icpIdentityKey, icpSiteLabel, isPlaceholderSite, uniqueIcpOptions, uniqueIcpsByName, uniqueIcpsBySite } from "@/lib/icp/identity";
 import { chooseIcpMerge } from "@/lib/icp/merge-duplicates";
 
 function row(id: string, status: "COMPLETED" | "FAILED" | "RUNNING", channelCount: number, createdAt: number) {
@@ -54,5 +54,11 @@ describe("icp identity", () => {
       { id: "old", brandName: "Vetup", websiteUrl: "https://www.vetup.com/" },
       { id: "other", brandName: "Wayo", websiteUrl: "https://wayo-ads.com" },
     ]).map((row) => row.id)).toEqual(["new", "other"]);
+  });
+
+  it("gives a site-less search a synthetic host that never reads as a site", () => {
+    const site = briefPlaceholderSite("cmp_cmxj0y7jw0003avjoyzx1sk83");
+    expect(isPlaceholderSite(site)).toBe(true);
+    expect(icpSiteLabel(site, "Ada")).toBe("Ada");
   });
 });

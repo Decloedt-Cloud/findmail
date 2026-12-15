@@ -2,6 +2,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
 import { domainInputHash, domainProfileFromReply, readDomainProfile, type DomainProfile } from "@/lib/icp/domain-types";
+import { isPlaceholderSite } from "@/lib/icp/identity";
 import { DOMAIN_TAXONOMY_VERSION, domainTaxonomyPrompt } from "@/lib/icp/domain-taxonomy";
 
 type BrandDomainInput = {
@@ -19,11 +20,11 @@ function textOf(value: unknown, max = 800): string {
   return typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, max) : "";
 }
 
-/** A video link is the creative, not the company site. */
+/** A video link is the creative, not the company site; nor is a synthetic brief host. */
 function commercialSite(raw: string): string | null {
   try {
     const host = new URL(raw).hostname.replace(/^www\./, "");
-    return VIDEO_HOST.test(host) ? null : raw.trim();
+    return VIDEO_HOST.test(host) || isPlaceholderSite(raw) ? null : raw.trim();
   } catch {
     return null;
   }

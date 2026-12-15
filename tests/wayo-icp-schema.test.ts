@@ -56,4 +56,13 @@ describe("Wayo Ads ICP payload", () => {
     const parsed = wayoAdsIcpSchema.parse(payload());
     expect(parsed.searchAgain).toBe(false);
   });
+
+  it("accepts a search without a website", () => {
+    const withoutSite = Object.fromEntries(
+      Object.entries(payload()).filter(([key]) => key !== "websiteUrl"),
+    );
+    expect(wayoAdsIcpSchema.safeParse(withoutSite).success).toBe(true);
+    expect(wayoAdsIcpSchema.safeParse(payload({ websiteUrl: "   " })).success).toBe(true);
+    expect(wayoAdsIcpSchema.safeParse(payload({ websiteUrl: null })).success).toBe(true);
+  });
 });

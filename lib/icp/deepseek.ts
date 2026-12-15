@@ -2,6 +2,7 @@ import { logger } from "@/lib/logger";
 import { parseSearchQueries } from "@/lib/icp/queries";
 import { searchPhraseRule } from "@/lib/icp/search-language";
 import type { DomainProfile } from "@/lib/icp/domain-types";
+import { isPlaceholderSite } from "@/lib/icp/identity";
 
 function systemPrompt(domain: DomainProfile) {
   return [
@@ -52,7 +53,7 @@ export async function searchQueriesForIcp(input: {
           role: "user",
           content: JSON.stringify({
             brandName: input.brandName,
-            websiteUrl: input.websiteUrl,
+            websiteUrl: isPlaceholderSite(input.websiteUrl) ? null : input.websiteUrl,
             icp: input.snapshot,
           }),
         },
