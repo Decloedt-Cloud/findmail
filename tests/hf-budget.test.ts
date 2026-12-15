@@ -44,8 +44,10 @@ describe("hf run budget", () => {
     expect(small).toBeGreaterThanOrEqual(HF_BUDGET_BASE_MS);
   });
 
-  it("budgets the paced calls plus the fixed overhead", () => {
-    expect(hfRunBudgetMs(1000)).toBe(HF_BUDGET_BASE_MS + 1000 * HF_BUDGET_MS_PER_CHANNEL);
+  it("budgets the paced calls plus the fixed overhead and the sampling phase", () => {
+    expect(hfRunBudgetMs(1000)).toBe(
+      HF_BUDGET_BASE_MS + hfSamplingBudgetMs(1000) + 1000 * HF_BUDGET_MS_PER_CHANNEL,
+    );
   });
 
   it("stops growing at the ceiling instead of holding a worker for days", () => {
@@ -58,7 +60,10 @@ describe("hf run budget", () => {
   });
 
   it("honours an overridden pace", () => {
-    expect(hfRunBudgetMs(1000, { baseMs: 0, msPerChannel: 1000 })).toBe(1_000_000);
+    const sampling = hfSamplingBudgetMs(1000, { rowsPerChannel: 1, minPages: 1, msPerPage: 1 });
+    expect(
+      hfRunBudgetMs(1000, { baseMs: 0, msPerChannel: 1000, rowsPerChannel: 1, minPages: 1, msPerPage: 1 }),
+    ).toBe(sampling + 1_000_000);
   });
 });
 
@@ -73,8 +78,9 @@ describe("hf page budget", () => {
   });
 
   it("reads enough rows to keep the target at the usual keep rate", () => {
-    // 20 rows per kept channel, 100 rows a page.
-    expect(hfMaxPages(5000)).toBe(1000);
+    // 50 rows per kept channel, 100 rows a page. At the measured ~1-in-37 keep
+    // rate, 2,500 pages read ~6,750 in-band rows, so a 5,000 target is reached.
+    expect(hfMaxPages(5000)).toBe(2500);
   });
 
   it("never asks for zero pages", () => {
@@ -85,7 +91,7 @@ describe("hf page budget", () => {
 
 describe("hf sampling budget", () => {
   it("prices the page cap at the sampler's pace", () => {
-    expect(hfSamplingBudgetMs(5000)).toBe(1000 * HF_SAMPLE_MS_PER_PAGE);
+    expect(hfSamplingBudgetMs(5000)).toBe(2500 * HF_SAMPLE_MS_PER_PAGE);
   });
 
   it("grows with the target", () => {

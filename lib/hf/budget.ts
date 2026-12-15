@@ -38,10 +38,13 @@ export const HF_BUDGET_CEILING_MS = 12 * 60 * 60 * 1000;
 /**
  * Dataset rows read per channel kept, for sizing the page budget. The sampler
  * drops a row when it is outside the subscriber band, outside the markets, or
- * has no upload — in practice roughly one row in ten survives, so twenty leaves
- * room for a stricter day without letting a thin market read forever.
+ * has no upload. On the 23m-row dataset about one row in 37 survives (measured
+ * 27 kept out of 1,000 rows), so the old 20-row assumption capped a 5,000
+ * channel target at ~2,700 sampled ids: the page budget stopped the run long
+ * before the requested count. Fifty leaves ~35% headroom without letting a
+ * hopeless market read forever.
  */
-export const HF_ROWS_PER_CHANNEL = 20;
+export const HF_ROWS_PER_CHANNEL = 50;
 /** The sampler's own pace: one page per gap, one page in flight by default. */
 export const HF_SAMPLE_MS_PER_PAGE = 800;
 
@@ -54,13 +57,23 @@ export function clampHfTarget(value: unknown, ceiling: number = HF_INGEST_CEILIN
 /** How long one run of `target` channels may take, sampling included. */
 export function hfRunBudgetMs(
   target: number,
-  options: { baseMs?: number; msPerChannel?: number; ceilingMs?: number } = {},
+  options: {
+    baseMs?: number;
+    msPerChannel?: number;
+    ceilingMs?: number;
+    rowsPerChannel?: number;
+    minPages?: number;
+    msPerPage?: number;
+  } = {},
 ): number {
   const base = options.baseMs ?? HF_BUDGET_BASE_MS;
   const perChannel = Math.max(0, options.msPerChannel ?? HF_BUDGET_MS_PER_CHANNEL);
   const ceiling = options.ceilingMs ?? HF_BUDGET_CEILING_MS;
   const wanted = Number.isFinite(target) && target > 0 ? Math.floor(target) : 0;
-  return Math.min(ceiling, Math.max(0, base) + wanted * perChannel);
+  /* Sampling is paid from the same deadline: without its share, a scaled page
+     budget could eat the enrich time and stop a run just short of the target. */
+  const sampling = wanted > 0 ? hfSamplingBudgetMs(wanted, options) : 0;
+  return Math.min(ceiling, Math.max(0, base) + sampling + wanted * perChannel);
 }
 
 /**
