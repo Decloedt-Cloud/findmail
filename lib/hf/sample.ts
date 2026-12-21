@@ -32,11 +32,11 @@ import { SLICE_COUNTRIES } from "@/lib/jobs/harvest-slice";
  * `https://datasets-server.huggingface.co/is-valid?dataset=<name>` before
  * bumping it.
  */
-export const HF_DATASET = "ScrapeExchange/youtube-channel-23m-plus";
+export const HF_DATASET = "ScrapeExchange/youtube-channel-40m-plus";
 const HF_CONFIG = "boinko-youtube-channel-0.0.2";
 const HF_SPLIT = "train";
 /** `num_rows_total` from the datasets-server, needed to pick random offsets. */
-const TOTAL_ROWS = 23_777_467;
+const TOTAL_ROWS = 40_003_051;
 const PAGE_SIZE = 100;
 
 /**
