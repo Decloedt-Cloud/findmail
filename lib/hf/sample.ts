@@ -301,10 +301,58 @@ export function sampleMarkets(requested?: string[]) {
   return codes;
 }
 
+/**
+ * Preflight: asks the datasets-server whether the configured dataset, config and split still exist,
+ * before any page is read. Returns a French message when the run must not start, or null when it can.
+ * A transient answer (429, 5xx, network) returns null: the page-level retries handle those.
+ */
+export async function checkHfDataset(): Promise<string | null> {
+  const url = new URL("https://datasets-server.huggingface.co/splits");
+  url.searchParams.set("dataset", HF_DATASET);
+  const token = hfToken();
+
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      signal: AbortSignal.timeout(30_000),
+      headers: token ? { authorization: `Bearer ${token}` } : undefined,
+    });
+  } catch {
+    return null;
+  }
+
+  let payload: { splits?: { config: string; split: string }[]; error?: string } = {};
+  try {
+    payload = (await response.json()) as typeof payload;
+  } catch {
+    payload = {};
+  }
+
+  if (response.status === 404 || (payload.error && isFatalDatasetError(payload.error))) {
+    const detail = payload.error ?? `HTTP ${response.status}`;
+    return `Dataset renommé ou introuvable : mets à jour HF_DATASET dans lib/hf/sample.ts (${HF_DATASET} n'est plus valide sur Hugging Face). Détail : ${detail}`;
+  }
+  if (response.status === 401 || response.status === 403) {
+    return `Dataset inaccessible (HTTP ${response.status}) : vérifie HF_TOKEN.`;
+  }
+  if (!response.ok) return null;
+
+  const hasSplit = (payload.splits ?? []).some((entry) => entry.config === HF_CONFIG && entry.split === HF_SPLIT);
+  if (!hasSplit) {
+    return `Config ou split introuvable pour ${HF_DATASET} (attendu : ${HF_CONFIG} / ${HF_SPLIT}). Mets à jour HF_CONFIG et HF_SPLIT dans lib/hf/sample.ts.`;
+  }
+  return null;
+}
+
 /** Draws in-band channels at random offsets until `target` is reached or the page budget runs out. */
 export async function sampleHfChannels(options: SampleOptions): Promise<SampleResult> {
   const marketsList = sampleMarkets(options.markets ? [...options.markets] : undefined);
   const markets = new Set(marketsList);
+
+  const preflightError = await checkHfDataset();
+  if (preflightError) {
+    return { channels: [], scanned: 0, pages: 0, failures: 0, fatal: preflightError, target: options.target };
+  }
   const maxPages = options.maxPages ?? 900;
   const concurrency = options.concurrency ?? DEFAULT_CONCURRENCY;
   const gapMs = options.gapMs ?? DEFAULT_GAP_MS;
